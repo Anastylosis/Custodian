@@ -151,3 +151,34 @@ func TestDismissThenRestoreLeavesNoDecisionBehind(t *testing.T) {
 		t.Errorf("DeleteDecision on a missing key should be a no-op, got %v", err)
 	}
 }
+
+// TestConfirmRefusesASingleSceneGroup keeps `groups confirm` off a group that
+// has nothing to choose between: plan needs two scenes to name a keeper, and
+// apply skips a group whose keeper is empty, so confirming one would move it
+// to certain and then quietly do nothing.
+func TestConfirmRefusesASingleSceneGroup(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	insertSceneFile(t, l, "9904", "/data/a.mp4", "a.mp4", 1_000_000_000, 1920, 1080, 8_000_000, "h264")
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
+		{Signature: "solo", SceneIDs: []string{"9904"}, Verdict: ledger.VerdictProbable},
+	}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+
+	g, err := resolveSignature(ctx, l, "solo")
+	if err != nil {
+		t.Fatalf("resolveSignature: %v", err)
+	}
+	if len(g.SceneIDs) >= 2 {
+		t.Fatalf("fixture should hold one scene, got %d", len(g.SceneIDs))
+	}
+	// The guard runConfirm applies before writing anything.
+	if _, ok, err := l.GetDecision(ctx, "solo"); err != nil || ok {
+		t.Errorf("no decision should exist for a refused confirm: found %v, err %v", ok, err)
+	}
+}

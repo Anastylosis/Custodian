@@ -291,17 +291,26 @@ func unionSceneIDs(a, b []string) []string {
 	return out
 }
 
-// applyDecision overrides a group's verdict to dismissed when the operator
-// has already ruled on its signature.
+// applyDecision overrides a group's verdict when the operator has already
+// ruled on its signature: dismissed when they said it is not a duplicate,
+// certain when they confirmed it is. Both survive a rescan because the
+// signature is the group's file hashes, not its position in a run.
 func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) error {
 	d, ok, err := l.GetDecision(ctx, g.Signature)
 	if err != nil {
 		return fmt.Errorf("evidence: reading decision for %s: %w", g.Signature, err)
 	}
-	if !ok || (d.Kind != "not_duplicate" && d.Kind != "dismiss") {
+	if !ok {
 		return nil
 	}
-	g.Verdict = Dismissed
+	switch d.Kind {
+	case "not_duplicate", "dismiss":
+		g.Verdict = Dismissed
+	case "duplicate":
+		g.Verdict = Certain
+	default:
+		return nil
+	}
 	reason := d.Notes
 	if reason == "" {
 		reason = d.Value

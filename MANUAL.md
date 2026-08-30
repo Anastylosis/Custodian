@@ -509,18 +509,26 @@ group 00558d6a4f3a… (conflicted)
 | `--limit N` | 0 | cap how many groups are printed |
 | `--json` | off | emit as JSON |
 
-Two subcommands overrule the policy:
+Three subcommands overrule the policy:
 
 ```sh
 custodian groups dismiss 00558d6a4f3a --reason "different scenes, same title"
+custodian groups confirm 0039ef80a339 --reason "same runtime, 9x size gap"
 custodian groups restore 00558d6a4f3a
 ```
 
 `dismiss` records the decision against the group's **file hashes**, not its
 scene ids — scene ids die on a merge and change on a rescan, so a decision
 keyed on one would not survive the thing it was made about. Every `scan`
-re-reads these decisions and re-dismisses the group it rebuilds. `restore`
-clears the decision so the group is judged again on the next scan.
+re-reads these decisions and re-dismisses the group it rebuilds.
+
+`confirm` is its mirror, for the other half of a review: it moves a group to
+`certain`, where `plan` chooses a keeper and `apply` quarantines the losers.
+Without it a group the generators left in `conflicted` or `probable` has no
+route through the chain, since `apply` acts only on `certain` and `partial`.
+It refuses a group holding a single scene, which has no keeper to choose.
+
+`restore` clears either decision so the group is judged again on the next scan.
 
 The signature argument accepts the truncated prefix `groups` prints, ellipsis
 and all, as long as it is unique; an ambiguous prefix is refused rather than

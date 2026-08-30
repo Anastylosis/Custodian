@@ -262,3 +262,79 @@ func TestRunWithNoGeneratorsProducesNoGroups(t *testing.T) {
 		t.Errorf("summary = %+v, want all zero", summary)
 	}
 }
+
+// TestRunAppliesConfirmedDecision is the mirror of the dismissal case: a
+// group the generators would leave unsettled must come back as certain once
+// the operator has confirmed it, because the decision is keyed on the file
+// hashes rather than on anything a single run computed.
+func TestRunAppliesConfirmedDecision(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	// Durations far enough apart that the tolerance leaves this conflicted.
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 4000, 900, "d2", sid),
+	})
+
+	before, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if before.Certain != 0 {
+		t.Fatalf("Summary.Certain = %d before confirming, want 0: %+v", before.Certain, before)
+	}
+
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d1+d2", Kind: "duplicate", Value: "operator call",
+		DecidedAt: time.Now().UTC().Format(time.RFC3339), Notes: "checked by hand",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Certain != 1 {
+		t.Fatalf("Summary.Certain = %d, want 1: %+v", summary.Certain, summary)
+	}
+
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("Groups = %d, want 1", len(groups))
+	}
+	if groups[0].Verdict != ledger.VerdictCertain {
+		t.Errorf("Verdict = %q, want certain", groups[0].Verdict)
+	}
+	if groups[0].Reason != "checked by hand" {
+		t.Errorf("Reason = %q, want the decision's notes", groups[0].Reason)
+	}
+}
+
+// TestRunIgnoresUnknownDecisionKind keeps applyDecision from turning a
+// decision it does not understand into a verdict change.
+func TestRunIgnoresUnknownDecisionKind(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 100, 900, "d2", sid),
+	})
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d1+d2", Kind: "something_else", DecidedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Dismissed != 0 {
+		t.Errorf("Summary.Dismissed = %d, want 0 for an unknown decision kind", summary.Dismissed)
+	}
+}

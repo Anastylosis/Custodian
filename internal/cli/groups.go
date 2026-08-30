@@ -18,6 +18,7 @@ var (
 	flagGroupsLimit   int
 	flagGroupsLedger  string
 	flagDismissReason string
+	flagConfirmReason string
 )
 
 func newGroupsCmd() *cobra.Command {
@@ -31,7 +32,7 @@ func newGroupsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&flagGroupsLimit, "limit", 0, "limit the number of groups printed (0 = no limit)")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 
-	cmd.AddCommand(newDismissCmd(), newRestoreCmd())
+	cmd.AddCommand(newDismissCmd(), newConfirmCmd(), newRestoreCmd())
 	return cmd
 }
 
@@ -56,6 +57,68 @@ long as it is unique.`,
 	cmd.Flags().StringVar(&flagDismissReason, "reason", "", "why, recorded with the decision")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
+}
+
+// newConfirmCmd is dismiss's mirror: the operator reviewed a group the
+// generators could not settle — typically `probable`, where duration was the
+// only agreeing signal — and says it really is a duplicate.
+func newConfirmCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "confirm <signature>",
+		Short: "Mark a reviewed group a real duplicate, so plan and apply act on it",
+		Long: `Moves a group to the certain verdict, where "custodian plan" chooses a
+keeper and "custodian apply" quarantines the losers. Use it on a group the
+generators left in conflicted or probable that you have checked yourself.
+
+Like dismiss, the decision is recorded against the group's file hashes, so a
+rescan keeps it. "custodian groups restore" undoes either one.
+
+Take the signature from "custodian groups"; the printed prefix is enough as
+long as it is unique.`,
+		Args: cobra.ExactArgs(1),
+		RunE: runConfirm,
+	}
+	cmd.Flags().StringVar(&flagConfirmReason, "reason", "", "why, recorded with the decision")
+	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
+	return cmd
+}
+
+func runConfirm(cmd *cobra.Command, args []string) error {
+	_, l, _, cleanup, err := loadLedgerAndClient(flagGroupsLedger)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	ctx := context.Background()
+	g, err := resolveSignature(ctx, l, args[0])
+	if err != nil {
+		return err
+	}
+	if len(g.SceneIDs) < 2 {
+		return fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
+			shortSignature(g.Signature), len(g.SceneIDs))
+	}
+
+	reason := flagConfirmReason
+	if reason == "" {
+		reason = "confirmed by the operator"
+	}
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key:       g.Signature,
+		Kind:      "duplicate",
+		DecidedAt: time.Now().UTC().Format(time.RFC3339),
+		Notes:     reason,
+	}); err != nil {
+		return err
+	}
+	if err := l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(),
+		"confirmed %s: %s — run `custodian plan` to choose its keeper\n",
+		shortSignature(g.Signature), reason)
+	return nil
 }
 
 func newRestoreCmd() *cobra.Command {
