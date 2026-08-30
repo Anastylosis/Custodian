@@ -12,6 +12,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
+	"github.com/Anastylosis/Custodian/internal/reclaim"
 	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
 )
@@ -69,6 +70,13 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// A multifile group's keeper and losers are files of one scene, not
+	// scenes, so its report needs every file rather than just the primary.
+	multi, err := l.MultiFileScenes(ctx)
+	if err != nil {
+		return err
+	}
+
 	histogram, total, err := choose(ctx, l, groups, files, cfg)
 	if err != nil {
 		return err
@@ -81,7 +89,7 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 		return enc.Encode(groups)
 	}
 
-	fmt.Fprint(out, formatPlan(groups, files, histogram, total))
+	fmt.Fprint(out, formatPlan(groups, files, multi, histogram, total))
 	return nil
 }
 
@@ -139,10 +147,10 @@ func keeperRules(cfg *config.Config) keeper.Rules {
 
 // formatPlan renders planned groups as the plain-text blocks `plan` prints,
 // followed by the groups-planned/reclaimable/decided-by summary.
-func formatPlan(groups []ledger.Group, files map[string]ledger.PrimaryFile, histogram map[string]int, total int64) string {
+func formatPlan(groups []ledger.Group, files map[string]ledger.PrimaryFile, multi map[string][]ledger.SceneFile, histogram map[string]int, total int64) string {
 	var b strings.Builder
 	for _, g := range groups {
-		formatPlanGroup(&b, g, files)
+		formatPlanGroup(&b, g, files, multi)
 	}
 	fmt.Fprintf(&b, "planned: %d groups, %s reclaimable\n", len(groups), confirm.HumanBytes(total))
 	if len(histogram) > 0 {
@@ -156,14 +164,18 @@ func formatPlan(groups []ledger.Group, files map[string]ledger.PrimaryFile, hist
 	return b.String()
 }
 
-func formatPlanGroup(b *strings.Builder, g ledger.Group, files map[string]ledger.PrimaryFile) {
+func formatPlanGroup(b *strings.Builder, g ledger.Group, files map[string]ledger.PrimaryFile, multi map[string][]ledger.SceneFile) {
 	fmt.Fprintf(b, "group %s (%s)\n", shortSignature(g.Signature), g.Verdict)
-	fmt.Fprintf(b, "  keeper: %s\n", formatFileSummary(g.Keeper, files[g.Keeper]))
-	for _, id := range g.SceneIDs {
-		if id == g.Keeper {
-			continue
+	if reclaim.IsMultifileGroup(g) {
+		formatMultifileKeeperAndLosers(b, g, multi)
+	} else {
+		fmt.Fprintf(b, "  keeper: %s\n", formatFileSummary(g.Keeper, files[g.Keeper]))
+		for _, id := range g.SceneIDs {
+			if id == g.Keeper {
+				continue
+			}
+			fmt.Fprintf(b, "  loser:  %s\n", formatFileSummary(id, files[id]))
 		}
-		fmt.Fprintf(b, "  loser:  %s\n", formatFileSummary(id, files[id]))
 	}
 	// Only the rules that were not ties, plus the first deciding one, so the
 	// report stays short — keeper.Choose already stops at the first rule
@@ -175,6 +187,33 @@ func formatPlanGroup(b *strings.Builder, g ledger.Group, files map[string]ledger
 		fmt.Fprintf(b, "  %s: %s → %s\n", s.Rule, s.Detail, s.Outcome)
 	}
 	fmt.Fprintf(b, "  reclaimable: %s\n\n", confirm.HumanBytes(g.Reclaimable))
+}
+
+// formatMultifileKeeperAndLosers renders a multifile group: its keeper and
+// losers are files of one scene, so neither is a scene id and neither is in
+// the primary-file map. The kept file is the one `scan` recorded in the
+// file_choice step — the same one `apply` acts on, read through
+// reclaim.FileChoice — and every other live file of that scene is a loser.
+func formatMultifileKeeperAndLosers(b *strings.Builder, g ledger.Group, multi map[string][]ledger.SceneFile) {
+	if len(g.SceneIDs) != 1 {
+		fmt.Fprintf(b, "  (multifile group has %d scenes, want 1 — `apply` will skip it)\n", len(g.SceneIDs))
+		return
+	}
+	sceneID := g.SceneIDs[0]
+	chosen, reason := reclaim.FileChoice(g)
+	if reason != "" {
+		fmt.Fprintf(b, "  (%s)\n", reason)
+		return
+	}
+
+	fmt.Fprintf(b, "  scene:  %s\n", sceneID)
+	for _, f := range multi[sceneID] {
+		label := "loser: "
+		if f.ID == chosen {
+			label = "keeper:"
+		}
+		fmt.Fprintf(b, "  %s %s · %s · %s\n", label, f.ID, confirm.HumanBytes(f.Size), f.Path)
+	}
 }
 
 func isTieOutcome(outcome string) bool {

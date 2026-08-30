@@ -611,10 +611,11 @@ func IsMultifileGroup(g ledger.Group) bool {
 	return false
 }
 
-// fileChoiceOf returns the file id evidence.MultifileGenerator recorded as
+// FileChoice returns the file id evidence.MultifileGenerator recorded as
 // the survivor in g's file_choice step, and a reason to skip when there is
-// none — a group `scan` never got to write Steps for.
-func fileChoiceOf(g ledger.Group) (fileID, reason string) {
+// none — a group `scan` never got to write Steps for. `plan` reports the
+// same choice this package acts on, so both read it from here.
+func FileChoice(g ledger.Group) (fileID, reason string) {
 	for _, s := range g.Steps {
 		if s.Rule == "file_choice" {
 			return s.Detail, ""
@@ -642,7 +643,7 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	sceneID := g.SceneIDs[0]
 	mr.SceneID = sceneID
 
-	chosen, reason := fileChoiceOf(g)
+	chosen, reason := FileChoice(g)
 	if reason != "" {
 		mr.Skipped, mr.Reason = true, reason
 		return mr

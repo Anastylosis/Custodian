@@ -66,7 +66,7 @@ func TestFormatPlanGroup(t *testing.T) {
 	}
 
 	var b strings.Builder
-	formatPlanGroup(&b, g, files)
+	formatPlanGroup(&b, g, files, nil)
 	want := "group hashA+hashB (certain)\n" +
 		"  keeper: 9904 · 1080p · 14.5 Mbps · 5.00 GiB · a.mp4\n" +
 		"  loser:  9905 · 1080p · 14.4 Mbps · 3.00 GiB · b.mp4\n" +
@@ -98,7 +98,7 @@ func TestFormatPlan(t *testing.T) {
 	}
 	histogram := map[string]int{"tier": 1, "size": 1}
 
-	got := formatPlan(groups, files, histogram, 2<<30)
+	got := formatPlan(groups, files, nil, histogram, 2<<30)
 	want := "group hashA+hashB (certain)\n" +
 		"  keeper: 1 · 1080p · unknown · 0 B · a.mp4\n" +
 		"  loser:  2 · 720p · unknown · 0 B · b.mp4\n" +
@@ -119,7 +119,7 @@ func TestFormatPlan(t *testing.T) {
 }
 
 func TestFormatPlanEmpty(t *testing.T) {
-	got := formatPlan(nil, nil, nil, 0)
+	got := formatPlan(nil, nil, nil, nil, 0)
 	want := "planned: 0 groups, 0 B reclaimable\n"
 	if got != want {
 		t.Errorf("formatPlan(empty) = %q, want %q", got, want)
@@ -264,7 +264,7 @@ func TestChooseWiresOrganizeFiledForLocationTiebreak(t *testing.T) {
 	}
 
 	var b strings.Builder
-	formatPlanGroup(&b, groups[0], files)
+	formatPlanGroup(&b, groups[0], files, nil)
 	if !strings.Contains(b.String(), "  location: filed vs not filed → 9904 wins\n") {
 		t.Errorf("formatPlanGroup output =\n%s\nwant a line reading location: filed vs not filed → 9904 wins", b.String())
 	}
@@ -292,5 +292,62 @@ func TestChooseLeavesMultifileGroupsToScan(t *testing.T) {
 	}
 	if len(got) != 1 || len(got[0].Steps) != 1 || got[0].Steps[0].Rule != "file_choice" {
 		t.Fatalf("file_choice step lost: %+v", got)
+	}
+}
+
+// TestFormatPlanGroupMultifile pins the shape that used to be misreported:
+// a multifile group's keeper and losers are files of one scene, so rendering
+// it scene-first printed a blank keeper (Group.Keeper is a scene column, and
+// empty here) and then labelled the scene id as the loser while showing the
+// primary file — the copy actually being KEPT. The real loser never appeared.
+func TestFormatPlanGroupMultifile(t *testing.T) {
+	g := ledger.Group{
+		Signature: "fc8ff1d0091e3ea3",
+		SceneIDs:  []string{"69140"},
+		Verdict:   ledger.VerdictCertain,
+		Evidence:  []ledger.Evidence{{Kind: "multifile"}},
+		Steps:     []ledger.Step{{Rule: "file_choice", Detail: "77517", Outcome: "filed"}},
+		// Keeper is deliberately empty: the survivor is a file, not a scene.
+		Reclaimable: 2 << 30,
+	}
+	// The scene's primary file is the KEEPER, so a scene-keyed lookup here
+	// would name the wrong file — the map is passed to prove it is unused.
+	files := map[string]ledger.PrimaryFile{
+		"69140": {Width: 1920, Height: 1080, BitRate: 23_900_000, Size: 2 << 30, Basename: "keeper.mp4"},
+	}
+	multi := map[string][]ledger.SceneFile{
+		"69140": {
+			{ID: "77517", Path: "/data/Cherry Kiss/2022-08-27_Cherry.Kiss-Title_1080p.mp4", Size: 2 << 30},
+			{ID: "95476", Path: "/data/tmp5/a-hj667b.mp4", Size: 2 << 30},
+		},
+	}
+
+	var b strings.Builder
+	formatPlanGroup(&b, g, files, multi)
+	want := "group fc8ff1d0091e… (certain)\n" +
+		"  scene:  69140\n" +
+		"  keeper: 77517 · 2.00 GiB · /data/Cherry Kiss/2022-08-27_Cherry.Kiss-Title_1080p.mp4\n" +
+		"  loser:  95476 · 2.00 GiB · /data/tmp5/a-hj667b.mp4\n" +
+		"  file_choice: 77517 → filed\n" +
+		"  reclaimable: 2.00 GiB\n\n"
+	if b.String() != want {
+		t.Errorf("formatPlanGroup =\n%q\nwant\n%q", b.String(), want)
+	}
+}
+
+// TestFormatPlanGroupMultifileNoChoice covers a multifile group `scan` never
+// wrote a file_choice step for: plan must say so rather than render a keeper
+// it cannot name, since apply skips the group for the same reason.
+func TestFormatPlanGroupMultifileNoChoice(t *testing.T) {
+	g := ledger.Group{
+		Signature: "deadbeef",
+		SceneIDs:  []string{"69140"},
+		Verdict:   ledger.VerdictCertain,
+		Evidence:  []ledger.Evidence{{Kind: "multifile"}},
+	}
+	var b strings.Builder
+	formatPlanGroup(&b, g, nil, nil)
+	if !strings.Contains(b.String(), "no file_choice step recorded") {
+		t.Errorf("formatPlanGroup =\n%s\nwant a line reporting the missing file_choice step", b.String())
 	}
 }
