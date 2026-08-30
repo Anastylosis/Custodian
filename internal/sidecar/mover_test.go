@@ -318,3 +318,73 @@ func TestMover_ApplySourceVanished(t *testing.T) {
 		t.Fatalf("want 1 skip for vanished source, got %+v", res)
 	}
 }
+
+// TestMover_RetireSplitsRescuesFromRedundant is the policy prune needs: the
+// keeper already has an English caption, so the deleted video's copy goes with
+// it, but the Spanish one is the only copy and must survive.
+func TestMover_RetireSplitsRescuesFromRedundant(t *testing.T) {
+	fs := vfs.NewMem(
+		"/mnt/lib/_quarantine/loser_480p.en.srt",
+		"/mnt/lib/_quarantine/loser_480p.es.srt",
+		"/mnt/lib/Keeper/keeper_4k.mp4",
+		"/mnt/lib/Keeper/keeper_4k.en.srt", // the keeper already has English
+	)
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	ctx := context.Background()
+
+	moves, err := mv.Plan(ctx, "/data/_quarantine/loser_480p.mp4", "/data/Keeper/keeper_4k.mp4")
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(moves) != 2 {
+		t.Fatalf("Plan returned %d moves, want 2: %+v", len(moves), moves)
+	}
+
+	r := mv.Retire(ctx, moves)
+	if len(r.Rescued) != 1 || len(r.Deleted) != 1 || len(r.Failed) != 0 {
+		t.Fatalf("Retire = rescued:%d deleted:%d failed:%d", len(r.Rescued), len(r.Deleted), len(r.Failed))
+	}
+	if r.Total() != 2 {
+		t.Errorf("Total = %d, want 2", r.Total())
+	}
+	if !fs.Files["/mnt/lib/Keeper/keeper_4k.es.srt"] {
+		t.Errorf("the only Spanish copy was not rescued. Have:\n%s", fs)
+	}
+	if fs.Files["/mnt/lib/_quarantine/loser_480p.es.srt"] {
+		t.Error("rescued sidecar still in quarantine")
+	}
+	if fs.Files["/mnt/lib/_quarantine/loser_480p.en.srt"] {
+		t.Error("redundant sidecar should have been deleted with its video")
+	}
+	if !fs.Files["/mnt/lib/Keeper/keeper_4k.en.srt"] {
+		t.Error("the keeper's own English caption must never be touched")
+	}
+}
+
+// A nil Mover is how prune runs when sidecar access is switched off: it must
+// retire nothing rather than panic.
+func TestMover_RetireNilIsANoOp(t *testing.T) {
+	var mv *Mover
+	if r := mv.Retire(context.Background(), []PlannedMove{{SrcLocal: "/a", DstLocal: "/b"}}); r.Total() != 0 {
+		t.Errorf("Retire on a nil Mover = %d moves, want 0", r.Total())
+	}
+}
+
+// Retire must not report a rescue for a sidecar that is already gone — a
+// re-run of the same prune, or a file removed by hand in between.
+func TestMover_RetireIgnoresAVanishedSource(t *testing.T) {
+	fs := vfs.NewMem("/mnt/lib/Keeper/keeper_4k.mp4")
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	ctx := context.Background()
+
+	r := mv.Retire(ctx, []PlannedMove{{
+		SrcStash: "/data/_quarantine/loser_480p.en.srt",
+		DstStash: "/data/Keeper/keeper_4k.en.srt",
+		SrcLocal: "/mnt/lib/_quarantine/loser_480p.en.srt",
+		DstLocal: "/mnt/lib/Keeper/keeper_4k.en.srt",
+	}})
+	if r.Total() != 0 {
+		t.Errorf("Retire = rescued:%d deleted:%d failed:%d, want all zero",
+			len(r.Rescued), len(r.Deleted), len(r.Failed))
+	}
+}

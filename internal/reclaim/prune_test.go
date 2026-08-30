@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/sidecar"
+	"github.com/Anastylosis/Custodian/internal/vfs"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -306,5 +309,103 @@ func TestFormatAge(t *testing.T) {
 		if got := formatAge(d); got != tc.want {
 			t.Errorf("formatAge(%s) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// newRetiringMover builds a Mover over an in-memory library, mapping the
+// Stash-space /data onto /mnt/lib.
+func newRetiringMover(t *testing.T, files ...string) (*sidecar.Mover, *vfs.Mem) {
+	t.Helper()
+	fs := vfs.NewMem(files...)
+	mp, err := pathmap.New([]pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	if err != nil {
+		t.Fatalf("pathmap.New: %v", err)
+	}
+	mv, err := sidecar.NewMover(fs, mp, nil)
+	if err != nil {
+		t.Fatalf("NewMover: %v", err)
+	}
+	return mv, fs
+}
+
+// TestPruneRetiresSidecarsOfTheDeletedVideo is the gap this closes: prune
+// deletes a video through Stash, which does not index subtitles, so without
+// this the loser's captions were left orphaned in quarantine forever.
+func TestPruneRetiresSidecarsOfTheDeletedVideo(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	mv, fs := newRetiringMover(t,
+		"/mnt/lib/keep/best.mp4",
+		"/mnt/lib/keep/best.en.srt", // the keeper already has English
+		"/mnt/lib/_quarantine/worse.mp4",
+		"/mnt/lib/_quarantine/worse.en.srt",
+		"/mnt/lib/_quarantine/worse.es.srt", // the only Spanish copy
+	)
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase", "sceneMerge", "deleteFiles"}) {
+		t.Fatalf("writes = %v", got)
+	}
+
+	g := rep.Groups[0]
+	if len(g.SidecarsRescued) != 1 || len(g.SidecarsDeleted) != 1 {
+		t.Fatalf("rescued %d / deleted %d sidecars, want 1 / 1: %+v", len(g.SidecarsRescued), len(g.SidecarsDeleted), g)
+	}
+	if !fs.Files["/mnt/lib/keep/best.es.srt"] {
+		t.Errorf("the only Spanish caption was not rescued. Have:\n%s", fs)
+	}
+	if fs.Files["/mnt/lib/_quarantine/worse.es.srt"] || fs.Files["/mnt/lib/_quarantine/worse.en.srt"] {
+		t.Errorf("quarantine still holds sidecars after prune. Have:\n%s", fs)
+	}
+	if !fs.Files["/mnt/lib/keep/best.en.srt"] {
+		t.Error("the keeper's own caption must never be touched")
+	}
+	if out := rep.String(); !strings.Contains(out, "the keeper had none") ||
+		!strings.Contains(out, "the keeper already has it") {
+		t.Errorf("report does not explain both sidecar outcomes:\n%s", out)
+	}
+}
+
+// A dry run must show the same split it would act on, and move nothing.
+func TestPruneDryRunReportsSidecarsWithoutMovingThem(t *testing.T) {
+	_, c, l := oldQuarantine(t)
+	mv, fs := newRetiringMover(t,
+		"/mnt/lib/keep/best.mp4",
+		"/mnt/lib/keep/best.en.srt",
+		"/mnt/lib/_quarantine/worse.mp4",
+		"/mnt/lib/_quarantine/worse.en.srt",
+		"/mnt/lib/_quarantine/worse.es.srt",
+	)
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	g := rep.Groups[0]
+	if len(g.SidecarsRescued) != 1 || len(g.SidecarsDeleted) != 1 {
+		t.Fatalf("rescued %d / deleted %d, want 1 / 1", len(g.SidecarsRescued), len(g.SidecarsDeleted))
+	}
+	if !fs.Files["/mnt/lib/_quarantine/worse.es.srt"] || !fs.Files["/mnt/lib/_quarantine/worse.en.srt"] {
+		t.Errorf("a dry run moved or deleted sidecars. Have:\n%s", fs)
+	}
+	if out := rep.String(); !strings.Contains(out, "would move") || !strings.Contains(out, "would delete") {
+		t.Errorf("dry run report should be in the conditional:\n%s", out)
+	}
+}
+
+// Prune must still work with sidecar access switched off.
+func TestPruneWithoutASidecarMoverStillDeletes(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase", "sceneMerge", "deleteFiles"}) {
+		t.Fatalf("writes = %v", got)
+	}
+	if g := rep.Groups[0]; len(g.SidecarsRescued) != 0 || len(g.SidecarsDeleted) != 0 {
+		t.Errorf("a nil Sidecars mover reported moves: %+v", g)
 	}
 }

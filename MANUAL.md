@@ -332,11 +332,22 @@ carry the quarantine tag:
 
 1. take a verified database backup;
 2. `sceneMerge` the losers into the keeper, which carries their play history;
-3. `deleteFiles` their videos from disk.
+3. `deleteFiles` their videos from disk;
+4. settle their subtitles: one the keeper does not have follows it, one the
+   keeper already has is deleted with the video it belonged to.
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
-left alone. Deleting the quarantine directory by hand also works — Stash's
-next clean drops the scenes.
+left alone.
+
+Step 4 is why `prune` is the right way to remove a quarantine. Stash does not
+index subtitles as files, so `deleteFiles` cannot see them: deleting the
+losers from Stash's own UI, or deleting the quarantine directory by hand,
+removes the videos and strands every caption that travelled with them. Some
+of those are the only copy — the loser was the subtitled one and the keeper
+never had a caption at all — and once its video is gone nothing can match an
+orphaned subtitle back to a scene with any confidence. `prune` decides each
+one while both paths are still known, and the dry run shows the split before
+anything is removed.
 
 | Flag | Default | Meaning |
 |---|---|---|

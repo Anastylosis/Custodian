@@ -9,6 +9,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -24,6 +25,10 @@ type PruneOptions struct {
 	Tag       string
 	Commit    bool
 	Limit     int
+	// Sidecars settles the subtitles of every video prune deletes: one the
+	// keeper lacks follows it, one the keeper already has goes with the
+	// video. nil leaves them in quarantine and says so in the report.
+	Sidecars *sidecar.Mover
 }
 
 func (o PruneOptions) withDefaults() PruneOptions {
@@ -64,6 +69,11 @@ type PruneGroup struct {
 	Reason    string
 	Rescued   []string
 	Losers    []PruneLoser
+	// SidecarsRescued and SidecarsDeleted are the companions of the deleted
+	// videos that followed the keeper, and those deleted with their video
+	// because the keeper already had that caption.
+	SidecarsRescued []sidecar.PlannedMove
+	SidecarsDeleted []sidecar.PlannedMove
 	// Multifile marks a group whose losers are files of the SAME scene as
 	// Keeper (REBUILD.md's Phase 5b) — no sceneMerge, just deleteFiles.
 	Multifile bool
@@ -168,6 +178,14 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 	case len(ids) > 0:
 		fmt.Fprintf(b, "  merge:   %s %s → %s\n",
 			verb(dryRun, "sceneMerge", "would sceneMerge"), strings.Join(ids, ", "), g.Keeper)
+	}
+	for _, m := range g.SidecarsRescued {
+		fmt.Fprintf(b, "  sidecar: %s → %s (%s — the keeper had none)\n",
+			m.SrcStash, m.DstStash, verb(dryRun, "moved", "would move"))
+	}
+	for _, m := range g.SidecarsDeleted {
+		fmt.Fprintf(b, "  sidecar: %s (%s — the keeper already has it)\n",
+			m.SrcStash, verb(dryRun, "deleted", "would delete"))
 	}
 	for _, e := range g.Errs {
 		fmt.Fprintf(b, "  ERROR: %s\n", e)
@@ -289,7 +307,11 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 
-	if err := p.mergeAndDelete(ctx, keeper.ID, &pg); err != nil {
+	var keeperPath string
+	if pf := keeper.PrimaryFile(); pf != nil {
+		keeperPath = pf.Path
+	}
+	if err := p.mergeAndDelete(ctx, keeper.ID, keeperPath, &pg); err != nil {
 		pg.Errs = append(pg.Errs, err.Error())
 		return pg
 	}
@@ -342,7 +364,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 // mergeAndDelete folds the losers into the keeper and then deletes their
 // files, in that order: merging first moves the files onto the keeper, so
 // deleting them afterwards leaves no scene pointing at a missing video.
-func (p *pruner) mergeAndDelete(ctx context.Context, keeperID string, pg *PruneGroup) error {
+func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string, pg *PruneGroup) error {
 	sceneIDs := make([]string, 0, len(pg.Losers))
 	fileIDs := make([]string, 0, len(pg.Losers))
 	for _, l := range pg.Losers {
@@ -361,10 +383,69 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID string, pg *PruneG
 		return err
 	}
 
-	return a.do(ctx, ledger.Mutation{
+	// Planned BEFORE the videos go: afterwards the quarantine directory no
+	// longer holds the context that tells one deleted video's captions from
+	// another's, and an orphaned subtitle is what nothing can match again.
+	planned := p.planSidecars(ctx, keeperPath, pg)
+
+	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
 		From: pathsOf(pg.Losers), Note: "deleteFiles — removes the videos from disk",
-	}, func() error { return p.client.DeleteFiles(ctx, fileIDs...) })
+	}, func() error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
+		return err
+	}
+
+	p.retireSidecars(ctx, planned, pg)
+	return nil
+}
+
+// planSidecars works out where each loser's companions would go if the keeper
+// needs them. It reports rather than fails: a subtitle is never worth losing
+// the reclaim over, and a dry run wants the same answer without acting.
+func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneGroup) []sidecar.PlannedMove {
+	if p.opts.Sidecars == nil || keeperPath == "" {
+		return nil
+	}
+	var out []sidecar.PlannedMove
+	for _, l := range pg.Losers {
+		moves, err := p.opts.Sidecars.Plan(ctx, l.Path, keeperPath)
+		if err != nil {
+			pg.Errs = append(pg.Errs, fmt.Sprintf("could not inspect sidecars of %s: %v", l.Path, err))
+			continue
+		}
+		out = append(out, moves...)
+	}
+	return out
+}
+
+// retireSidecars settles what planSidecars found, once the videos are gone.
+// A dry run records what would happen and touches nothing.
+func (p *pruner) retireSidecars(ctx context.Context, planned []sidecar.PlannedMove, pg *PruneGroup) {
+	if len(planned) == 0 {
+		return
+	}
+	if !p.opts.Commit {
+		// Report the split the same way a commit would decide it.
+		for _, m := range planned {
+			exists, err := p.opts.Sidecars.DestinationExists(ctx, m)
+			if err != nil {
+				pg.Errs = append(pg.Errs, err.Error())
+				continue
+			}
+			if exists {
+				pg.SidecarsDeleted = append(pg.SidecarsDeleted, m)
+			} else {
+				pg.SidecarsRescued = append(pg.SidecarsRescued, m)
+			}
+		}
+		return
+	}
+	r := p.opts.Sidecars.Retire(ctx, planned)
+	pg.SidecarsRescued = append(pg.SidecarsRescued, r.Rescued...)
+	pg.SidecarsDeleted = append(pg.SidecarsDeleted, r.Deleted...)
+	for _, f := range r.Failed {
+		pg.Errs = append(pg.Errs, fmt.Sprintf("sidecar %s: %v", f.Move.SrcStash, f.Err))
+	}
 }
 
 // multifileGroup is Prune's branch for a group whose losers are files of the
@@ -412,6 +493,17 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	for i, l := range pg.Losers {
 		fileIDs[i] = l.FileID
 	}
+
+	// The survivor here is the file of this same scene that never moved.
+	var keeperPath string
+	for _, f := range sc.Files {
+		if _, moved := findRow(rows, "move", "file "+f.ID); !moved {
+			keeperPath = f.Path
+			break
+		}
+	}
+	planned := p.planSidecars(ctx, keeperPath, &pg)
+
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
@@ -420,6 +512,8 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		pg.Errs = append(pg.Errs, err.Error())
 		return pg
 	}
+
+	p.retireSidecars(ctx, planned, &pg)
 
 	if p.opts.Commit {
 		if err := p.l.SetOutcome(ctx, g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {

@@ -184,3 +184,79 @@ func (mv *Mover) Apply(ctx context.Context, moves []PlannedMove) Result {
 
 // Total returns how many sidecars the result accounts for.
 func (r Result) Total() int { return len(r.Moved) + len(r.Skipped) + len(r.Failed) }
+
+// Retirement is what Retire settled for one video's companions: the ones that
+// followed the survivor, the ones deleted alongside the video they belonged
+// to, and the ones neither could be done for.
+type Retirement struct {
+	Rescued []PlannedMove
+	Deleted []PlannedMove
+	Failed  []Failure
+}
+
+// Total returns how many sidecars the retirement accounts for.
+func (r Retirement) Total() int { return len(r.Rescued) + len(r.Deleted) + len(r.Failed) }
+
+// DestinationExists reports whether the survivor already holds the caption a
+// planned move would place. It is what lets a dry run show the same split
+// Retire would act on, without touching anything.
+func (mv *Mover) DestinationExists(ctx context.Context, m PlannedMove) (bool, error) {
+	if mv == nil {
+		return false, nil
+	}
+	return mv.fs.Exists(ctx, m.DstLocal)
+}
+
+// Retire settles the sidecars of a video that is being deleted, deciding each
+// one separately: a companion the survivor does not already have is moved
+// beside it, and one it does have is deleted with the video it belonged to.
+//
+// This is the shape `prune` needs and Apply deliberately does not have. Apply
+// leaves a sidecar behind rather than overwrite, which is right while the
+// video still exists — the file can be placed later. Once the video is gone
+// that same sidecar is an orphan nothing will ever match again, so the choice
+// has to be made now, at the only moment both paths are still known.
+//
+// Plan must have been called BEFORE the video was deleted, for the reason
+// given on Plan: afterwards the source directory no longer distinguishes
+// competing videos.
+//
+// A nil Mover retires nothing and reports nothing.
+func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
+	var r Retirement
+	if mv == nil || len(moves) == 0 {
+		return r
+	}
+	for _, m := range moves {
+		exists, err := mv.fs.Exists(ctx, m.DstLocal)
+		if err != nil {
+			r.Failed = append(r.Failed, Failure{Move: m, Err: err})
+			continue
+		}
+		if exists {
+			r.Deleted = append(r.Deleted, m)
+			if err := mv.src.Remove(ctx, m.SrcLocal); err != nil && !errors.Is(err, vfs.ErrNotExist) {
+				r.Failed = append(r.Failed, Failure{Move: m, Err: err})
+				r.Deleted = r.Deleted[:len(r.Deleted)-1]
+			}
+			continue
+		}
+		switch err := vfs.Move(ctx, mv.src, mv.fs, m.SrcLocal, m.DstLocal); {
+		case err == nil:
+			r.Rescued = append(r.Rescued, m)
+		case errors.Is(err, vfs.ErrNotExist):
+			// Already gone: nothing to rescue and nothing to delete.
+		case errors.Is(err, vfs.ErrExist):
+			// It appeared between the check and the move — the survivor has
+			// one after all, so this copy is redundant.
+			r.Deleted = append(r.Deleted, m)
+			if err := mv.src.Remove(ctx, m.SrcLocal); err != nil && !errors.Is(err, vfs.ErrNotExist) {
+				r.Failed = append(r.Failed, Failure{Move: m, Err: err})
+				r.Deleted = r.Deleted[:len(r.Deleted)-1]
+			}
+		default:
+			r.Failed = append(r.Failed, Failure{Move: m, Err: err})
+		}
+	}
+	return r
+}

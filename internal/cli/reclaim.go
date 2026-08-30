@@ -176,6 +176,13 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if age == 0 {
+		// reclaim treats a zero Age as "unset" and substitutes DefaultAge, so
+		// passing it through would make `--age 0` mean the 30-day gate rather
+		// than none at all. The smallest non-zero duration says what the flag
+		// says: everything already quarantined is old enough.
+		age = time.Nanosecond
+	}
 
 	ctx := context.Background()
 	opts := reclaim.PruneOptions{
@@ -185,6 +192,13 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		Commit:    flagPruneCommit,
 		Limit:     flagPruneLimit,
 	}
+
+	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("sidecar access: %w", err)
+	}
+	defer moverCleanup()
+	opts.Sidecars = mover
 
 	if flagPruneCommit {
 		ok, err := confirmPrune(ctx, cmd, l, opts)

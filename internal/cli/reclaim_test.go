@@ -276,3 +276,25 @@ func TestConfirmPruneRespectsLimit(t *testing.T) {
 		t.Errorf("confirmPrune should cap at the limit: %q", out.String())
 	}
 }
+
+// TestParseAgeZeroIsNotTheDefault guards the trap behind `--age 0`:
+// reclaim.PruneOptions treats a zero Age as "unset" and substitutes the
+// 30-day default, so passing a parsed zero straight through would make the
+// flag mean the opposite of what it says — the full gate instead of none.
+func TestParseAgeZeroIsNotTheDefault(t *testing.T) {
+	got, err := parseAge("0")
+	if err != nil {
+		t.Fatalf("parseAge(0): %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("parseAge(0) = %v, want 0 — runPrune relies on this to spot the case", got)
+	}
+	if reclaim.DefaultAge == 0 {
+		t.Fatal("DefaultAge is zero, so the substitution this guards against cannot be detected")
+	}
+	// What runPrune sends on instead: non-zero, so withDefaults leaves it be,
+	// and small enough that everything already quarantined qualifies.
+	if sent := time.Nanosecond; sent == 0 || sent >= reclaim.DefaultAge {
+		t.Errorf("the substituted age %v does not mean 'no gate'", sent)
+	}
+}
