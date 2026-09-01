@@ -412,3 +412,46 @@ func TestChooseBitrateStillOutranksCodec(t *testing.T) {
 		t.Errorf("deciding rule = %q, want bitrate", last.Rule)
 	}
 }
+
+func TestChooseStagingNeverCountsAsFiledUnderACustomFiled(t *testing.T) {
+	// organize.Filed's shape: everything under the library root is "filed".
+	// The staging directories live inside that root, so without the
+	// composition in filedPredicate this pair tied on location and fell
+	// through to the older-scene-id backstop.
+	underLibrary := func(p string) bool { return strings.HasPrefix(p, "/data/") }
+	files := map[string]ledger.PrimaryFile{
+		"200": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "h264", Size: 1_000_000,
+			Path: "/data/Bettie Bondage/2022-01-07_Bettie.Bondage-Mom.Fucks.Daughter's.Ex_4k.mp4"},
+		"100": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "h264", Size: 1_000_000,
+			Path: "/data/tmp4/2022-01-07_Bettie.Bondage-Mom.Fucks.Daughter's.Ex_4k.mp4"},
+	}
+	rules := DefaultRules()
+	rules.Filed = underLibrary
+
+	// 100 is the older scene id, so the scene_id backstop would pick the
+	// staging copy: only the location rule keeps the filed one.
+	got := Choose(group("100", "200"), files, rules)
+	if got.Keeper != "200" {
+		t.Fatalf("Keeper = %q, want 200 (the filed copy, not the one in /data/tmp4)", got.Keeper)
+	}
+	last := got.Steps[len(got.Steps)-1]
+	if last.Rule != "location" || last.Detail != "not filed vs filed" {
+		t.Errorf("deciding step = %+v, want location/not filed vs filed", last)
+	}
+}
+
+func TestChooseEmptyStagingPrefixesTrustsFiledAlone(t *testing.T) {
+	// An explicitly empty (non-nil) StagingPrefixes opts out of the staging
+	// disqualification, rather than falling back to the defaults.
+	files := map[string]ledger.PrimaryFile{
+		"1": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "h264", Size: 1_000_000, Path: "/data/tmp4/a.mp4"},
+		"2": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "h264", Size: 1_000_000, Path: "/elsewhere/b.mp4"},
+	}
+	rules := DefaultRules()
+	rules.StagingPrefixes = []string{}
+	rules.Filed = func(p string) bool { return strings.HasPrefix(p, "/data/") }
+	got := Choose(group("1", "2"), files, rules)
+	if got.Keeper != "1" {
+		t.Fatalf("Keeper = %q, want 1 (staging disqualification opted out)", got.Keeper)
+	}
+}

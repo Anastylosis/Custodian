@@ -11,8 +11,12 @@ import (
 // base directory — the location tiebreak REBUILD.md §4.3 uses to settle a
 // `certain` group without falling into review: a location-only check, not
 // an exact target-path match, so a filed file with a stale resolution token
-// in its name still counts. Meant to back keeper.Rules.Filed once that
-// wiring lands; not called from keeper yet.
+// in its name still counts.
+//
+// This answers only "is it in the library", which on a layout whose staging
+// directories sit inside the library (/data/tmp under /data) is true of
+// everything. It backs keeper.Rules.Filed, and keeper composes it with the
+// staging prefixes rather than trusting it alone — see keeper.filedPredicate.
 //
 // filePath and cfg.BaseDir are Stash paths, always "/"-separated, so this
 // uses "path", not "path/filepath" (whose separator follows the OS running

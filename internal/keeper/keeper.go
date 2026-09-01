@@ -43,9 +43,9 @@ type Rules struct {
 	// any of these prefixes. Used to build the default Filed when Filed is
 	// nil.
 	StagingPrefixes []string
-	// Filed reports whether path is already filed (not staging) — the
-	// location tiebreak. Nil falls back to "does not start with a
-	// StagingPrefixes prefix".
+	// Filed reports whether path is already filed — the location tiebreak.
+	// Nil means "anywhere". Whatever it answers, a path under a
+	// StagingPrefixes prefix is never filed: see filedPredicate.
 	Filed func(path string) bool
 
 	// Eligible restricts Choose's keeper pool to these scene ids — the
@@ -108,6 +108,28 @@ func DefaultRules() Rules {
 	}
 }
 
+// filedPredicate is the location rule's effective test: r.Filed, with any
+// path under a StagingPrefixes prefix disqualified whatever r.Filed says.
+//
+// The composition is the point. A caller-supplied Filed — organize.Filed,
+// which asks only whether the path sits under the library root — calls
+// /data/tmp4/x.mp4 filed, because the staging directories live inside the
+// library too. That made the location rule a no-op for every file in the
+// library and pushed its groups down to the older-scene-id backstop.
+func (r Rules) filedPredicate() func(string) bool {
+	prefixes := r.StagingPrefixes
+	if prefixes == nil {
+		prefixes = DefaultRules().StagingPrefixes
+	}
+	under := r.Filed
+	if under == nil {
+		under = func(string) bool { return true }
+	}
+	return func(path string) bool {
+		return under(path) && !hasStagingPrefix(path, prefixes)
+	}
+}
+
 func filedFunc(stagingPrefixes []string) func(string) bool {
 	return func(path string) bool { return !hasStagingPrefix(path, stagingPrefixes) }
 }
@@ -136,13 +158,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	if len(ids) == 0 {
 		return Choice{}
 	}
-	if r.Filed == nil {
-		prefixes := r.StagingPrefixes
-		if prefixes == nil {
-			prefixes = DefaultRules().StagingPrefixes
-		}
-		r.Filed = filedFunc(prefixes)
-	}
+	r.Filed = r.filedPredicate()
 
 	pool := ids
 	var completeness *Step
