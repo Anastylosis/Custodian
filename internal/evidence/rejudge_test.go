@@ -219,3 +219,51 @@ func TestClassifyBoundaryOfTrimmedThreshold(t *testing.T) {
 		t.Errorf("classify(1050.1, 1000) = %v, want longer (just over limit)", got)
 	}
 }
+
+func TestRejudgeSkipsGroupsWhoseCanonicalCarriesNoRuntime(t *testing.T) {
+	// stash-box often has no duration for a scene, and `canon` stores the
+	// row anyway. Judged against a canonical of 0 every real duration reads
+	// as longer, which would force the group to mistag — the verdict that
+	// says the metadata is wrong — on no evidence at all.
+	l := newTestLedger(t)
+	seedGroup(t, l, "sig-1", Conflicted,
+		fixtureScene("1", 5618, 3_600_000, "h1"),
+		fixtureScene("2", 4950, 2_300_000, "h2"))
+	putCanonical(t, l, "1", "stash-box", "https://sb", 0)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 0)
+
+	sum, err := Rejudge(context.Background(), l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.ToMistag != 0 {
+		t.Errorf("ToMistag = %d, want 0 (a canonical of 0s is no canonical)", sum.ToMistag)
+	}
+	groups, err := l.Groups(context.Background(), ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if groups[0].Verdict != Conflicted {
+		t.Errorf("Verdict = %q, want it left as conflicted", groups[0].Verdict)
+	}
+}
+
+func TestRejudgeIgnoresAZeroRowBesideARealOne(t *testing.T) {
+	// A scene carrying both a runtime-less row and a real one is judged on
+	// the real one, and the pair must not read as "sources disagree".
+	l := newTestLedger(t)
+	seedGroup(t, l, "sig-1", Conflicted,
+		fixtureScene("1", 1000, 1_000_000, "h1"),
+		fixtureScene("2", 1000, 900_000, "h2"))
+	putCanonical(t, l, "1", "stash-box", "https://sb", 0)
+	putCanonical(t, l, "1", "fss", "https://fss", 1000)
+	putCanonical(t, l, "2", "fss", "https://fss", 1000)
+
+	sum, err := Rejudge(context.Background(), l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.ToCertain != 1 || sum.ToMistag != 0 {
+		t.Errorf("summary = %+v, want 1 to certain and no mistag", sum)
+	}
+}

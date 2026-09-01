@@ -87,6 +87,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
 		}
+		canons = usableCanonicals(canons)
 		if !everySceneHasCanonical(g.SceneIDs, canons) {
 			continue
 		}
@@ -126,6 +127,30 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 
 	sum.Duration = time.Since(start)
 	return sum, nil
+}
+
+// usableCanonicals drops canonical rows carrying no runtime. A stash-box
+// entry frequently has no duration, and `canon` stores the row regardless —
+// it still records that the scene was matched. Judging against one is worse
+// than not judging at all: classify measures against a canonical of 0, so
+// every real duration reads as longer than canonical and the group is forced
+// to `mistag`, which is exactly the verdict that says the metadata is wrong.
+// Dropping the row instead leaves the scene with no canonical, so Rejudge
+// skips its group and the scan's own verdict stands.
+func usableCanonicals(in map[string][]ledger.Canonical) map[string][]ledger.Canonical {
+	out := make(map[string][]ledger.Canonical, len(in))
+	for id, cs := range in {
+		kept := make([]ledger.Canonical, 0, len(cs))
+		for _, c := range cs {
+			if c.Duration > 0 {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) > 0 {
+			out[id] = kept
+		}
+	}
+	return out
 }
 
 func everySceneHasCanonical(ids []string, canons map[string][]ledger.Canonical) bool {
