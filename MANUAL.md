@@ -244,7 +244,11 @@ rule's threshold is a tie that falls through to the next rule:
 1. **completeness** — a `partial` copy never competes on quality at all
 2. **resolution tier** — 1080-tier beats 720-tier; 1920×1080 and 1920×1088 tie
 3. **bitrate**, above a significance threshold
-4. **codec preference**
+4. **codec preference** — `prores`, then `av1`, `hevc`, `h264`, `vp9`, `vp8`,
+   then the legacy ladder down to `mpeg1video` and `mjpeg`; an unlisted codec
+   ranks below every listed one. Because this rule only fires once tier and
+   bitrate have tied, it decides between two copies at the *same* bitrate,
+   where the legacy codec is the worse picture
 5. **file size**, above a threshold
 6. **filed location** — the file already under the organize template's base
 7. **older scene id** — the terminal tiebreak

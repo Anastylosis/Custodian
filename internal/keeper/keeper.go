@@ -58,13 +58,51 @@ type Rules struct {
 	Eligible []string
 }
 
+// defaultCodecPreference ranks every codec Stash reports in this library,
+// best first. It is a preference order, not an efficiency order: the two
+// agree from av1 down to mpeg1video, but prores heads the list despite
+// being the least efficient of the lot, because an intra-only mastering
+// codec is the best copy to keep when one turns up in a group.
+//
+// The ordering below av1/hevc/h264/vp9 matters because the codec rule only
+// fires when tier ties and bitrates are within BitrateSignificance. A
+// legacy codec needs more bitrate than a modern one for the same picture,
+// so a wmv3 sitting at an hevc's bitrate is the worse copy and loses here
+// — but before this list ran past vp9, every legacy codec ranked equal-last
+// and tied against every other, falling through to size instead.
+//
+// A codec absent from the list still ranks below every listed one, so an
+// unrecognised codec loses to mpeg1video rather than beating it.
+var defaultCodecPreference = []string{
+	"prores",
+	"av1",
+	"hevc",
+	"h264",
+	"vp9",
+	"vp8",
+	"vc1",
+	"wmv3",
+	"mpeg4",
+	"vp6f",
+	"msmpeg4v3",
+	"wmv2",
+	"msmpeg4v2",
+	"wmv1",
+	"rv30",
+	"flv1",
+	"h263",
+	"mpeg2video",
+	"mpeg1video",
+	"mjpeg",
+}
+
 // DefaultRules is REBUILD.md §4.3's starting point.
 func DefaultRules() Rules {
 	staging := []string{"/data/tmp", "/data/nosort"}
 	return Rules{
 		BitrateSignificance: 0.10,
 		SizeSignificance:    0.10,
-		CodecPreference:     []string{"av1", "hevc", "h264", "vp9"},
+		CodecPreference:     defaultCodecPreference,
 		StagingPrefixes:     staging,
 		Filed:               filedFunc(staging),
 	}

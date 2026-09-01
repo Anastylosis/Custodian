@@ -332,3 +332,83 @@ func TestChooseEmptyEligibleFallsBackToWholeGroup(t *testing.T) {
 		t.Fatalf("Keeper = %q, want 9904 (fell back to the whole group)", got.Keeper)
 	}
 }
+
+// sameExceptCodec builds a two-scene group whose files differ only in video
+// codec, so tier, bitrate and size all tie and the codec rule decides.
+func sameExceptCodec(aCodec, bCodec string) map[string]ledger.PrimaryFile {
+	return map[string]ledger.PrimaryFile{
+		"1": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: aCodec, Size: 1_000_000},
+		"2": {Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: bCodec, Size: 1_000_000},
+	}
+}
+
+func TestDefaultCodecPreferenceRanksTheWholeLadder(t *testing.T) {
+	// Every adjacent pair in the default ladder, best first: the earlier
+	// codec must win on the codec rule alone.
+	for i := 0; i < len(defaultCodecPreference)-1; i++ {
+		better, worse := defaultCodecPreference[i], defaultCodecPreference[i+1]
+		got := Choose(group("1", "2"), sameExceptCodec(better, worse), DefaultRules())
+		if got.Keeper != "1" {
+			t.Errorf("Keeper = %q for %s vs %s, want 1 (%s ranks better)", got.Keeper, better, worse, better)
+			continue
+		}
+		last := got.Steps[len(got.Steps)-1]
+		if last.Rule != "codec" {
+			t.Errorf("deciding rule for %s vs %s = %q, want codec", better, worse, last.Rule)
+		}
+	}
+}
+
+func TestChooseLegacyCodecsNoLongerTie(t *testing.T) {
+	// Before the ladder ran past vp9 these all ranked equal-last and tied,
+	// falling through to size and then scene_id.
+	for _, tc := range []struct{ better, worse string }{
+		{"vc1", "mpeg4"},
+		{"wmv3", "msmpeg4v3"},
+		{"mpeg4", "wmv2"},
+		{"wmv1", "flv1"},
+		{"h263", "mpeg2video"},
+		{"mpeg2video", "mpeg1video"},
+	} {
+		got := Choose(group("1", "2"), sameExceptCodec(tc.better, tc.worse), DefaultRules())
+		if got.Keeper != "1" {
+			t.Errorf("Keeper = %q for %s vs %s, want 1", got.Keeper, tc.better, tc.worse)
+			continue
+		}
+		last := got.Steps[len(got.Steps)-1]
+		if last.Rule != "codec" || last.Detail != tc.better+" vs "+tc.worse {
+			t.Errorf("deciding step for %s vs %s = %+v, want codec/%s vs %s",
+				tc.better, tc.worse, last, tc.better, tc.worse)
+		}
+	}
+}
+
+func TestChooseUnrecognisedCodecLosesToTheWorstRanked(t *testing.T) {
+	worst := defaultCodecPreference[len(defaultCodecPreference)-1]
+	got := Choose(group("1", "2"), sameExceptCodec(worst, "cinepak"), DefaultRules())
+	if got.Keeper != "1" {
+		t.Fatalf("Keeper = %q, want 1 (%s outranks an unlisted codec)", got.Keeper, worst)
+	}
+	last := got.Steps[len(got.Steps)-1]
+	if last.Rule != "codec" {
+		t.Errorf("deciding rule = %q, want codec", last.Rule)
+	}
+}
+
+func TestChooseBitrateStillOutranksCodec(t *testing.T) {
+	// The ladder must not change where codec sits in the chain: a modern
+	// codec at a materially lower bitrate still loses on bitrate, because
+	// in this library those are re-encodes of the file beside them.
+	files := map[string]ledger.PrimaryFile{
+		"1": {Width: 1920, Height: 1080, BitRate: 7_810_000, VideoCodec: "h264", Size: 2_555_000_000},
+		"2": {Width: 1920, Height: 1080, BitRate: 2_630_000, VideoCodec: "av1", Size: 859_000_000},
+	}
+	got := Choose(group("1", "2"), files, DefaultRules())
+	if got.Keeper != "1" {
+		t.Fatalf("Keeper = %q, want 1 (bitrate decides before codec)", got.Keeper)
+	}
+	last := got.Steps[len(got.Steps)-1]
+	if last.Rule != "bitrate" {
+		t.Errorf("deciding rule = %q, want bitrate", last.Rule)
+	}
+}
