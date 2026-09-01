@@ -124,6 +124,9 @@ func formatSummary(s evidence.Summary) string {
 	out += fmt.Sprintf("  probable:    %d (%s) — review only, plan does not choose a keeper yet\n", s.Probable, confirm.HumanBytes(s.ProbableBytes))
 	out += fmt.Sprintf("  rejected:    %d (%s)\n", s.Rejected, confirm.HumanBytes(s.RejectedBytes))
 	out += fmt.Sprintf("  dismissed:   %d (%s)\n", s.Dismissed, confirm.HumanBytes(s.DismissedBytes))
+	if s.Settled > 0 {
+		out += fmt.Sprintf("  settled:     %d — already quarantined or reclaimed, left untouched\n", s.Settled)
+	}
 	out += fmt.Sprintf("  duration:    %s\n", s.Duration.Round(time.Millisecond))
 	return out
 }

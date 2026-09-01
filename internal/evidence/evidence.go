@@ -177,8 +177,13 @@ type Summary struct {
 	ProbableBytes   int64
 	Rejected        int
 	RejectedBytes   int64
-	Generators      map[string]GeneratorSummary
-	Duration        time.Duration
+
+	// Settled counts groups the generators found again that `apply` or
+	// `prune` has already acted on. They are left exactly as the acting run
+	// recorded them, and judged by nobody.
+	Settled    int
+	Generators map[string]GeneratorSummary
+	Duration   time.Duration
 }
 
 // Run executes every generator, merges their groups by signature so the
@@ -199,6 +204,15 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	existing, err := l.ExistingSignatures(ctx)
 	if err != nil {
 		return Summary{}, fmt.Errorf("evidence: reading existing signatures: %w", err)
+	}
+
+	// Groups apply or prune already acted on are not this run's to judge:
+	// the losers' files moved but their oshashes did not, so the generators
+	// still find them. Dropping them here keeps them out of the summary as
+	// well as out of the ledger.
+	settled, err := l.TerminalSignatures(ctx)
+	if err != nil {
+		return Summary{}, fmt.Errorf("evidence: reading settled signatures: %w", err)
 	}
 
 	index := map[string]*Group{}
@@ -222,9 +236,14 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		genSummaries[gen.Name()] = gs
 	}
 
-	groups := make([]Group, len(order))
-	for i, sig := range order {
-		groups[i] = *index[sig]
+	groups := make([]Group, 0, len(order))
+	var settledCount int
+	for _, sig := range order {
+		if settled[sig] {
+			settledCount++
+			continue
+		}
+		groups = append(groups, *index[sig])
 	}
 
 	for i := range groups {
@@ -239,6 +258,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	}
 
 	summary := summarize(groups)
+	summary.Settled = settledCount
 	summary.Generators = genSummaries
 	summary.Duration = time.Since(start)
 

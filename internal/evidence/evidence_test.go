@@ -338,3 +338,53 @@ func TestRunIgnoresUnknownDecisionKind(t *testing.T) {
 		t.Errorf("Summary.Dismissed = %d, want 0 for an unknown decision kind", summary.Dismissed)
 	}
 }
+
+func TestRunLeavesSettledGroupsOutOfTheSummary(t *testing.T) {
+	// The generators find a quarantined group again — moving a loser's file
+	// does not change its oshash, so the signature is unchanged. Run must
+	// neither rejudge it nor count it as fresh work.
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "agree"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "a1", sid),
+		fixtureScene("2", 100.5, 900, "a2", sid),
+	})
+
+	if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance}); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("groups = %d, want 1", len(groups))
+	}
+	runID, err := l.BeginRun(ctx, "apply", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.SetOutcome(ctx, groups[0].Signature, ledger.VerdictQuarantined, runID); err != nil {
+		t.Fatalf("SetOutcome: %v", err)
+	}
+
+	sum, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if sum.Settled != 1 {
+		t.Errorf("Settled = %d, want 1", sum.Settled)
+	}
+	if sum.Certain != 0 || sum.CertainBytes != 0 {
+		t.Errorf("certain = %d (%d bytes), want 0 — the group is already quarantined",
+			sum.Certain, sum.CertainBytes)
+	}
+	after, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictQuarantined})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(after) != 1 {
+		t.Errorf("quarantined groups = %d, want 1 (the rescan overwrote it)", len(after))
+	}
+}

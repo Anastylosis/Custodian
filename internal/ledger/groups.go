@@ -95,6 +95,23 @@ type GroupFilter struct {
 	AppliedBefore time.Time
 }
 
+// terminalVerdictList is the SQL literal set of verdicts a scan must leave
+// alone: `apply` writes quarantined and `prune` writes reclaimed, and both
+// sit outside the scan's authority.
+//
+// A scan re-finds a quarantined group — the losers' files moved, but their
+// oshashes did not, so the signature is unchanged — and without this it
+// would upsert the group straight back to `certain`, or tombstone it when a
+// generator no longer matched. Either one hides the group from `prune`,
+// which selects on verdict = quarantined and gone_run IS NULL, stranding
+// every quarantined file with nothing left to reclaim it. Tombstoning a
+// reclaimed group likewise drops it out of `status`'s reclaimed total.
+//
+// ReplaceGroups therefore skips these signatures entirely rather than only
+// preserving the verdict column: the scenes, evidence and steps belong to
+// the run that acted, and `prune` reads the scene list back.
+const terminalVerdictList = `'` + VerdictQuarantined + `', '` + VerdictReclaimed + `'`
+
 // ReplaceGroups upserts groups seen this run and marks gone_run on any
 // candidate_group not seen — wholesale for the run, the way TombstoneUnseen
 // treats scenes.
@@ -111,14 +128,26 @@ func (l *Ledger) ReplaceGroups(ctx context.Context, runID int64, groups []Group)
 	}
 	defer stmts.close()
 
+	terminal, err := terminalSignatures(ctx, tx)
+	if err != nil {
+		return err
+	}
+
 	for _, g := range groups {
+		// A group apply or prune has already acted on is not the scan's to
+		// rewrite: leaving it whole keeps its verdict, its keeper's losers
+		// and its evidence exactly as the run that acted recorded them.
+		if terminal[g.Signature] {
+			continue
+		}
 		if err := stmts.upsertGroup(ctx, runID, g); err != nil {
 			return err
 		}
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE candidate_group SET gone_run = ? WHERE seen_run < ? AND gone_run IS NULL`,
+		`UPDATE candidate_group SET gone_run = ? WHERE seen_run < ? AND gone_run IS NULL
+			AND verdict NOT IN (`+terminalVerdictList+`)`,
 		runID, runID); err != nil {
 		return fmt.Errorf("ledger: tombstoning gone candidate_groups: %w", err)
 	}
@@ -127,6 +156,38 @@ func (l *Ledger) ReplaceGroups(ctx context.Context, runID int64, groups []Group)
 		return fmt.Errorf("ledger: committing ReplaceGroups: %w", err)
 	}
 	return nil
+}
+
+// TerminalSignatures reads the groups a scan must leave alone, so a caller
+// can drop them before judging rather than have ReplaceGroups discard the
+// work afterwards — and so a scan's summary does not report groups it will
+// not write.
+func (l *Ledger) TerminalSignatures(ctx context.Context) (map[string]bool, error) {
+	return scanTerminalSignatures(l.db.QueryContext(ctx,
+		`SELECT signature FROM candidate_group WHERE verdict IN (`+terminalVerdictList+`)`))
+}
+
+// terminalSignatures reads the groups a scan must leave alone.
+func terminalSignatures(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	return scanTerminalSignatures(tx.QueryContext(ctx,
+		`SELECT signature FROM candidate_group WHERE verdict IN (`+terminalVerdictList+`)`))
+}
+
+func scanTerminalSignatures(rows *sql.Rows, err error) (map[string]bool, error) {
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading terminal candidate_groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]bool{}
+	for rows.Next() {
+		var sig string
+		if err := rows.Scan(&sig); err != nil {
+			return nil, fmt.Errorf("ledger: scanning terminal candidate_group: %w", err)
+		}
+		out[sig] = true
+	}
+	return out, rows.Err()
 }
 
 type groupStatements struct {

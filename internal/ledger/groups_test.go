@@ -1139,3 +1139,120 @@ func TestStatsQuarantinedAndReclaimedBytesExcludedFromReclaimable(t *testing.T) 
 		t.Errorf("ReclaimableBytes = %d, want 75 (quarantined/reclaimed excluded)", stats.ReclaimableBytes)
 	}
 }
+
+// terminalGroup seeds one group already at verdict, the way apply or prune
+// leaves it, and returns the run that "acted".
+func terminalGroup(t *testing.T, l *Ledger, signature, verdict string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []Group{{
+		Signature: signature, SceneIDs: []string{"1", "2"},
+		Verdict: VerdictCertain, Reason: "durations agree", Reclaimable: 100,
+		Evidence: []Evidence{{Generator: "stash_id", Kind: "shared_stash_id", Detail: "e sid"}},
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	if err := l.SetChoice(ctx, signature, "1", []string{"2"}, nil); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+	if err := l.SetOutcome(ctx, signature, verdict, runID); err != nil {
+		t.Fatalf("SetOutcome: %v", err)
+	}
+	return runID
+}
+
+func TestReplaceGroupsLeavesAQuarantinedGroupAlone(t *testing.T) {
+	// A rescan re-finds the group (the losers' oshashes did not change when
+	// their files moved) and would otherwise upsert it back to `certain`,
+	// hiding it from prune and stranding the quarantined files.
+	l := newTestLedger(t)
+	ctx := context.Background()
+	terminalGroup(t, l, "sig-1", VerdictQuarantined)
+
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []Group{{
+		Signature: "sig-1", SceneIDs: []string{"1", "2"},
+		Verdict: VerdictCertain, Reason: "rescanned", Reclaimable: 999,
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+
+	got, err := l.Groups(ctx, GroupFilter{Verdict: VerdictQuarantined})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("quarantined groups = %d, want 1 (the rescan overwrote it)", len(got))
+	}
+	if got[0].Reason != "durations agree" {
+		t.Errorf("Reason = %q, want the applying run's reason kept", got[0].Reason)
+	}
+	if got[0].Reclaimable == 999 {
+		t.Error("Reclaimable = 999, want the rescan's figure rejected")
+	}
+	if got[0].Keeper != "1" {
+		t.Errorf("Keeper = %q, want 1 (prune reads it back)", got[0].Keeper)
+	}
+}
+
+func TestReplaceGroupsDoesNotTombstoneATerminalGroupItNoLongerFinds(t *testing.T) {
+	// The other half of the same hazard: a generator that stops matching
+	// would tombstone the group, and prune filters on gone_run IS NULL.
+	l := newTestLedger(t)
+	ctx := context.Background()
+	terminalGroup(t, l, "sig-1", VerdictQuarantined)
+	terminalGroup(t, l, "sig-2", VerdictReclaimed)
+
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, nil); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+
+	for _, v := range []string{VerdictQuarantined, VerdictReclaimed} {
+		got, err := l.Groups(ctx, GroupFilter{Verdict: v})
+		if err != nil {
+			t.Fatalf("Groups(%s): %v", v, err)
+		}
+		if len(got) != 1 {
+			t.Errorf("%s groups = %d, want 1 (tombstoned by a scan that missed it)", v, len(got))
+		}
+	}
+}
+
+func TestReplaceGroupsStillTombstonesANonTerminalGroup(t *testing.T) {
+	l := newTestLedger(t)
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []Group{{
+		Signature: "sig-1", SceneIDs: []string{"1", "2"}, Verdict: VerdictCertain,
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	next, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, next, nil); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	got, err := l.Groups(ctx, GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("live groups = %d, want 0 (an ordinary group must still tombstone)", len(got))
+	}
+}
