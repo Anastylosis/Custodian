@@ -196,6 +196,8 @@ CREATE TABLE IF NOT EXISTS canonical (
   duration    REAL NOT NULL,
   title       TEXT NOT NULL DEFAULT '',
   matched_by  TEXT NOT NULL DEFAULT '',
+  release_date TEXT NOT NULL DEFAULT '',   -- the source's own release date
+  richness    INTEGER NOT NULL DEFAULT 0,  -- how much metadata the entry carries
   fetched_run INTEGER NOT NULL,
   PRIMARY KEY(scene_id, source, origin)
 );

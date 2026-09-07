@@ -36,6 +36,11 @@ type Options struct {
 	Verdicts []string
 	// Limit caps how many scenes are looked up (0 = no limit).
 	Limit int
+	// Refresh looks up scenes that already carry a canonical row too, and
+	// replaces it. Without it a scene is asked about once and never again,
+	// which leaves rows an older custodian wrote missing the release date
+	// and richness the stash_id conflict rule reads.
+	Refresh bool
 }
 
 // SourceReport is one source's tally from a Fetch run.
@@ -95,7 +100,11 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 	seen := map[string]bool{}
 	var sceneIDs []string
 	for _, v := range verdicts {
-		ids, err := l.ScenesNeedingCanonical(ctx, v)
+		scenesFor := l.ScenesNeedingCanonical
+		if opts.Refresh {
+			scenesFor = l.ScenesInLiveGroups
+		}
+		ids, err := scenesFor(ctx, v)
 		if err != nil {
 			return Report{}, fmt.Errorf("canonical: %w", err)
 		}

@@ -192,3 +192,70 @@ func TestStashBoxSourceNameIncludesEndpoint(t *testing.T) {
 		t.Errorf("Name() = %q", got)
 	}
 }
+
+// The conflict rule ranks two entries by release date and then by how much
+// metadata each carries, so Lookup has to bring both back.
+func TestStashBoxSourceRecordsReleaseDateAndRichness(t *testing.T) {
+	_, c := newFakeStashBox(t, func(ids []string) [][]stash.ScrapedScene {
+		out := make([][]stash.ScrapedScene, len(ids))
+		for i, id := range ids {
+			if id == "1" {
+				out[i] = []stash.ScrapedScene{{
+					RemoteSiteID: "sid-1", Title: "As Good As it Looks", Duration: 1672,
+					Date:    "2022-09-24",
+					Details: "a description", Image: "https://img.test/cover.jpg",
+					URLs:   []string{"https://studio.test/scene"},
+					Studio: &stash.ScrapedStudio{Name: "Anal Therapy XXX"},
+					Performers: []stash.ScrapedPerformer{
+						{Name: "A"}, {Name: "B"},
+					},
+					Tags: []stash.ScrapedTag{{Name: "t1"}, {Name: "t2"}, {Name: "t3"}},
+				}}
+			}
+		}
+		return out
+	})
+
+	src := StashBoxSource{Client: c, Endpoint: "https://sb.test/graphql", Delay: -1}
+	got, err := src.Lookup(context.Background(), []ledger.SceneRef{
+		{ID: "1", StashIDs: []ledger.StashIDRef{{Endpoint: "https://sb.test/graphql", StashID: "sid-1"}}},
+	})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d canonicals, want 1", len(got))
+	}
+	if got[0].ReleaseDate != "2022-09-24" {
+		t.Errorf("release date = %q, want 2022-09-24", got[0].ReleaseDate)
+	}
+	// 2 performers + 3 tags + 1 url + details + image + studio.
+	if got[0].Richness != 9 {
+		t.Errorf("richness = %d, want 9", got[0].Richness)
+	}
+}
+
+// An entry a stash-box merged away comes back with nothing on it, which is
+// exactly the score that has to lose a tie.
+func TestStashBoxSourceScoresAnEmptyEntryZero(t *testing.T) {
+	_, c := newFakeStashBox(t, func(ids []string) [][]stash.ScrapedScene {
+		out := make([][]stash.ScrapedScene, len(ids))
+		for i, id := range ids {
+			if id == "1" {
+				out[i] = []stash.ScrapedScene{{RemoteSiteID: "sid-1", Title: "Gone", Duration: 900}}
+			}
+		}
+		return out
+	})
+
+	src := StashBoxSource{Client: c, Endpoint: "https://sb.test/graphql", Delay: -1}
+	got, err := src.Lookup(context.Background(), []ledger.SceneRef{
+		{ID: "1", StashIDs: []ledger.StashIDRef{{Endpoint: "https://sb.test/graphql", StashID: "sid-1"}}},
+	})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if got[0].Richness != 0 || got[0].ReleaseDate != "" {
+		t.Errorf("canonical = %+v, want richness 0 and no date", got[0])
+	}
+}

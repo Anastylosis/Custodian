@@ -17,7 +17,7 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
@@ -79,6 +79,15 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 			return err
 		}
 		if err := l.addColumnIfMissing(ctx, "mutation_log", "ok", "INTEGER"); err != nil {
+			return err
+		}
+	}
+
+	if current < 6 {
+		if err := l.addColumnIfMissing(ctx, "canonical", "release_date", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := l.addColumnIfMissing(ctx, "canonical", "richness", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 	}

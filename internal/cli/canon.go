@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/canonical"
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -17,6 +18,7 @@ var (
 	flagCanonFSSJSON  string
 	flagCanonVerdict  string
 	flagCanonLimit    int
+	flagCanonRefresh  bool
 	flagCanonLedger   string
 )
 
@@ -24,9 +26,15 @@ func newCanonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "canon",
 		Short: "Fetch canonical runtimes from a stash-box or an FSS catalogue",
-		Long: `Finds scenes belonging to a live group with the given verdict (conflicted by
-default) that carry no canonical duration yet, asks the configured source(s)
-about them, and stores whatever each source found.
+		Long: `Finds scenes belonging to a live group with one of the given verdicts
+(conflicted and rejected by default) that carry no canonical duration yet,
+asks the configured source(s) about them, and stores whatever each source
+found.
+
+Rejected groups are looked up because a rejection for a stash_id conflict is
+the one verdict the endpoint itself can overturn: "custodian rejudge" reads
+both entries' runtimes, release dates and metadata, and where they describe
+one scene the group rejoins the chain.
 
 "custodian rejudge" is what reads canon's results and moves groups between
 verdicts; canon itself only fetches and stores.`,
@@ -36,8 +44,9 @@ verdicts; canon itself only fetches and stores.`,
 	cmd.Flags().StringVar(&flagCanonEndpoint, "endpoint", "", "stash-box endpoint (default: sources.stash_box_endpoint, or the server's only configured one)")
 	cmd.Flags().StringVar(&flagCanonFSSDB, "fss-db", "", "path to FSS's sqlite database (default: sources.fss.db)")
 	cmd.Flags().StringVar(&flagCanonFSSJSON, "fss-json", "", "directory of FSS's *.json exports (default: sources.fss.json_dir)")
-	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted", "verdict whose scenes need a canonical")
+	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected", "comma-separated verdicts whose scenes need a canonical")
 	cmd.Flags().IntVar(&flagCanonLimit, "limit", 0, "limit the number of scenes looked up (0 = no limit)")
+	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a canonical, replacing it")
 	cmd.Flags().StringVar(&flagCanonLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
@@ -59,11 +68,24 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 	}
 
 	rep, err := canonical.Fetch(ctx, l, sources, canonical.Options{
-		Verdicts: []string{flagCanonVerdict},
+		Verdicts: splitVerdicts(flagCanonVerdict),
 		Limit:    flagCanonLimit,
+		Refresh:  flagCanonRefresh,
 	})
 	fmt.Fprint(cmd.OutOrStdout(), rep.String())
 	return err
+}
+
+// splitVerdicts turns --verdict's comma-separated list into the verdicts to
+// look up, dropping blanks so "conflicted," and " conflicted " both work.
+func splitVerdicts(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // buildCanonSources resolves --source into the canonical.Source(s) to run.

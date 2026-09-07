@@ -321,3 +321,142 @@ func TestUpdateVerdictReplacesCanonicalEvidenceWholesaleOnRepeatedCalls(t *testi
 		t.Fatalf("Evidence = %+v, want just the second call's row", got[0].Evidence)
 	}
 }
+
+// The conflict rule reads release_date and richness back out of the ledger,
+// so they have to survive the round trip like every other column.
+func TestPutCanonicalRoundTripsReleaseDateAndRichness(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	want := Canonical{
+		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1672,
+		Title: "As Good As it Looks", MatchedBy: "stash_id",
+		ReleaseDate: "2022-09-24", Richness: 9, FetchedRun: 1,
+	}
+	if err := l.PutCanonical(ctx, want); err != nil {
+		t.Fatalf("PutCanonical: %v", err)
+	}
+
+	got, err := l.Canonicals(ctx, []string{"1"})
+	if err != nil {
+		t.Fatalf("Canonicals: %v", err)
+	}
+	if len(got["1"]) != 1 {
+		t.Fatalf("got %d rows, want 1", len(got["1"]))
+	}
+	if got["1"][0] != want {
+		t.Errorf("canonical = %+v, want %+v", got["1"][0], want)
+	}
+}
+
+// An older ledger has neither column; opening it must add both rather than
+// fail, and rows written before the migration read back as unknown.
+func TestOpenMigratesCanonicalToReleaseDateAndRichness(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE canonical`); err != nil {
+		t.Fatalf("dropping canonical: %v", err)
+	}
+	if _, err := l.DB().ExecContext(ctx, `
+		CREATE TABLE canonical (
+		  scene_id TEXT NOT NULL, source TEXT NOT NULL, origin TEXT NOT NULL,
+		  duration REAL NOT NULL, title TEXT NOT NULL DEFAULT '',
+		  matched_by TEXT NOT NULL DEFAULT '', fetched_run INTEGER NOT NULL,
+		  PRIMARY KEY(scene_id, source, origin))`); err != nil {
+		t.Fatalf("creating the old canonical table: %v", err)
+	}
+	if _, err := l.DB().ExecContext(ctx,
+		`INSERT INTO canonical(scene_id, source, origin, duration, title, matched_by, fetched_run)
+		 VALUES('1', 'stash-box', 'https://sb', 1672, 'Old Row', 'stash_id', 1)`); err != nil {
+		t.Fatalf("seeding the old row: %v", err)
+	}
+	if _, err := l.DB().ExecContext(ctx, `DELETE FROM schema_version`); err != nil {
+		t.Fatalf("clearing schema_version: %v", err)
+	}
+
+	if err := l.applySchema(ctx); err != nil {
+		t.Fatalf("applySchema on an old ledger: %v", err)
+	}
+
+	got, err := l.Canonicals(ctx, []string{"1"})
+	if err != nil {
+		t.Fatalf("Canonicals after migration: %v", err)
+	}
+	if len(got["1"]) != 1 {
+		t.Fatalf("got %d rows, want the pre-migration row", len(got["1"]))
+	}
+	if got["1"][0].Title != "Old Row" || got["1"][0].ReleaseDate != "" || got["1"][0].Richness != 0 {
+		t.Errorf("migrated row = %+v, want the old values with empty new columns", got["1"][0])
+	}
+}
+
+// seedRejectedGroup writes twoScenes() and one live rejected group holding
+// them, the state `canon --verdict rejected` looks at.
+func seedRejectedGroup(t *testing.T, l *Ledger) int64 {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "full", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.UpsertScenes(ctx, runID, twoScenes()); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+	scanRun, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun (scan): %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, scanRun, []Group{
+		{Signature: "sig-1", SceneIDs: []string{"1", "2"}, Verdict: VerdictRejected, Reason: "x"},
+	}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	return scanRun
+}
+
+// --refresh has to offer up scenes that already have a canonical, which is
+// the one thing ScenesNeedingCanonical deliberately does not do.
+func TestScenesInLiveGroupsIncludesScenesThatAlreadyHaveACanonical(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	run := seedRejectedGroup(t, l)
+	if err := l.PutCanonical(ctx, Canonical{
+		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 100, FetchedRun: run,
+	}); err != nil {
+		t.Fatalf("PutCanonical: %v", err)
+	}
+
+	need, err := l.ScenesNeedingCanonical(ctx, VerdictRejected)
+	if err != nil {
+		t.Fatalf("ScenesNeedingCanonical: %v", err)
+	}
+	if len(need) != 1 || need[0] != "2" {
+		t.Errorf("ScenesNeedingCanonical = %v, want only the scene without a row", need)
+	}
+
+	all, err := l.ScenesInLiveGroups(ctx, VerdictRejected)
+	if err != nil {
+		t.Fatalf("ScenesInLiveGroups: %v", err)
+	}
+	if len(all) != 2 || all[0] != "1" || all[1] != "2" {
+		t.Errorf("ScenesInLiveGroups = %v, want both scenes", all)
+	}
+}
+
+// A group the last scan dropped is not something to look up again.
+func TestScenesInLiveGroupsIgnoresGoneGroups(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedGroup(t, l)
+	if _, err := l.DB().ExecContext(ctx,
+		`UPDATE candidate_group SET gone_run = 99 WHERE signature = 'sig-1'`); err != nil {
+		t.Fatalf("marking the group gone: %v", err)
+	}
+
+	all, err := l.ScenesInLiveGroups(ctx, VerdictRejected)
+	if err != nil {
+		t.Fatalf("ScenesInLiveGroups: %v", err)
+	}
+	if len(all) != 0 {
+		t.Errorf("ScenesInLiveGroups = %v, want nothing from a gone group", all)
+	}
+}

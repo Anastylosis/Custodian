@@ -82,6 +82,24 @@ func (s StashBoxSource) wait(ctx context.Context) error {
 	}
 }
 
+// richness scores how much metadata a stash-box entry carries, so that two
+// entries for one scene can be ranked when their release dates tie. The
+// weights are deliberately flat — this only has to separate a fleshed-out
+// entry from a thin one, and an entry a stash-box merged away comes back
+// with none of these at all.
+func richness(r stash.ScrapedScene) int {
+	n := len(r.Performers) + len(r.Tags) + len(r.URLs)
+	for _, s := range []string{r.Details, r.Code, r.Director, r.Image} {
+		if s != "" {
+			n++
+		}
+	}
+	if r.Studio != nil && r.Studio.Name != "" {
+		n++
+	}
+	return n
+}
+
 // matchStashBox reports the one scraped candidate whose remote id equals
 // the scene's own stash_id for endpoint — that equality is what makes it
 // the canonical rather than merely a search hit.
@@ -101,6 +119,7 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 			return ledger.Canonical{
 				SceneID: sc.ID, Source: "stash-box", Origin: endpoint,
 				Duration: float64(r.Duration), Title: r.Title, MatchedBy: "stash_id",
+				ReleaseDate: r.Date, Richness: richness(r),
 			}, true
 		}
 	}

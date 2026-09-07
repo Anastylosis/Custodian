@@ -171,3 +171,30 @@ func TestRunCanonPrintsReportWithNoSourceConfigured(t *testing.T) {
 		t.Fatalf("Report{}.String() = %q", rep.String())
 	}
 }
+
+func TestSplitVerdicts(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"conflicted,rejected", []string{"conflicted", "rejected"}},
+		{"conflicted", []string{"conflicted"}},
+		{" conflicted , rejected ", []string{"conflicted", "rejected"}},
+		{"conflicted,", []string{"conflicted"}},
+		{"", nil},
+		{",", nil},
+	}
+	for _, c := range cases {
+		got := splitVerdicts(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("splitVerdicts(%q) = %v, want %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("splitVerdicts(%q) = %v, want %v", c.in, got, c.want)
+				break
+			}
+		}
+	}
+}
