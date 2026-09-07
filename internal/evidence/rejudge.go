@@ -56,25 +56,32 @@ type RejudgeSummary struct {
 	ToCertain int
 	ToPartial int
 	ToMistag  int
-	Examples  []RejudgeExample
-	Duration  time.Duration
+	// Resolved counts the `rejected` groups whose stash_id conflict the
+	// endpoint's own answers settled, freeing them to be classified like
+	// any other group.
+	Resolved int
+	Examples []RejudgeExample
+	Duration time.Duration
 }
 
 // maxExamples caps RejudgeSummary.Examples.
 const maxExamples = 5
 
-// Rejudge re-classifies every live `conflicted` and `certain` group that
-// now has a canonical duration for every one of its scenes — the
+// Rejudge re-classifies every live `conflicted`, `certain` and `rejected`
+// group that now has a canonical duration for every one of its scenes — the
 // canonical_duration generator from REBUILD.md §4.2, run as a re-judge
 // rather than a group generator: it changes the verdict `scan` already
 // reached, it doesn't find new groups. Groups without a canonical for every
 // scene are left untouched.
+//
+// A `rejected` group is only reconsidered when resolveConflict can show its
+// two stash-box entries are one scene; otherwise its rejection stands.
 func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSummary, error) {
 	start := time.Now()
 	var sum RejudgeSummary
 
 	var groups []ledger.Group
-	for _, v := range []string{Conflicted, Certain} {
+	for _, v := range []string{Conflicted, Certain, Rejected} {
 		gs, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
@@ -92,6 +99,18 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 			continue
 		}
 
+		var resolution conflictResolution
+		if g.Verdict == Rejected {
+			res, ok, err := resolveRejection(ctx, l, g, canons)
+			if err != nil {
+				return RejudgeSummary{}, err
+			}
+			if !ok {
+				continue
+			}
+			resolution = res
+		}
+
 		files, err := l.PrimaryFiles(ctx, g.SceneIDs)
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
@@ -102,7 +121,11 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 			continue
 		}
 
-		evs := make([]Evidence, 0, len(judgements))
+		evs := make([]Evidence, 0, len(judgements)+1)
+		if resolution.Winner != "" {
+			evs = append(evs, resolution.evidence())
+			sum.Resolved++
+		}
 		for _, j := range judgements {
 			evs = append(evs, canonicalDurationEvidence(j))
 		}
@@ -127,6 +150,48 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 
 	sum.Duration = time.Since(start)
 	return sum, nil
+}
+
+// resolveRejection asks resolveConflict whether a `rejected` group's
+// stash_id conflict is one scene under two of the endpoint's entries. It
+// reads the endpoint out of the group's own stash_id_conflict evidence, so
+// a group rejected for anything else is left alone.
+func resolveRejection(ctx context.Context, l *ledger.Ledger, g ledger.Group, canons map[string][]ledger.Canonical) (conflictResolution, bool, error) {
+	endpoint, ok := conflictEndpoint(g)
+	if !ok {
+		return conflictResolution{}, false, nil
+	}
+
+	refs, err := l.SceneStashIDs(ctx, g.SceneIDs)
+	if err != nil {
+		return conflictResolution{}, false, fmt.Errorf("evidence: rejudge: reading stash_ids: %w", err)
+	}
+	ids := make(map[string]string, len(refs))
+	for sceneID, rs := range refs {
+		for _, r := range rs {
+			if r.Endpoint == endpoint {
+				ids[sceneID] = r.StashID
+				break
+			}
+		}
+	}
+
+	res, ok := resolveConflict(g, endpoint, ids, canons, DefaultTolerance)
+	return res, ok, nil
+}
+
+// conflictEndpoint reads the endpoint off a group's stash_id_conflict
+// evidence, whose Detail is "<endpoint> <id> vs <id>".
+func conflictEndpoint(g ledger.Group) (string, bool) {
+	detail, ok := stashIDConflictReason(&g)
+	if !ok {
+		return "", false
+	}
+	endpoint, _, ok := strings.Cut(detail, " ")
+	if !ok || endpoint == "" {
+		return "", false
+	}
+	return endpoint, true
 }
 
 // usableCanonicals drops canonical rows carrying no runtime. A stash-box

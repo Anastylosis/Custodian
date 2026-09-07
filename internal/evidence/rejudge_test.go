@@ -267,3 +267,154 @@ func TestRejudgeIgnoresAZeroRowBesideARealOne(t *testing.T) {
 		t.Errorf("summary = %+v, want 1 to certain and no mistag", sum)
 	}
 }
+
+// seedRejectedConflict writes a two-scene group rejected for a stash_id
+// conflict, with the endpoint's answer about each entry already stored —
+// the state `scan` then `canon` leave behind.
+func seedRejectedConflict(t *testing.T, l *ledger.Ledger, endpoint string, a, b conflictCase, actualA, actualB float64) {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	scenes := []stash.Scene{
+		fixtureScene(a.sceneID, actualA, 2_000_000, "hash"+a.sceneID, stash.StashID{Endpoint: endpoint, ID: a.stashID}),
+		fixtureScene(b.sceneID, actualB, 1_000_000, "hash"+b.sceneID, stash.StashID{Endpoint: endpoint, ID: b.stashID}),
+	}
+	if err := l.UpsertScenes(ctx, runID, scenes); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{{
+		Signature: "sig-conflict",
+		SceneIDs:  []string{a.sceneID, b.sceneID},
+		Verdict:   Rejected,
+		Reason:    endpoint + " " + a.stashID + " vs " + b.stashID,
+		Evidence: []Evidence{{
+			Generator: "stash_id", Kind: "stash_id_conflict",
+			Detail: endpoint + " " + a.stashID + " vs " + b.stashID,
+		}},
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	for _, c := range []conflictCase{a, b} {
+		if err := l.PutCanonical(ctx, ledger.Canonical{
+			SceneID: c.sceneID, Source: "stash-box", Origin: endpoint,
+			Duration: c.duration, Title: c.title, ReleaseDate: c.releaseDate,
+			Richness: c.richness, MatchedBy: "stash_id", FetchedRun: runID,
+		}); err != nil {
+			t.Fatalf("PutCanonical: %v", err)
+		}
+	}
+}
+
+// The whole point of the rule: a rejection the stash-box itself overturns
+// rejoins the chain, and says on the group which entry it kept.
+func TestRejudgeResolvesStashIDConflict(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"25178", "3b0d16cf", 1672, "As Good As it Looks", "2022-09-24", 18},
+		conflictCase{"86890", "05a43e02", 1672, "Guidance & Training", "2024-10-05", 16},
+		1672, 1672)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 1 {
+		t.Errorf("Resolved = %d, want 1", sum.Resolved)
+	}
+	if sum.ToCertain != 1 {
+		t.Errorf("ToCertain = %d, want 1: %+v", sum.ToCertain, sum)
+	}
+
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Verdict != Certain {
+		t.Fatalf("verdict = %+v, want certain", groups)
+	}
+	var resolved string
+	for _, e := range groups[0].Evidence {
+		if e.Kind == "stash_id_resolved" {
+			resolved = e.Detail
+		}
+	}
+	if !strings.Contains(resolved, "3b0d16cf over 05a43e02") {
+		t.Errorf("resolution evidence = %q, want the 2022 entry kept", resolved)
+	}
+}
+
+// Two numbered scenes of one release keep their rejection, and nothing about
+// the group changes.
+func TestRejudgeLeavesUnresolvableConflictRejected(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"39356", "7ea61a78", 2016, "Forsaken, Scene #03", "2013-02-10", 20},
+		conflictCase{"39358", "788c0fae", 2023, "Forsaken, Scene #04", "2013-02-10", 19},
+		2016, 2023)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 {
+		t.Errorf("summary = %+v, want nothing moved", sum)
+	}
+
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Verdict != Rejected {
+		t.Fatalf("verdict = %+v, want the rejection to stand", groups)
+	}
+}
+
+// A rejection with no canonicals is left where it was: canon has not been
+// run for it yet, and a rejection is not something to guess at.
+func TestRejudgeLeavesRejectedWithoutCanonicalsAlone(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedGroup(t, l, "sig-1", Rejected,
+		fixtureScene("1", 1000, 1_000_000, "h1", stash.StashID{Endpoint: testEndpoint, ID: "aaa"}),
+		fixtureScene("2", 1000, 900_000, "h2", stash.StashID{Endpoint: testEndpoint, ID: "bbb"}))
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 {
+		t.Errorf("Resolved = %d, want 0", sum.Resolved)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if groups[0].Verdict != Rejected {
+		t.Fatalf("verdict = %q, want rejected", groups[0].Verdict)
+	}
+}
+
+// A group rejected for something other than a stash_id conflict has no
+// endpoint to ask, so it is never reconsidered.
+func TestRejudgeIgnoresRejectionWithoutConflictEvidence(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedGroup(t, l, "sig-1", Rejected,
+		fixtureScene("1", 1000, 1_000_000, "h1"),
+		fixtureScene("2", 1000, 900_000, "h2"))
+	putCanonical(t, l, "1", "stash-box", testEndpoint, 1000)
+	putCanonical(t, l, "2", "stash-box", testEndpoint, 1000)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 {
+		t.Errorf("summary = %+v, want the rejection untouched", sum)
+	}
+}
