@@ -13,7 +13,6 @@ import (
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/subs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
-	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
 )
 
@@ -130,7 +129,7 @@ func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 	}
 
 	fmt.Fprintln(out, "fetching performer and studio names…")
-	names, err := subs.CreatorNames(ctx, stash.NewClient(cfg.Stash.URL, stash.WithAPIKey(cfg.StashAPIKey())))
+	names, err := subs.CreatorNames(ctx, newStashClient(cfg))
 	if err != nil {
 		cleanup()
 		return nil, func() {}, err

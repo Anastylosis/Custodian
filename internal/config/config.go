@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -135,6 +136,11 @@ type OrganizeConfig struct {
 type Stash struct {
 	URL       string `yaml:"url"`
 	APIKeyEnv string `yaml:"api_key_env"`
+	// Timeout bounds one HTTP call to Stash. The default is generous
+	// because `canon` asks Stash to scrape a stash-box on its behalf: that
+	// one call goes out to the internet and back for a chunk of scenes, and
+	// takes far longer than anything answered from Stash's own database.
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 type Scan struct {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -417,5 +418,33 @@ func TestMarshalYAMLRoundTrips(t *testing.T) {
 	}
 	if roundTripped.Stash.URL != cfg.Stash.URL {
 		t.Errorf("round-tripped Stash.URL = %q, want %q", roundTripped.Stash.URL, cfg.Stash.URL)
+	}
+}
+
+// canon makes Stash scrape a stash-box on its behalf, which is far slower
+// than anything Stash answers itself — the default has to leave room for it.
+func TestDefaultStashTimeoutLeavesRoomForAScrape(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Stash.Timeout < time.Minute {
+		t.Errorf("default stash.timeout = %s, want at least a minute", cfg.Stash.Timeout)
+	}
+}
+
+func TestStashTimeoutIsConfigurable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("stash:\n  url: http://x:9999\n  timeout: 45s\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Stash.Timeout != 45*time.Second {
+		t.Errorf("stash.timeout = %s, want 45s", cfg.Stash.Timeout)
 	}
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -74,6 +75,16 @@ func formatReport(report mirror.Report) string {
 	return s
 }
 
+// newStashClient builds the Stash client every command shares, honouring
+// the configured timeout.
+func newStashClient(cfg *config.Config) *stash.Client {
+	opts := []stash.Option{stash.WithAPIKey(cfg.StashAPIKey())}
+	if cfg.Stash.Timeout > 0 {
+		opts = append(opts, stash.WithHTTPClient(&http.Client{Timeout: cfg.Stash.Timeout}))
+	}
+	return stash.NewClient(cfg.Stash.URL, opts...)
+}
+
 // loadLedgerAndClient is the boilerplate `sync` and `status` share: parse
 // config, open the ledger, build a Stash client. Returns a cleanup func the
 // caller MUST defer.
@@ -101,6 +112,5 @@ func loadLedgerAndClient(ledgerOverride string) (*config.Config, *ledger.Ledger,
 	}
 	cleanup := func() { _ = l.Close() }
 
-	client := stash.NewClient(cfg.Stash.URL, stash.WithAPIKey(cfg.StashAPIKey()))
-	return cfg, l, client, cleanup, nil
+	return cfg, l, newStashClient(cfg), cleanup, nil
 }
