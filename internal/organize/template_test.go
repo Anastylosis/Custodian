@@ -81,6 +81,34 @@ func TestComputeTargetPathFourPerformersOmitted(t *testing.T) {
 	}
 }
 
+func TestComputeTargetPathTrailingDashInTitleTrimmed(t *testing.T) {
+	scene := &stash.Scene{
+		ID: "42", Title: "EP101 - Scene Title -", Date: "2012-10-03",
+		Performers: []stash.Performer{{Name: "Some Performer"}},
+	}
+	file := &stash.File{Basename: "EP101.mp4", Height: 540}
+	target, _ := ComputeTargetPath(scene, file, defaultCfg())
+	want := "/data/Some Performer/2012-10-03_Some.Performer-EP101.-.Scene.Title_540p.mp4"
+	if target != want {
+		t.Errorf("got:  %s\nwant: %s", target, want)
+	}
+}
+
+func TestComputeTargetPathEmptyTitleKeepsGrammar(t *testing.T) {
+	scene := &stash.Scene{
+		ID: "42", Title: " - ", Date: "2025-12-09",
+		Performers: []stash.Performer{{Name: "Some Performer"}},
+	}
+	file := &stash.File{Basename: "VID_0001.mp4", Height: 2160}
+	target, _ := ComputeTargetPath(scene, file, defaultCfg())
+	// A title that is only separators is no title: the "-_" empty-field
+	// marker stays, so stash.ParseFilename still reads the performer.
+	want := "/data/Some Performer/2025-12-09_Some.Performer-_4k.mp4"
+	if target != want {
+		t.Errorf("got:  %s\nwant: %s", target, want)
+	}
+}
+
 func TestComputeTargetPath4K(t *testing.T) {
 	scene := &stash.Scene{
 		Title: "Some Title", Date: "2022-08-24",

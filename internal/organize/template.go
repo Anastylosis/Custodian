@@ -49,7 +49,7 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.Organiz
 func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfig) map[string]string {
 	vars := map[string]string{
 		"id":         scene.ID,
-		"title":      scene.Title,
+		"title":      trimTitle(scene.Title),
 		"date":       scene.Date,
 		"year":       "",
 		"performer":  "",
@@ -80,6 +80,14 @@ func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfi
 	}
 
 	return vars
+}
+
+// trimTitle strips separator characters from a title's edges. Stash-box
+// titles sometimes keep a dangling " -" where a site suffix was cut, which
+// would otherwise render as "Title.-_540p" — a dash the filename grammar
+// reads as part of the title.
+func trimTitle(t string) string {
+	return strings.Trim(t, " -_.")
 }
 
 // pickPerformer selects the "primary" performer from the scene's list.
