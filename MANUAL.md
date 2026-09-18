@@ -973,6 +973,23 @@ Authentication order: explicit key, ssh-agent, then `~/.ssh/id_ed25519` /
 `~/.ssh/known_hosts`. `accept_new_host_key` trusts an *unknown* host on first
 contact; a **changed** key on an already-known host is always rejected.
 
+A server usually holds several host keys (ed25519, ecdsa, rsa) and
+`known_hosts` usually holds one of them — whichever `ssh` was shown first.
+Custodian asks the server for the key type already on record, as `ssh` does,
+so a host you have connected to with `ssh` verifies against that same line.
+(Before this, a NAS known by its ed25519 key was refused with
+`knownhosts: key mismatch`, because a different, never-recorded key was the
+one being compared.)
+
+The connection has a deadline end to end — dial, handshake and opening SFTP
+share the 15 s connect timeout, so a host that accepts the connection and then
+says nothing fails instead of hanging. Once open, the session is probed every
+30 s with the same keepalive `ssh` uses; if a probe goes unanswered the
+backend is marked down and the run stops before the next video
+([When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run))
+rather than waiting many minutes on a dead socket. There is no reconnect:
+re-run the command.
+
 ### Verify it before relying on it
 
 ```sh

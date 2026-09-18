@@ -2,6 +2,8 @@ package vfs
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +51,12 @@ type SSHConfig struct {
 
 	// Timeout for the initial connection. Defaults to 15s.
 	Timeout time.Duration
+
+	// KeepAlive is how often the session is probed with OpenSSH's keepalive
+	// request. Defaults to 30s. A run over a big library holds the session
+	// for hours, mostly idle between videos, which is when a NAT table or a
+	// sleeping NAS drops it without either end being told.
+	KeepAlive time.Duration
 }
 
 // SSH is an FS backed by an SFTP session.
@@ -61,7 +70,19 @@ type SSH struct {
 	// after it answers ErrBackendDown instead of a fresh-looking error.
 	mu      sync.Mutex
 	downErr error
+
+	// closing is closed by Close to stop the keepalive goroutine, and
+	// keepaliveDone by that goroutine when it has. Both are nil on a backend
+	// that runs none.
+	closing       chan struct{}
+	closeOnce     sync.Once
+	keepaliveDone chan struct{}
 }
+
+// closeGrace bounds how long Close waits for the SFTP session to end
+// politely. On a connection that died without a word that wait never ends by
+// itself, and Close is the last thing a run does.
+var closeGrace = 5 * time.Second
 
 // isConnectionError tells a failure of the connection from a failure of one
 // path. pkg/sftp answers every request on a dead session with "connection
@@ -211,11 +232,22 @@ func authMethods(cfg SSHConfig) ([]ssh.AuthMethod, error) {
 
 // hostKeyCallback verifies the server against known_hosts.
 func hostKeyCallback(cfg SSHConfig) (ssh.HostKeyCallback, error) {
+	verify, khPath, err := knownHosts(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return trustPolicy(cfg, verify, khPath), nil
+}
+
+// knownHosts opens known_hosts and returns its strict verifier: the one that
+// only ever answers from the file. NewSSH needs it bare as well as wrapped —
+// asking the accept-new wrapper about a probe key would record the probe.
+func knownHosts(cfg SSHConfig) (ssh.HostKeyCallback, string, error) {
 	khPath := expandHome(cfg.KnownHostsFile)
 	if khPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("locate known_hosts: %w", err)
+			return nil, "", fmt.Errorf("locate known_hosts: %w", err)
 		}
 		// known_hosts lives on this machine, so filepath — not path.
 		khPath = filepath.Join(home, ".ssh", "known_hosts")
@@ -223,7 +255,7 @@ func hostKeyCallback(cfg SSHConfig) (ssh.HostKeyCallback, error) {
 
 	if _, err := os.Stat(khPath); errors.Is(err, os.ErrNotExist) {
 		if !cfg.AcceptNewHostKey {
-			return nil, fmt.Errorf("%s does not exist; connect once with ssh, or set sidecars.ssh.accept_new_host_key: true", khPath)
+			return nil, "", fmt.Errorf("%s does not exist; connect once with ssh, or set sidecars.ssh.accept_new_host_key: true", khPath)
 		}
 		if f, err := os.OpenFile(khPath, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			_ = f.Close()
@@ -232,10 +264,15 @@ func hostKeyCallback(cfg SSHConfig) (ssh.HostKeyCallback, error) {
 
 	verify, err := knownhosts.New(khPath)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", khPath, err)
+		return nil, "", fmt.Errorf("read %s: %w", khPath, err)
 	}
+	return verify, khPath, nil
+}
+
+// trustPolicy wraps the strict verifier with accept_new_host_key, when set.
+func trustPolicy(cfg SSHConfig, verify ssh.HostKeyCallback, khPath string) ssh.HostKeyCallback {
 	if !cfg.AcceptNewHostKey {
-		return verify, nil
+		return verify
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := verify(hostname, remote, key)
@@ -250,7 +287,84 @@ func hostKeyCallback(cfg SSHConfig) (ssh.HostKeyCallback, error) {
 			return appendKnownHost(khPath, hostname, key)
 		}
 		return err
-	}, nil
+	}
+}
+
+// hostKeyAlgorithmsFor returns the host key algorithms to ask this server
+// for: the ones whose key type known_hosts already holds for it, or nil — the
+// library's own order — when it holds none.
+//
+// A server with several host keys presents the first type the CLIENT lists.
+// OpenSSH lists ed25519 first and so records an ed25519 line; x/crypto lists
+// ecdsa and rsa ahead of it, gets one of those presented, and known_hosts
+// then reports a key mismatch for a host it knows perfectly well — by a key
+// it was never shown. accept_new_host_key cannot help, because the host is
+// not new. OpenSSH avoids this the same way: it moves the types it has on
+// record to the front.
+//
+// The types come from asking the verifier about a key nobody holds and
+// reading what it wanted instead (KeyError.Want), which keeps known_hosts'
+// own matching — hashed names, wildcards, [host]:port — in one place.
+func hostKeyAlgorithmsFor(verify ssh.HostKeyCallback, addr string, remote net.Addr) []string {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil
+	}
+	probe, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil
+	}
+	var ke *knownhosts.KeyError
+	if !errors.As(verify(addr, remote, probe), &ke) {
+		return nil
+	}
+
+	var algos []string
+	seen := map[string]bool{}
+	for _, known := range ke.Want {
+		if isCertAuthorityLine(known.Filename, known.Line) {
+			// The line holds the CA's key, whose type says nothing about the
+			// host certificate's. Leave the default, which offers them all.
+			return nil
+		}
+		for _, a := range algorithmsForKeyType(known.Key.Type()) {
+			if !seen[a] {
+				seen[a] = true
+				algos = append(algos, a)
+			}
+		}
+	}
+	return algos
+}
+
+// algorithmsForKeyType maps a known_hosts key type to the signature
+// algorithms a server can use with that key. They are the same name except
+// for RSA, where "ssh-rsa" names the key and the server signs with either
+// SHA-2 variant or, on an old one, the SHA-1 original. A type this build of
+// x/crypto does not implement maps to nothing.
+func algorithmsForKeyType(keyType string) []string {
+	if keyType == ssh.KeyAlgoRSA {
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	}
+	if slices.Contains(ssh.SupportedAlgorithms().HostKeys, keyType) ||
+		slices.Contains(ssh.InsecureAlgorithms().HostKeys, keyType) {
+		return []string{keyType}
+	}
+	return nil
+}
+
+// isCertAuthorityLine reports whether line n (1-based) of a known_hosts file
+// is a @cert-authority entry. knownhosts.KnownKey does not carry the marker.
+func isCertAuthorityLine(file string, n int) bool {
+	buf, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(buf), "\n")
+	if n < 1 || n > len(lines) {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(lines[n-1]), "@cert-authority")
 }
 
 func appendKnownHost(khPath, hostname string, key ssh.PublicKey) error {
@@ -277,12 +391,15 @@ func NewSSH(ctx context.Context, cfg SSHConfig) (*SSH, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
 	}
+	if cfg.KeepAlive == 0 {
+		cfg.KeepAlive = 30 * time.Second
+	}
 
 	auths, err := authMethods(cfg)
 	if err != nil {
 		return nil, err
 	}
-	hk, err := hostKeyCallback(cfg)
+	verify, khPath, err := knownHosts(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -293,15 +410,30 @@ func NewSSH(ctx context.Context, cfg SSHConfig) (*SSH, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", addr, err)
 	}
+
+	// ClientConfig.Timeout is only honoured by ssh.Dial, for the TCP connect
+	// already done above; ssh.NewClientConn has no deadline of its own. A
+	// server that accepts and then says nothing — a port forward to a host
+	// that is down, a NAS half asleep — would hold the handshake forever. The
+	// deadline sits on the socket until the SFTP session is open and comes
+	// off after: left on, it would cut a healthy session off mid-run.
+	if err := rawConn.SetDeadline(time.Now().Add(cfg.Timeout)); err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("set the handshake deadline for %s: %w", addr, err)
+	}
+	stopOnCancel := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stopOnCancel()
+
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, &ssh.ClientConfig{
-		User:            cfg.User,
-		Auth:            auths,
-		HostKeyCallback: hk,
-		Timeout:         cfg.Timeout,
+		User:              cfg.User,
+		Auth:              auths,
+		HostKeyCallback:   trustPolicy(cfg, verify, khPath),
+		HostKeyAlgorithms: hostKeyAlgorithmsFor(verify, addr, rawConn.RemoteAddr()),
+		Timeout:           cfg.Timeout,
 	})
 	if err != nil {
 		_ = rawConn.Close()
-		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
+		return nil, fmt.Errorf("ssh handshake with %s (within %s): %w", addr, cfg.Timeout, err)
 	}
 	conn := ssh.NewClient(c, chans, reqs)
 
@@ -310,20 +442,108 @@ func NewSSH(ctx context.Context, cfg SSHConfig) (*SSH, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("start sftp on %s (is the sftp subsystem enabled?): %w", addr, err)
 	}
-	return &SSH{client: sc, conn: conn, label: fmt.Sprintf("ssh://%s@%s", cfg.User, addr)}, nil
+	if err := rawConn.SetDeadline(time.Time{}); err != nil {
+		_ = sc.Close()
+		_ = conn.Close()
+		return nil, fmt.Errorf("clear the handshake deadline for %s: %w", addr, err)
+	}
+
+	s := &SSH{
+		client: sc, conn: conn, label: fmt.Sprintf("ssh://%s@%s", cfg.User, addr),
+		closing: make(chan struct{}), keepaliveDone: make(chan struct{}),
+	}
+	go s.keepalive(cfg.KeepAlive)
+	return s, nil
+}
+
+// keepalive probes the session every interval until Close, and takes the
+// backend down when a probe fails or goes unanswered.
+//
+// Without it a connection that died quietly is only discovered by the next
+// SFTP call — which, on a socket nobody has closed, waits for the kernel's
+// TCP timeout, many minutes into a run that is holding a lock on nothing.
+// "keepalive@openssh.com" is the request OpenSSH's own ServerAliveInterval
+// sends; any reply, including "unknown request", proves the far end is there.
+func (s *SSH) keepalive(interval time.Duration) {
+	defer close(s.keepaliveDone)
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.closing:
+			return
+		case <-tick.C:
+		}
+		if err := s.probe(interval); err != nil {
+			select {
+			case <-s.closing:
+				// Close got there first: the probe failed because we hung
+				// up, which is not the backend going down.
+			default:
+				s.markDown(fmt.Errorf("keepalive: %w", err))
+				// Unblocks any SFTP call waiting on a socket that will never
+				// answer; they fail as connection-lost and read ErrBackendDown.
+				_ = s.conn.Close()
+			}
+			return
+		}
+	}
+}
+
+// probe sends one keepalive and waits up to timeout for the reply.
+// ssh.Client.SendRequest has no deadline of its own, hence the goroutine.
+func (s *SSH) probe(timeout time.Duration) error {
+	replied := make(chan error, 1)
+	go func() {
+		_, _, err := s.conn.SendRequest("keepalive@openssh.com", true, nil)
+		replied <- err
+	}()
+	wait := time.NewTimer(timeout)
+	defer wait.Stop()
+	select {
+	case err := <-replied:
+		return err
+	case <-wait.C:
+		return fmt.Errorf("no reply within %s", timeout)
+	case <-s.closing:
+		return nil
+	}
 }
 
 func (s *SSH) Describe() string { return s.label }
 
 func (s *SSH) Close() error {
+	s.closeOnce.Do(func() {
+		if s.closing != nil {
+			close(s.closing)
+		}
+	})
+
 	var first error
-	if s.client != nil {
+	switch {
+	case s.client == nil:
+	case s.conn == nil:
 		first = s.client.Close()
+	default:
+		// Ending the SFTP session waits for the server to acknowledge it,
+		// which a dead connection never does. Closing the transport below
+		// releases the wait either way.
+		ended := make(chan error, 1)
+		go func() { ended <- s.client.Close() }()
+		grace := time.NewTimer(closeGrace)
+		defer grace.Stop()
+		select {
+		case first = <-ended:
+		case <-grace.C:
+		}
 	}
 	if s.conn != nil {
-		if err := s.conn.Close(); err != nil && first == nil {
+		if err := s.conn.Close(); err != nil && first == nil && !errors.Is(err, net.ErrClosed) {
 			first = err
 		}
+	}
+	if s.keepaliveDone != nil {
+		<-s.keepaliveDone
 	}
 	return first
 }

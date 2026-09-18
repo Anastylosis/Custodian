@@ -175,7 +175,9 @@ sidecars:
     passphrase_env: ""
     password_env: ""
 
-    # Defaults to ~/.ssh/known_hosts.
+    # Defaults to ~/.ssh/known_hosts. The server is asked for the key type
+    # already recorded here, as ssh does, so a host you have connected to
+    # with ssh verifies against that same line.
     known_hosts_file: ""
 
     # Trust an unknown host on first contact (like StrictHostKeyChecking=
