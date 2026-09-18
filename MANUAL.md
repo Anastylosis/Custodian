@@ -277,6 +277,17 @@ and the terminal scene-id tiebreak 94.
 
 `plan` never calls Stash and never touches a file.
 
+A keeper belongs to the verdict it was chosen under. Whenever a group's verdict
+changes — `rejudge` moving it to `partial`, a `confirm` or `dismiss`, or a
+`scan` that judges it differently from last time — its keeper and steps are
+cleared, and `apply` skips it with "no keeper stored" until `plan` has run
+again. A `scan` that leaves the verdict where it was keeps the plan.
+
+`scan` writes its own verdict and knows nothing of canonical runtimes, so a
+group `rejudge` had moved returns to `conflicted` or `certain` on the next
+`scan` and stays there until `rejudge` runs again. After every `scan`, follow
+the chain through: `rejudge`, then `plan`.
+
 ### `custodian apply`
 
 Acts on the plan. **Dry run by default.**

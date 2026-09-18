@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -115,6 +116,17 @@ const terminalVerdictList = `'` + VerdictQuarantined + `', '` + VerdictReclaimed
 // ReplaceGroups upserts groups seen this run and marks gone_run on any
 // candidate_group not seen — wholesale for the run, the way TombstoneUnseen
 // treats scenes.
+//
+// The verdict written is the scan policy's own, and the evidence replaced is
+// all of it. A group evidence.Rejudge had moved — to `partial`, `mistag`, or
+// from `conflicted` to `certain` — therefore returns to what scan makes of
+// it, without its canonical_duration evidence, until `rejudge` runs again:
+// scan → canon → rejudge is the chain's order, the canonical evidence is a
+// re-judge of scan's verdict rather than a generator of its own (REBUILD.md
+// §4.2, "Phase 4b as built"), and Rejudge only re-reads groups carrying one
+// of scan's verdicts — a `partial` or `mistag` kept here would never be
+// looked at again, however the canonicals or thresholds changed since. What
+// must not survive that round trip is the keeper — see staleChoice.
 func (l *Ledger) ReplaceGroups(ctx context.Context, runID int64, groups []Group) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -191,6 +203,7 @@ func scanTerminalSignatures(rows *sql.Rows, err error) (map[string]bool, error) 
 }
 
 type groupStatements struct {
+	prior    *sql.Stmt
 	group    *sql.Stmt
 	delScene *sql.Stmt
 	insScene *sql.Stmt
@@ -209,11 +222,15 @@ func prepareGroupStatements(ctx context.Context, tx *sql.Tx) (*groupStatements, 
 		dst   **sql.Stmt
 		query string
 	}{
+		{&s.prior, `SELECT verdict, keeper FROM candidate_group WHERE signature = ?`},
+		// The trailing parameter says whether the stored keeper is stale;
+		// excluded carries no such column, so it rides in as a literal.
 		{&s.group, `INSERT INTO candidate_group(signature, verdict, reason, reclaimable, seen_run, gone_run)
 				VALUES(?, ?, ?, ?, ?, NULL)
 			ON CONFLICT(signature) DO UPDATE SET
 				verdict = excluded.verdict, reason = excluded.reason,
-				reclaimable = excluded.reclaimable, seen_run = excluded.seen_run, gone_run = NULL`},
+				reclaimable = excluded.reclaimable, seen_run = excluded.seen_run, gone_run = NULL,
+				keeper = CASE WHEN ? THEN NULL ELSE keeper END`},
 		{&s.delScene, `DELETE FROM candidate_scene WHERE signature = ?`},
 		{&s.insScene, `INSERT INTO candidate_scene(signature, scene_id) VALUES(?, ?)`},
 		{&s.delEv, `DELETE FROM candidate_evidence WHERE signature = ?`},
@@ -231,7 +248,7 @@ func prepareGroupStatements(ctx context.Context, tx *sql.Tx) (*groupStatements, 
 }
 
 func (s *groupStatements) close() {
-	for _, stmt := range []*sql.Stmt{s.group, s.delScene, s.insScene, s.delEv, s.insEv, s.delStep, s.insStep} {
+	for _, stmt := range []*sql.Stmt{s.prior, s.group, s.delScene, s.insScene, s.delEv, s.insEv, s.delStep, s.insStep} {
 		if stmt != nil {
 			_ = stmt.Close()
 		}
@@ -239,8 +256,17 @@ func (s *groupStatements) close() {
 }
 
 func (s *groupStatements) upsertGroup(ctx context.Context, runID int64, g Group) error {
-	if _, err := s.group.ExecContext(ctx, g.Signature, g.Verdict, g.Reason, g.Reclaimable, runID); err != nil {
+	stale, err := s.staleChoice(ctx, g)
+	if err != nil {
+		return err
+	}
+	if _, err := s.group.ExecContext(ctx, g.Signature, g.Verdict, g.Reason, g.Reclaimable, runID, stale); err != nil {
 		return fmt.Errorf("ledger: upserting candidate_group %s: %w", g.Signature, err)
+	}
+	if stale {
+		if _, err := s.delStep.ExecContext(ctx, g.Signature); err != nil {
+			return fmt.Errorf("ledger: clearing stale candidate_step for %s: %w", g.Signature, err)
+		}
 	}
 
 	if _, err := s.delScene.ExecContext(ctx, g.Signature); err != nil {
@@ -278,6 +304,44 @@ func (s *groupStatements) upsertGroup(ctx context.Context, runID int64, g Group)
 		}
 	}
 	return nil
+}
+
+// staleChoice reports whether the keeper and steps already stored for g's
+// signature no longer fit the group being written, and so must go with this
+// upsert rather than ride along under it:
+//
+//   - the verdict changed. A keeper is chosen under one verdict's rules —
+//     `plan` restricts a `partial` group to its complete copies and nothing
+//     else — so a choice made while the group was `conflicted` may name the
+//     clip. An unchanged verdict keeps its plan: a plain rescan wipes nothing.
+//   - the keeper is no longer a member. A signature is file oshashes and
+//     survives Stash re-creating a scene under a new id; the keeper is a
+//     scene id and does not, and `apply` makes a loser of every member that
+//     is not the keeper.
+//
+// Either way the group falls back to "no keeper stored", which `apply`
+// refuses until `plan` has run again.
+func (s *groupStatements) staleChoice(ctx context.Context, g Group) (bool, error) {
+	var verdict string
+	var keeper sql.NullString
+	switch err := s.prior.QueryRowContext(ctx, g.Signature).Scan(&verdict, &keeper); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("ledger: reading candidate_group %s before its upsert: %w", g.Signature, err)
+	}
+	if verdict != g.Verdict {
+		return true, nil
+	}
+	if keeper.String == "" {
+		return false, nil
+	}
+	for _, id := range g.SceneIDs {
+		if id == keeper.String {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // ExistingSignatures returns every signature candidate_group has ever held
@@ -474,6 +538,12 @@ func (l *Ledger) SetChoice(ctx context.Context, signature, keeper string, losers
 
 // SetOutcome records what an apply or prune run did to a group: its new
 // verdict, and the run that did it.
+//
+// Unlike UpdateVerdict this keeps the keeper and steps through the change.
+// quarantined and reclaimed are stages of acting on the plan, not a new
+// judgement of the evidence: `prune` reads the keeper back to merge the
+// losers into, and `undo` reads the steps to return the group to the verdict
+// that plan was made under.
 func (l *Ledger) SetOutcome(ctx context.Context, signature, verdict string, runID int64) error {
 	_, err := l.db.ExecContext(ctx,
 		`UPDATE candidate_group SET verdict = ?, applied_run = ? WHERE signature = ?`,
@@ -484,12 +554,19 @@ func (l *Ledger) SetOutcome(ctx context.Context, signature, verdict string, runI
 	return nil
 }
 
-// UpdateVerdict is what evidence.Rejudge uses to move a group between
-// verdicts after `scan` already found it: it replaces the group's verdict,
-// reason and canonical_duration evidence, but leaves its scene membership,
-// keeper and other evidence (shared_stash_id, duration_spread) untouched —
-// unlike ReplaceGroups, which scan uses to rebuild the whole candidate set
-// from scratch every run.
+// UpdateVerdict is what evidence.Rejudge — and the operator's confirm and
+// dismiss — use to move a group between verdicts after `scan` already found
+// it: it replaces the group's verdict, reason and canonical_duration
+// evidence, but leaves its scene membership and other evidence
+// (shared_stash_id, duration_spread) untouched — unlike ReplaceGroups, which
+// scan uses to rebuild the whole candidate set from scratch every run.
+//
+// A verdict that actually changes takes the keeper and its steps with it, in
+// the same transaction. The choice was made under the old verdict's rules:
+// `plan --verdict conflicted` picks on quality alone, and had the group then
+// moved to `partial` with that keeper intact, `apply` would have kept the
+// clip and quarantined the complete scene. Re-asserting the same verdict
+// keeps the plan.
 func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason string, evidence []Evidence) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -497,8 +574,21 @@ func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason s
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Steps first: once the UPDATE has run, the old verdict is gone and
+	// there is nothing left to compare against.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE candidate_group SET verdict = ?, reason = ? WHERE signature = ?`,
+		`DELETE FROM candidate_step WHERE signature = ?1 AND EXISTS (
+			SELECT 1 FROM candidate_group WHERE signature = ?1 AND verdict <> ?2)`,
+		signature, verdict); err != nil {
+		return fmt.Errorf("ledger: clearing the stale choice for %s: %w", signature, err)
+	}
+	// SQLite evaluates every right-hand side against the row as it stood,
+	// so the CASE still sees the old verdict.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE candidate_group SET
+			keeper = CASE WHEN verdict <> ?1 THEN NULL ELSE keeper END,
+			verdict = ?1, reason = ?2
+		 WHERE signature = ?3`,
 		verdict, reason, signature); err != nil {
 		return fmt.Errorf("ledger: updating verdict for %s: %w", signature, err)
 	}

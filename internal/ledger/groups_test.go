@@ -1256,3 +1256,206 @@ func TestReplaceGroupsStillTombstonesANonTerminalGroup(t *testing.T) {
 		t.Errorf("live groups = %d, want 0 (an ordinary group must still tombstone)", len(got))
 	}
 }
+
+// plannedGroup seeds one two-scene group at verdict and has `plan` choose
+// scene 1 as its keeper, with one step — the state every stale-keeper test
+// starts from.
+func plannedGroup(t *testing.T, l *Ledger, signature, verdict string) {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []Group{{
+		Signature: signature, SceneIDs: []string{"1", "2"},
+		Verdict: verdict, Reason: "seeded", Reclaimable: 100,
+		Evidence: []Evidence{{Generator: "stash_id", Kind: "shared_stash_id", Detail: "e sid"}},
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	if err := l.SetChoice(ctx, signature, "1", []string{"2"},
+		[]Step{{Rule: "tier", Outcome: "1 wins"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+}
+
+func groupBySig(t *testing.T, l *Ledger, signature string) Group {
+	t.Helper()
+	g, found, err := l.GroupBySignature(context.Background(), signature)
+	if err != nil {
+		t.Fatalf("GroupBySignature: %v", err)
+	}
+	if !found {
+		t.Fatalf("group %s not found", signature)
+	}
+	return g
+}
+
+// A keeper is chosen under one verdict's rules: `plan --verdict conflicted`
+// picks on quality alone, while a `partial` group's keeper must be a
+// complete copy. Rejudge moving the group must therefore drop the choice, or
+// apply would keep the clip and quarantine the full scene.
+func TestUpdateVerdictClearsTheChoiceOnlyWhenTheVerdictChanges(t *testing.T) {
+	cases := []struct {
+		name       string
+		from, to   string
+		wantKeeper string
+		wantSteps  int
+	}{
+		{"conflicted to partial", VerdictConflicted, VerdictPartial, "", 0},
+		{"certain to mistag", VerdictCertain, VerdictMistag, "", 0},
+		{"certain to dismissed", VerdictCertain, VerdictDismissed, "", 0},
+		{"dismissed to certain", VerdictDismissed, VerdictCertain, "", 0},
+		{"unchanged", VerdictCertain, VerdictCertain, "1", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			l := newTestLedger(t)
+			plannedGroup(t, l, "sig-1", c.from)
+
+			if err := l.UpdateVerdict(ctx, "sig-1", c.to, "moved", nil); err != nil {
+				t.Fatalf("UpdateVerdict: %v", err)
+			}
+
+			g := groupBySig(t, l, "sig-1")
+			if g.Verdict != c.to {
+				t.Errorf("Verdict = %q, want %q", g.Verdict, c.to)
+			}
+			if g.Keeper != c.wantKeeper {
+				t.Errorf("Keeper = %q, want %q", g.Keeper, c.wantKeeper)
+			}
+			if len(g.Steps) != c.wantSteps {
+				t.Errorf("Steps = %+v, want %d", g.Steps, c.wantSteps)
+			}
+		})
+	}
+}
+
+func TestUpdateVerdictFailsWhenClearingStepsIsBlocked(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedGroup(t, l, "sig-1", VerdictConflicted)
+	blockWith(t, l, "DELETE", "candidate_step")
+
+	if err := l.UpdateVerdict(ctx, "sig-1", VerdictPartial, "moved", nil); err == nil {
+		t.Fatal("UpdateVerdict should fail when candidate_step DELETE is blocked")
+	}
+	// The transaction rolled back whole: the verdict did not move without
+	// its choice being cleared.
+	if g := groupBySig(t, l, "sig-1"); g.Verdict != VerdictConflicted || g.Keeper != "1" {
+		t.Errorf("group = %s/keeper %q, want conflicted/1 untouched", g.Verdict, g.Keeper)
+	}
+}
+
+// A rescan re-emits every group. One whose verdict it leaves alone keeps its
+// plan; one it re-judges differently — a group rejudge had moved to
+// `partial`, which scan's own policy still calls `conflicted` — loses it.
+func TestReplaceGroupsClearsTheChoiceOnlyWhenTheVerdictChanges(t *testing.T) {
+	cases := []struct {
+		name       string
+		from, to   string
+		steps      []Step
+		wantKeeper string
+		wantSteps  []Step
+	}{
+		{"unchanged keeps the plan", VerdictCertain, VerdictCertain, nil,
+			"1", []Step{{Rule: "tier", Outcome: "1 wins"}}},
+		{"partial back to conflicted", VerdictPartial, VerdictConflicted, nil, "", nil},
+		{"conflicted to certain", VerdictConflicted, VerdictCertain, nil, "", nil},
+		{"changed, with generator steps", VerdictDismissed, VerdictCertain,
+			[]Step{{Rule: "file_choice", Outcome: "filed", Detail: "f1"}},
+			"", []Step{{Rule: "file_choice", Outcome: "filed", Detail: "f1"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			l := newTestLedger(t)
+			plannedGroup(t, l, "sig-1", c.from)
+
+			run2, err := l.BeginRun(ctx, "scan", "")
+			if err != nil {
+				t.Fatalf("BeginRun: %v", err)
+			}
+			if err := l.ReplaceGroups(ctx, run2, []Group{{
+				Signature: "sig-1", SceneIDs: []string{"1", "2"},
+				Verdict: c.to, Reason: "rescanned", Steps: c.steps,
+			}}); err != nil {
+				t.Fatalf("ReplaceGroups: %v", err)
+			}
+
+			g := groupBySig(t, l, "sig-1")
+			if g.Verdict != c.to {
+				t.Errorf("Verdict = %q, want %q", g.Verdict, c.to)
+			}
+			if g.Keeper != c.wantKeeper {
+				t.Errorf("Keeper = %q, want %q", g.Keeper, c.wantKeeper)
+			}
+			if !reflect.DeepEqual(g.Steps, c.wantSteps) {
+				t.Errorf("Steps = %+v, want %+v", g.Steps, c.wantSteps)
+			}
+		})
+	}
+}
+
+// A signature is the files' oshashes, so it survives Stash re-creating a
+// scene under a new id. The stored keeper is a scene id and does not: apply
+// treats every member that is not the keeper as a loser, so a keeper outside
+// the group would make losers of them all.
+func TestReplaceGroupsClearsAKeeperThatLeftTheGroup(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedGroup(t, l, "sig-1", VerdictCertain)
+
+	run2, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, run2, []Group{{
+		Signature: "sig-1", SceneIDs: []string{"2", "3"},
+		Verdict: VerdictCertain, Reason: "durations agree",
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+
+	g := groupBySig(t, l, "sig-1")
+	if g.Keeper != "" || len(g.Steps) != 0 {
+		t.Errorf("Keeper = %q, Steps = %+v; want both cleared, scene 1 is no longer a member", g.Keeper, g.Steps)
+	}
+}
+
+func TestReplaceGroupsFailsWhenClearingAStaleChoiceIsBlocked(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedGroup(t, l, "sig-1", VerdictPartial)
+	blockWith(t, l, "DELETE", "candidate_step")
+
+	run2, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, run2, []Group{{
+		Signature: "sig-1", SceneIDs: []string{"1", "2"}, Verdict: VerdictConflicted,
+	}}); err == nil {
+		t.Fatal("ReplaceGroups should fail when candidate_step DELETE is blocked")
+	}
+}
+
+// apply, prune and undo move a group along its lifecycle, they do not
+// re-judge it: prune reads the keeper back to merge the losers into, and
+// undo returns the group to the verdict its plan was made under.
+func TestSetOutcomeKeepsTheChoice(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedGroup(t, l, "sig-1", VerdictCertain)
+
+	for _, verdict := range []string{VerdictQuarantined, VerdictCertain, VerdictQuarantined, VerdictReclaimed} {
+		if err := l.SetOutcome(ctx, "sig-1", verdict, 0); err != nil {
+			t.Fatalf("SetOutcome(%s): %v", verdict, err)
+		}
+		if g := groupBySig(t, l, "sig-1"); g.Keeper != "1" || len(g.Steps) != 1 {
+			t.Errorf("after %s: Keeper = %q, Steps = %+v; want the plan intact", verdict, g.Keeper, g.Steps)
+		}
+	}
+}
