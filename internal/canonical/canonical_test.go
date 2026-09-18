@@ -53,23 +53,39 @@ func fixtureScene(id, title, date string, stashIDs ...stash.StashID) stash.Scene
 
 // fakeSource is a Source a test controls directly: it hands back whatever
 // canonicals were configured for each scene id, and can report itself
-// ambiguous like FSSSource does.
+// ambiguous like FSSSource does. It files its rows the way FSSSource does —
+// under "fss", keyed by the scene's title and date — because the ledger only
+// reads back rows of a source it can verify.
 type fakeSource struct {
 	name      string
-	canonical map[string]ledger.Canonical // sceneID -> canonical (Duration 0 skips it, "no match")
+	origin    string                      // defaults to "o"
+	canonical map[string]ledger.Canonical // sceneID -> canonical
 	ambiguous int
+	asked     [][]string // the scene ids of each Lookup call
 }
 
 func (f *fakeSource) Name() string { return f.name }
 
+func (f *fakeSource) Identity() (string, string) {
+	if f.origin == "" {
+		return "fss", "o"
+	}
+	return "fss", f.origin
+}
+
 func (f *fakeSource) Lookup(_ context.Context, scenes []ledger.SceneRef) ([]ledger.Canonical, error) {
 	var out []ledger.Canonical
+	var ids []string
 	for _, sc := range scenes {
+		ids = append(ids, sc.ID)
 		if c, ok := f.canonical[sc.ID]; ok {
 			c.SceneID = sc.ID
+			c.Source, c.Origin = f.Identity()
+			c.LookupKey = ledger.TitleDateKey(sc.Title, sc.Date)
 			out = append(out, c)
 		}
 	}
+	f.asked = append(f.asked, ids)
 	return out, nil
 }
 
@@ -82,7 +98,7 @@ func TestFetchDefaultsToConflictedVerdict(t *testing.T) {
 		fixtureScene("2", "Scene Two", "2024-01-02"))
 
 	src := &fakeSource{name: "test", canonical: map[string]ledger.Canonical{
-		"1": {Source: "test", Origin: "o", Duration: 601, Title: "Scene One", MatchedBy: "x"},
+		"1": {Duration: 601, Title: "Scene One", MatchedBy: "x"},
 	}}
 
 	rep, err := Fetch(context.Background(), l, []Source{src}, Options{})
@@ -116,14 +132,15 @@ func TestFetchSkipsScenesAlreadyCarryingACanonical(t *testing.T) {
 		fixtureScene("2", "Scene Two", "2024-01-02"))
 
 	if err := l.PutCanonical(context.Background(), ledger.Canonical{
-		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 600, FetchedRun: 1,
+		SceneID: "1", Source: "fss", Origin: "o", Duration: 600,
+		LookupKey: ledger.TitleDateKey("Scene One", "2024-01-01"), FetchedRun: 1,
 	}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
 
 	src := &fakeSource{name: "test", canonical: map[string]ledger.Canonical{
-		"1": {Source: "test", Origin: "o", Duration: 999},
-		"2": {Source: "test", Origin: "o", Duration: 600},
+		"1": {Duration: 999},
+		"2": {Duration: 600},
 	}}
 	rep, err := Fetch(context.Background(), l, []Source{src}, Options{})
 	if err != nil {
@@ -194,7 +211,8 @@ func TestFetchPropagatesSourceError(t *testing.T) {
 
 type failingSource struct{}
 
-func (failingSource) Name() string { return "failing" }
+func (failingSource) Name() string               { return "failing" }
+func (failingSource) Identity() (string, string) { return "fss", "failing" }
 func (failingSource) Lookup(context.Context, []ledger.SceneRef) ([]ledger.Canonical, error) {
 	return nil, errors.New("boom")
 }

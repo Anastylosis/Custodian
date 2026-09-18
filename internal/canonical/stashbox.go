@@ -31,6 +31,10 @@ type StashBoxSource struct {
 // Name identifies this source in a Fetch report.
 func (s StashBoxSource) Name() string { return "stash-box:" + s.Endpoint }
 
+// Identity is the (source, origin) every row from this endpoint is filed
+// under.
+func (s StashBoxSource) Identity() (source, origin string) { return "stash-box", s.Endpoint }
+
 // Lookup asks the endpoint about scenes in chunks of stashBoxChunkSize,
 // pausing between chunks and honouring ctx cancellation.
 func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]ledger.Canonical, error) {
@@ -102,7 +106,9 @@ func richness(r stash.ScrapedScene) int {
 
 // matchStashBox reports the one scraped candidate whose remote id equals
 // the scene's own stash_id for endpoint — that equality is what makes it
-// the canonical rather than merely a search hit.
+// the canonical rather than merely a search hit. The stash_id goes on the
+// row as its LookupKey, so the ledger can tell when the scene has since been
+// linked to a different entry and stop reading this one back.
 func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedScene) (ledger.Canonical, bool) {
 	var want string
 	for _, id := range sc.StashIDs {
@@ -119,7 +125,7 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 			return ledger.Canonical{
 				SceneID: sc.ID, Source: "stash-box", Origin: endpoint,
 				Duration: float64(r.Duration), Title: r.Title, MatchedBy: "stash_id",
-				ReleaseDate: r.Date, Richness: richness(r),
+				ReleaseDate: r.Date, Richness: richness(r), LookupKey: want,
 			}, true
 		}
 	}

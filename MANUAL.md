@@ -212,10 +212,36 @@ Two sources, both optional; configure whichever you have:
 | `--endpoint URL` | `sources.stash_box_endpoint` | which stash-box to ask |
 | `--fss-db PATH` | `sources.fss.db` | FSS's SQLite database |
 | `--fss-json DIR` | `sources.fss.json_dir` | directory of FSS's `*.json` exports |
-| `--verdict NAME` | `conflicted` | which groups' scenes need a runtime |
+| `--verdict NAME` | `conflicted,rejected` | which groups' scenes need a runtime |
 | `--limit N` | 0 | cap how many scenes are looked up |
+| `--refresh` | off | ask again about scenes that already have a good answer |
 
 `canon` only fetches and stores. `rejudge` is what acts on the results.
+
+**An answer belongs to the id it was fetched for.** Every stored runtime
+records what it was looked up by: for a stash-box, the `stash_id` the scene
+carried on that endpoint at the time; for FSS, the scene's title and date.
+Custodian never judges a scene against an answer it cannot tie to the scene
+as it is *now*. Correct a `stash_id` in Stash (or retitle a scene FSS
+matched) and `sync`, and the old answer stops counting at once — `rejudge`
+treats the scene as having no canonical and leaves its group alone — and the
+next plain `canon` asks again, for the new id. No `--refresh` needed.
+
+When a source is asked about a scene and has no match, whatever that source
+said about the scene before is removed (`removed N` in the report): an entry
+that was withdrawn, or a link you deleted, should not leave its runtime
+behind. `--refresh` extends the question to scenes whose answers still look
+fine, which is how a runtime the stash-box has since corrected gets noticed.
+Other sources' and other endpoints' answers are never touched.
+
+Answers stored by a custodian from before this rule carry no such record.
+They are treated as unknown, not trusted: after upgrading, `rejudge` does
+nothing until a plain `custodian canon` has fetched them again.
+
+```
+canon
+  stash-box:https://stash-box.example/graphql looked up 30, matched 29, unmatched 1, ambiguous 0, removed 0
+```
 
 ### `custodian identify`
 
@@ -865,7 +891,9 @@ where it was.
 
 **To review mis-tags:** filter by `_custodian_mistag`. These are scenes whose
 `stash_id` points at the wrong stash-box entry. Custodian will not touch them:
-the fix is to correct the `stash_id` in Stash, then re-run `sync` and `scan`.
+the fix is to correct the `stash_id` in Stash, then re-run `sync`, `scan`,
+`canon` and `rejudge`. The runtime stored for the old `stash_id` is dropped
+as soon as `sync` sees the new one; `canon` fetches the right entry's.
 
 **To dismiss a group permanently**, run
 `custodian groups dismiss <signature>`. The decision is keyed on the set of

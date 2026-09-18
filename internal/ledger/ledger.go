@@ -1,6 +1,8 @@
 // Package ledger is the SQLite mirror of a Stash library: scene and file
 // state, run history, operator decisions and the mutation log. Rows are
-// never deleted — a gone scene or file is tombstoned, not removed.
+// never deleted — a gone scene or file is tombstoned, not removed. The one
+// exception is canonical, a cache of what outside authorities said rather
+// than a record of the library (see DeleteCanonicals).
 package ledger
 
 import (
@@ -17,7 +19,7 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
@@ -94,6 +96,15 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 
 	if current < 7 {
 		if err := l.migrateRunHighWater(ctx); err != nil {
+			return err
+		}
+	}
+
+	if current < 8 {
+		// No backfill from scene_stash_id: that would assert the very thing
+		// the column exists to check. A row from before it has an empty key
+		// and reads as unknown until `canon` fetches it again.
+		if err := l.addColumnIfMissing(ctx, "canonical", "lookup_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return err
 		}
 	}

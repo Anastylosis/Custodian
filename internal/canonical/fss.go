@@ -41,6 +41,10 @@ type FSSSource struct {
 // Name identifies this source in a Fetch report.
 func (s *FSSSource) Name() string { return "fss" }
 
+// Identity is the (source, origin) every row from this catalogue is filed
+// under.
+func (s *FSSSource) Identity() (source, origin string) { return "fss", s.origin() }
+
 // Ambiguous reports how many scenes the most recent Lookup skipped because
 // several FSS rows shared a title key and date could not pick one.
 func (s *FSSSource) Ambiguous() int { return s.ambiguous }
@@ -66,6 +70,10 @@ func (s *FSSSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]led
 		out = append(out, ledger.Canonical{
 			SceneID: sc.ID, Source: "fss", Origin: origin,
 			Duration: float64(row.Duration), Title: row.Title, MatchedBy: matchedBy,
+			// A catalogue has no id to be linked by: the scene's own title
+			// and date are what picked this row, so they are what the ledger
+			// checks before reading it back.
+			LookupKey: ledger.TitleDateKey(sc.Title, sc.Date),
 		})
 	}
 	return out, nil

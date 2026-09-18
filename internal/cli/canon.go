@@ -27,9 +27,17 @@ func newCanonCmd() *cobra.Command {
 		Use:   "canon",
 		Short: "Fetch canonical runtimes from a stash-box or an FSS catalogue",
 		Long: `Finds scenes belonging to a live group with one of the given verdicts
-(conflicted and rejected by default) that carry no canonical duration yet,
+(conflicted and rejected by default) that carry no usable canonical duration,
 asks the configured source(s) about them, and stores whatever each source
 found.
+
+A stored duration is usable only while it can be tied to the scene as it is
+now: a stash-box answer to the stash_id the scene still carries on that
+endpoint, an FSS answer to the scene's current title and date. Correct a
+stash_id in Stash and sync, and the old answer stops counting and canon asks
+again. Answers stored before custodian recorded this are asked for again too.
+When a source has no match for a scene it is asked about, its earlier answer
+for that scene is removed.
 
 Rejected groups are looked up because a rejection for a stash_id conflict is
 the one verdict the endpoint itself can overturn: "custodian rejudge" reads
@@ -46,7 +54,7 @@ verdicts; canon itself only fetches and stores.`,
 	cmd.Flags().StringVar(&flagCanonFSSJSON, "fss-json", "", "directory of FSS's *.json exports (default: sources.fss.json_dir)")
 	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected", "comma-separated verdicts whose scenes need a canonical")
 	cmd.Flags().IntVar(&flagCanonLimit, "limit", 0, "limit the number of scenes looked up (0 = no limit)")
-	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a canonical, replacing it")
+	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a usable canonical, replacing it (or removing it, if the source no longer matches)")
 	cmd.Flags().StringVar(&flagCanonLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }

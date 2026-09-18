@@ -195,7 +195,9 @@ CREATE TABLE IF NOT EXISTS candidate_step (
 -- stash-box (scrapeMultiScenes) or an FSS catalogue — fetched by
 -- `custodian canon` and consumed by evidence.Rejudge (REBUILD.md §4.2's
 -- canonical_duration generator). Keyed so a scene can carry one row per
--- source per origin without clobbering another source's answer.
+-- source per origin without clobbering another source's answer. Unlike the
+-- tables above this is a cache: `canon` deletes a row its source no longer
+-- gives, and nothing else refers to one.
 CREATE TABLE IF NOT EXISTS canonical (
   scene_id    TEXT NOT NULL,
   source      TEXT NOT NULL,             -- 'stash-box' | 'fss'
@@ -205,6 +207,10 @@ CREATE TABLE IF NOT EXISTS canonical (
   matched_by  TEXT NOT NULL DEFAULT '',
   release_date TEXT NOT NULL DEFAULT '',   -- the source's own release date
   richness    INTEGER NOT NULL DEFAULT 0,  -- how much metadata the entry carries
+  -- What the row was fetched for: the scene's stash_id on origin (stash-box)
+  -- or its title and date (fss). A row whose key no longer describes the
+  -- scene, or that has none, is never read back — see Ledger.Canonicals.
+  lookup_key  TEXT NOT NULL DEFAULT '',
   fetched_run INTEGER NOT NULL,
   PRIMARY KEY(scene_id, source, origin)
 );

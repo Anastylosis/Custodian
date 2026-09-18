@@ -7,11 +7,26 @@ import (
 	"testing"
 )
 
+// syncTwoScenes stores twoScenes(): scene 1 ("First", 2024-01-01) carries
+// uuid-1 on https://sb, which is what its canonical rows below are keyed to.
+func syncTwoScenes(t *testing.T, l *Ledger) {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "full", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.UpsertScenes(ctx, runID, twoScenes()); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+}
+
 func TestPutCanonicalRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	syncTwoScenes(t, l)
 
-	c := Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1137, Title: "Real Title", MatchedBy: "stash_id", FetchedRun: 3}
+	c := Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1137, Title: "Real Title", MatchedBy: "stash_id", LookupKey: "uuid-1", FetchedRun: 3}
 	if err := l.PutCanonical(ctx, c); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
@@ -28,11 +43,15 @@ func TestPutCanonicalRoundTrip(t *testing.T) {
 func TestPutCanonicalUpsertsOnConflict(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	syncTwoScenes(t, l)
+	key := TitleDateKey("First", "2024-01-01")
 
-	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 500, FetchedRun: 1}); err != nil {
+	// The first row is keyed to something the scene is not, so the second
+	// also shows that an upsert replaces the key.
+	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 500, LookupKey: TitleDateKey("Earlier Title", ""), FetchedRun: 1}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
-	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 501, Title: "Updated", FetchedRun: 2}); err != nil {
+	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 501, Title: "Updated", LookupKey: key, FetchedRun: 2}); err != nil {
 		t.Fatalf("PutCanonical (update): %v", err)
 	}
 
@@ -51,11 +70,12 @@ func TestPutCanonicalUpsertsOnConflict(t *testing.T) {
 func TestCanonicalsKeepsSourcesSeparate(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	syncTwoScenes(t, l)
 
-	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1137, FetchedRun: 1}); err != nil {
+	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1137, LookupKey: "uuid-1", FetchedRun: 1}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
-	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 600, FetchedRun: 1}); err != nil {
+	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "fss", Origin: "/data/fss.db", Duration: 600, LookupKey: TitleDateKey("First", "2024-01-01"), FetchedRun: 1}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
 
@@ -101,7 +121,7 @@ func TestScenesNeedingCanonicalFiltersAlreadyFetchedAndOtherVerdicts(t *testing.
 	}
 
 	// Scene 1 already has a canonical row; scene 2 does not.
-	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 100, FetchedRun: scanRun}); err != nil {
+	if err := l.PutCanonical(ctx, Canonical{SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 100, LookupKey: "uuid-1", FetchedRun: scanRun}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
 
@@ -327,10 +347,11 @@ func TestUpdateVerdictReplacesCanonicalEvidenceWholesaleOnRepeatedCalls(t *testi
 func TestPutCanonicalRoundTripsReleaseDateAndRichness(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	syncTwoScenes(t, l)
 	want := Canonical{
 		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 1672,
-		Title: "As Good As it Looks", MatchedBy: "stash_id",
-		ReleaseDate: "2022-09-24", Richness: 9, FetchedRun: 1,
+		Title: "Some Title", MatchedBy: "stash_id",
+		ReleaseDate: "2022-09-24", Richness: 9, LookupKey: "uuid-1", FetchedRun: 1,
 	}
 	if err := l.PutCanonical(ctx, want); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
@@ -348,11 +369,17 @@ func TestPutCanonicalRoundTripsReleaseDateAndRichness(t *testing.T) {
 	}
 }
 
-// An older ledger has neither column; opening it must add both rather than
-// fail, and rows written before the migration read back as unknown.
-func TestOpenMigratesCanonicalToReleaseDateAndRichness(t *testing.T) {
+// An older ledger has none of the later columns; opening it must add them
+// rather than fail. The row written before the migration keeps its values
+// and gets an EMPTY lookup_key — never one guessed from the scene's current
+// stash_id, which is the assumption the key exists to check — so it is no
+// longer read back, and its scene is listed for `canon` to fetch again.
+func TestOpenMigratesCanonicalToItsLaterColumns(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	seedConflictedPair(t, l,
+		linkedScene("1", "Some Title", "2024-01-01", "uuid-1"),
+		linkedScene("2", "Other", "2024-01-01", "uuid-2"))
 	if _, err := l.DB().ExecContext(ctx, `DROP TABLE canonical`); err != nil {
 		t.Fatalf("dropping canonical: %v", err)
 	}
@@ -377,15 +404,30 @@ func TestOpenMigratesCanonicalToReleaseDateAndRichness(t *testing.T) {
 		t.Fatalf("applySchema on an old ledger: %v", err)
 	}
 
+	var title, releaseDate, lookupKey string
+	var richness int
+	if err := l.DB().QueryRowContext(ctx,
+		`SELECT title, release_date, richness, lookup_key FROM canonical WHERE scene_id = '1'`).
+		Scan(&title, &releaseDate, &richness, &lookupKey); err != nil {
+		t.Fatalf("reading the migrated row: %v", err)
+	}
+	if title != "Old Row" || releaseDate != "" || richness != 0 || lookupKey != "" {
+		t.Errorf("migrated row = %q, %q, %d, %q, want the old values with empty new columns", title, releaseDate, richness, lookupKey)
+	}
+
 	got, err := l.Canonicals(ctx, []string{"1"})
 	if err != nil {
 		t.Fatalf("Canonicals after migration: %v", err)
 	}
-	if len(got["1"]) != 1 {
-		t.Fatalf("got %d rows, want the pre-migration row", len(got["1"]))
+	if len(got["1"]) != 0 {
+		t.Errorf("Canonicals[1] = %+v, want none: nothing says which stash_id the old row was fetched for", got["1"])
 	}
-	if got["1"][0].Title != "Old Row" || got["1"][0].ReleaseDate != "" || got["1"][0].Richness != 0 {
-		t.Errorf("migrated row = %+v, want the old values with empty new columns", got["1"][0])
+	need, err := l.ScenesNeedingCanonical(ctx, VerdictConflicted)
+	if err != nil {
+		t.Fatalf("ScenesNeedingCanonical after migration: %v", err)
+	}
+	if !reflect.DeepEqual(need, []string{"1", "2"}) {
+		t.Errorf("ScenesNeedingCanonical = %v, want [1 2]", need)
 	}
 }
 
@@ -420,7 +462,7 @@ func TestScenesInLiveGroupsIncludesScenesThatAlreadyHaveACanonical(t *testing.T)
 	l := newTestLedger(t)
 	run := seedRejectedGroup(t, l)
 	if err := l.PutCanonical(ctx, Canonical{
-		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 100, FetchedRun: run,
+		SceneID: "1", Source: "stash-box", Origin: "https://sb", Duration: 100, LookupKey: "uuid-1", FetchedRun: run,
 	}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}

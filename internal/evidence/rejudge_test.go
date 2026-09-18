@@ -32,10 +32,36 @@ func seedGroup(t *testing.T, l *ledger.Ledger, signature, verdict string, scenes
 	}
 }
 
+// putCanonical stores a canonical row the ledger will read back: Canonicals
+// only returns a row still tied to its scene, so a stash-box row is keyed to
+// the scene's stash_id on origin (the scene is linked to a made-up entry
+// when the fixture gave it none) and an fss row to the fixture scenes' empty
+// title and date.
 func putCanonical(t *testing.T, l *ledger.Ledger, sceneID, source, origin string, duration float64) {
 	t.Helper()
-	if err := l.PutCanonical(context.Background(), ledger.Canonical{
-		SceneID: sceneID, Source: source, Origin: origin, Duration: duration, FetchedRun: 1,
+	ctx := context.Background()
+	key := ledger.TitleDateKey("", "")
+	if source == "stash-box" {
+		refs, err := l.SceneStashIDs(ctx, []string{sceneID})
+		if err != nil {
+			t.Fatalf("SceneStashIDs: %v", err)
+		}
+		key = ""
+		for _, r := range refs[sceneID] {
+			if r.Endpoint == origin {
+				key = r.StashID
+			}
+		}
+		if key == "" {
+			key = "sid-" + sceneID
+			if _, err := l.DB().ExecContext(ctx,
+				`INSERT INTO scene_stash_id(scene_id, endpoint, stash_id) VALUES(?, ?, ?)`, sceneID, origin, key); err != nil {
+				t.Fatalf("linking scene %s to %s: %v", sceneID, origin, err)
+			}
+		}
+	}
+	if err := l.PutCanonical(ctx, ledger.Canonical{
+		SceneID: sceneID, Source: source, Origin: origin, Duration: duration, LookupKey: key, FetchedRun: 1,
 	}); err != nil {
 		t.Fatalf("PutCanonical: %v", err)
 	}
@@ -301,7 +327,7 @@ func seedRejectedConflict(t *testing.T, l *ledger.Ledger, endpoint string, a, b 
 		if err := l.PutCanonical(ctx, ledger.Canonical{
 			SceneID: c.sceneID, Source: "stash-box", Origin: endpoint,
 			Duration: c.duration, Title: c.title, ReleaseDate: c.releaseDate,
-			Richness: c.richness, MatchedBy: "stash_id", FetchedRun: runID,
+			Richness: c.richness, MatchedBy: "stash_id", LookupKey: c.stashID, FetchedRun: runID,
 		}); err != nil {
 			t.Fatalf("PutCanonical: %v", err)
 		}

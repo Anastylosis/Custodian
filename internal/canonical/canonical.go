@@ -15,8 +15,14 @@ import (
 // Source looks up canonical durations for a batch of scenes. A scene it
 // cannot place a canonical for is simply absent from the result — that is
 // not an error.
+//
+// Every row Lookup returns must be filed under Identity's (source, origin)
+// and carry the LookupKey the ledger verifies for that source — a row
+// without one is refused by the ledger, and one under another identity
+// would escape the clean-up Fetch does for scenes that stopped matching.
 type Source interface {
 	Name() string
+	Identity() (source, origin string)
 	Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]ledger.Canonical, error)
 }
 
@@ -36,10 +42,12 @@ type Options struct {
 	Verdicts []string
 	// Limit caps how many scenes are looked up (0 = no limit).
 	Limit int
-	// Refresh looks up scenes that already carry a canonical row too, and
-	// replaces it. Without it a scene is asked about once and never again,
-	// which leaves rows an older custodian wrote missing the release date
-	// and richness the stash_id conflict rule reads.
+	// Refresh looks up scenes that already carry a good canonical row too,
+	// and replaces it — or removes it, if the source no longer matches the
+	// scene. Without it a scene is asked about again only when a row of its
+	// has stopped describing it (its stash_id or title changed, or the row
+	// predates lookup keys), so a runtime or release date the source has
+	// since corrected goes unnoticed.
 	Refresh bool
 }
 
@@ -50,6 +58,9 @@ type SourceReport struct {
 	Matched   int
 	Unmatched int
 	Ambiguous int
+	// Removed counts the rows dropped because the source, asked again, no
+	// longer matched the scene they were filed under.
+	Removed int
 }
 
 // Report is what Fetch found, one entry per source it ran.
@@ -78,16 +89,17 @@ func (r Report) String() string {
 	}
 	b.WriteString("canon\n")
 	for _, s := range r.Sources {
-		fmt.Fprintf(&b, "  %-12s looked up %d, matched %d, unmatched %d, ambiguous %d\n",
-			s.Source+":", s.LookedUp, s.Matched, s.Unmatched, s.Ambiguous)
+		fmt.Fprintf(&b, "  %-12s looked up %d, matched %d, unmatched %d, ambiguous %d, removed %d\n",
+			s.Source+":", s.LookedUp, s.Matched, s.Unmatched, s.Ambiguous, s.Removed)
 	}
 	return b.String()
 }
 
 // Fetch finds the scenes needing a canonical (belonging to a live group
-// with one of opts.Verdicts, default `conflicted`, and carrying no
-// canonical row yet), asks every source for them, and stores what each
-// source found. Sources run in order; a scene already matched by an
+// with one of opts.Verdicts, default `conflicted`, and either carrying no
+// canonical row the ledger will still read back or carrying one it will
+// not), asks every source for them, stores what each source found, and
+// removes that source's earlier row for a scene it no longer matches. Sources run in order; a scene already matched by an
 // earlier source is still offered to later ones, since a stash-box match
 // and an FSS match are different rows (source, origin) and
 // evidence.Rejudge is what decides whether they agree.
@@ -148,14 +160,33 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 		if sr.Unmatched < 0 {
 			sr.Unmatched = 0
 		}
-		rep.Sources = append(rep.Sources, sr)
 
+		matched := make(map[string]bool, len(canons))
 		for _, c := range canons {
 			c.FetchedRun = runID
 			if err := l.PutCanonical(ctx, c); err != nil {
 				return rep, fmt.Errorf("canonical: %w", err)
 			}
+			matched[c.SceneID] = true
 		}
+
+		// The source answered for every scene it was offered, so no match
+		// is an answer: whatever it said about such a scene before — for a
+		// stash_id since corrected, a title since changed, an entry since
+		// withdrawn — it does not say now. Left in place, a stale row keeps
+		// its scene on every later run's list and is never replaced.
+		var unmatched []string
+		for _, sc := range scenes {
+			if !matched[sc.ID] {
+				unmatched = append(unmatched, sc.ID)
+			}
+		}
+		source, origin := src.Identity()
+		sr.Removed, err = l.DeleteCanonicals(ctx, source, origin, unmatched)
+		if err != nil {
+			return rep, fmt.Errorf("canonical: %w", err)
+		}
+		rep.Sources = append(rep.Sources, sr)
 	}
 
 	if err := l.FinishRun(ctx, runID, ledger.RunSummary{Notes: rep.Summary()}); err != nil {
