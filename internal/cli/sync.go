@@ -36,11 +36,17 @@ has a mark to offer — a new ledger, or one from before the mark was recorded
 
 Incremental sync cannot see a scene deleted from Stash outright — there is no
 updated_at event for "this row is gone". Run with --full periodically, or
-after any bulk deletion in Stash, so what quietly vanished gets tombstoned.`,
+after any bulk deletion in Stash, so what quietly vanished gets tombstoned.
+
+Run it while Stash is idle. Pages are fetched sorted by path, and a scan or
+clean running meanwhile shifts rows between them. A sync whose pages do not
+add up to the total Stash reported keeps what it fetched but tombstones
+nothing, leaves the mark where it was, and exits with an error asking to be
+run again.`,
 		RunE: runSync,
 	}
 	cmd.Flags().BoolVar(&flagSyncFull, "full", false, "resync the whole library and tombstone what's gone")
-	cmd.Flags().IntVar(&flagSyncPerPage, "per-page", 500, "scenes fetched per page")
+	cmd.Flags().IntVar(&flagSyncPerPage, "per-page", 500, fmt.Sprintf("scenes fetched per page (at most %d)", mirror.MaxPerPage))
 	cmd.Flags().StringVar(&flagSyncLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }

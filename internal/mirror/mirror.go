@@ -4,6 +4,7 @@ package mirror
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,16 @@ import (
 
 // defaultPerPage is used when Options.PerPage is unset.
 const defaultPerPage = 500
+
+// MaxPerPage is the largest page Sync will request. Stash itself sets no
+// ceiling, so without one a mistyped --per-page asks for the whole library in
+// one response and holds it in one ledger transaction.
+const MaxPerPage = 2000
+
+// ErrLibraryMoved is returned, wrapped, by a sync whose pages do not add up
+// to the total Stash reported. What it fetched is stored; nothing was
+// tombstoned and the high-water mark was not moved.
+var ErrLibraryMoved = errors.New("the library changed while it was being paged")
 
 // sinceOverlap is how far behind the high-water mark an incremental sync
 // asks again, on top of the length of the run that set the mark (see
@@ -30,10 +41,11 @@ const stashLocalLayout = "2006-01-02 15:04:05"
 type Options struct {
 	// Full resyncs the whole library and tombstones what it didn't see.
 	Full bool
-	// PerPage is the page size requested from Stash. Defaults to 500.
+	// PerPage is the page size requested from Stash. Defaults to 500, and
+	// may not exceed MaxPerPage.
 	PerPage int
-	// Progress, if set, is called after each page with scenes fetched and
-	// the total the first page reported.
+	// Progress, if set, is called after each page with the distinct scenes
+	// fetched so far and the total that page reported.
 	Progress func(done, total int)
 }
 
@@ -56,11 +68,22 @@ type Report struct {
 // Sync pages Stash's scenes into the ledger and records a run. On a mid-page
 // error it still finishes the run with what it saw so far, recording the
 // error in the run's notes, and returns the partial Report alongside it.
+//
+// The same goes for a run whose pages do not add up to the total Stash
+// reported (ErrLibraryMoved): pages are fetched sorted by path, over minutes
+// on a large library, and a scan or clean running in Stash meanwhile shifts
+// rows across page boundaries, so a scene can be skipped without any request
+// failing. Such a run keeps its upserts, but "not seen" does not mean "gone"
+// — it tombstones nothing — and it does not move the high-water mark past a
+// scene it may have skipped.
 func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
 	start := time.Now()
 	perPage := opts.PerPage
 	if perPage <= 0 {
 		perPage = defaultPerPage
+	}
+	if perPage > MaxPerPage {
+		return Report{}, fmt.Errorf("mirror: per-page %d is over the limit of %d", perPage, MaxPerPage)
 	}
 
 	previous, err := l.LastRunOfKind(ctx, "full", "incremental")
@@ -91,8 +114,11 @@ func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opti
 	// An incremental run only asks for what is newer than the mark, so it
 	// carries the mark forward and raises it; a full run observes the whole
 	// library and sets it afresh.
-	mark := st.mark
-	pages, scenesSeen, filesSeen, syncErr := syncPages(ctx, client, l, runID, filter, perPage, opts.Progress, &mark)
+	seen := tally{ids: map[string]struct{}{}, mark: st.mark}
+	syncErr := syncPages(ctx, client, l, runID, filter, perPage, opts.Progress, &seen)
+	if syncErr == nil {
+		syncErr = seen.reconcile()
+	}
 
 	var goneScenes int
 	var notes string
@@ -104,8 +130,8 @@ func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opti
 	}
 
 	if err := l.FinishRun(ctx, runID, ledger.RunSummary{
-		ScenesSeen:   scenesSeen,
-		FilesSeen:    filesSeen,
+		ScenesSeen:   len(seen.ids),
+		FilesSeen:    seen.files,
 		ScenesGone:   goneScenes,
 		StashVersion: version,
 		Notes:        notes,
@@ -113,7 +139,7 @@ func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opti
 		// mark: what a failed one did not reach can be older than what it
 		// stored.
 		Complete:  syncErr == nil,
-		HighWater: mark.raw,
+		HighWater: seen.mark.raw,
 	}); err != nil {
 		return Report{}, fmt.Errorf("mirror: finishing run: %w", err)
 	}
@@ -121,9 +147,9 @@ func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opti
 	report := Report{
 		Kind:     kind,
 		Since:    since,
-		Pages:    pages,
-		Scenes:   scenesSeen,
-		Files:    filesSeen,
+		Pages:    seen.pages,
+		Scenes:   len(seen.ids),
+		Files:    seen.files,
 		Gone:     goneScenes,
 		Duration: time.Since(start),
 
@@ -247,37 +273,81 @@ func sinceFor(run *ledger.Run) (string, bool) {
 	return mark.Add(-took - sinceOverlap).Format(layout), true
 }
 
+// tally is what one run's pages added up to.
+type tally struct {
+	pages int
+	files int
+	// ids are the distinct scenes fetched. A row that shifted onto a later
+	// page arrives twice and must not count twice, or it would mask a row
+	// that shifted the other way and never arrived.
+	ids map[string]struct{}
+	// firstTotal and lastTotal are the counts the first and the last page
+	// reported for the whole query.
+	firstTotal, lastTotal int
+	// mark is the newest updated_at observed.
+	mark highWater
+}
+
+// reconcile checks the pages against the total Stash reported for them. Any
+// difference means rows were added or removed while the run was paging: a
+// removal ahead of the cursor pulls the next row back over a page boundary,
+// where no later page will return it.
+//
+// It cannot catch everything — one scene removed and another added can
+// leave both numbers where they were — which is one more reason to run
+// --full while Stash is idle.
+func (t *tally) reconcile() error {
+	const advice = "what was fetched is stored, but nothing was tombstoned and the high-water mark was not moved — " +
+		"re-run when Stash is idle (no scan, clean or generate task running)"
+	switch {
+	case t.firstTotal != t.lastTotal:
+		return fmt.Errorf("mirror: the total Stash reported went from %d to %d scenes between pages: %w; %s",
+			t.firstTotal, t.lastTotal, ErrLibraryMoved, advice)
+	case len(t.ids) != t.lastTotal:
+		return fmt.Errorf("mirror: Stash reported %d scenes but %d arrived: %w; %s",
+			t.lastTotal, len(t.ids), ErrLibraryMoved, advice)
+	}
+	return nil
+}
+
 // syncPages pages through every scene matching filter, upserting each page
-// in its own ledger transaction and raising mark to the newest updated_at.
+// in its own ledger transaction and adding it to seen.
 func syncPages(ctx context.Context, client *stash.Client, l *ledger.Ledger, runID int64,
-	filter stash.SceneFilter, perPage int, progress func(done, total int), mark *highWater) (pages, scenes, files int, err error) {
+	filter stash.SceneFilter, perPage int, progress func(done, total int), seen *tally) error {
 	for page := 1; ; page++ {
 		records, total, err := client.FindScenes(ctx, filter, page, perPage)
 		if err != nil {
-			return pages, scenes, files, fmt.Errorf("mirror: fetching scenes (page %d): %w", page, err)
+			return fmt.Errorf("mirror: fetching scenes (page %d): %w", page, err)
 		}
-		pages++
+		seen.pages++
+		if page == 1 {
+			seen.firstTotal = total
+		}
+		seen.lastTotal = total
 		if len(records) == 0 {
-			return pages, scenes, files, nil
+			return nil
 		}
 
-		for _, r := range records {
-			files += len(r.Files)
-			mark.observe(r.UpdatedAt)
-		}
 		if err := l.UpsertScenes(ctx, runID, records); err != nil {
-			return pages, scenes, files, fmt.Errorf("mirror: upserting page %d: %w", page, err)
+			return fmt.Errorf("mirror: upserting page %d: %w", page, err)
 		}
-		scenes += len(records)
+		for _, r := range records {
+			if _, again := seen.ids[r.ID]; again {
+				continue
+			}
+			seen.ids[r.ID] = struct{}{}
+			seen.files += len(r.Files)
+			seen.mark.observe(r.UpdatedAt)
+		}
 
 		if progress != nil {
-			progress(scenes, total)
+			progress(len(seen.ids), total)
 		}
 		if len(records) < perPage {
-			return pages, scenes, files, nil
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			return pages, scenes, files, err
+			return err
 		}
 	}
 }

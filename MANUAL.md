@@ -112,6 +112,19 @@ periodically, and after any bulk deletion in Stash, so what vanished gets
 tombstoned. Tombstoned rows are kept, never deleted, so the mutation log
 keeps its referent.
 
+Run `sync` — `--full` above all — while Stash is idle. Pages are fetched
+sorted by path, over minutes on a large library, and a scan, clean or
+generate task running meanwhile adds and removes rows under the paging: a
+row removed ahead of the cursor pulls the next scene back over a page
+boundary, where no later page returns it. So every sync adds its pages up
+against the total Stash reported. If the distinct scenes that arrived are not
+that total, or the total moved between pages, the sync keeps what it fetched
+but **tombstones nothing** — "not seen" is not "gone" — does not move the
+high-water mark, records why in the run's notes, and exits with an error
+asking to be re-run when Stash is idle. The check cannot catch everything
+(one scene removed and one added leave both numbers unchanged), which is the
+other reason to pick a quiet moment.
+
 A file that left a scene Stash still has — deleted, replaced, or reassigned
 to another scene — is different: the scene itself changed, so any sync that
 fetches it tombstones the files it no longer lists. `apply` skips a scene
@@ -121,7 +134,7 @@ looked at the library again.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--full` | off | resync everything and tombstone what is gone |
-| `--per-page N` | 500 | scenes fetched per page |
+| `--per-page N` | 500 | scenes fetched per page, at most 2000 |
 | `--ledger PATH` | — | ledger file to use |
 
 ```
