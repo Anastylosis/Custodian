@@ -86,9 +86,25 @@ Running `custodian` with no arguments prints this list.
 
 Mirrors Stash's scenes and files into the ledger.
 
-Incremental by default: only scenes whose `updated_at` is newer than the last
-sync's high-water mark are fetched. A first full sync of 61k scenes takes
-under a minute; an incremental one that finds nothing takes milliseconds.
+Incremental by default: only scenes whose `updated_at` is newer than the
+high-water mark are fetched. A first full sync of 61k scenes takes under a
+minute; an incremental one that finds nothing takes milliseconds.
+
+The mark is the newest `updated_at` a sync observed, in Stash's own clock,
+and it belongs to the **last sync that completed** — it is stored on that
+run, not read off the scene rows. Pages arrive sorted by path and are saved
+one by one, so a sync that fails or is interrupted part-way keeps what it
+fetched but has not seen the whole library; it never moves the mark, and the
+next sync starts from the last one that did and says so (`previous:`). Each
+incremental sync also asks from a little *before* the mark — by one minute,
+plus however long the sync that set it took — so a scene edited while that
+sync was still paging is fetched again rather than skipped. Expect the newest
+few scenes to reappear in every incremental count.
+
+When no completed sync has a mark to offer, a plain `sync` is a full one and
+says why (`why full:`). That is the case for a new ledger, and once for a
+ledger written before the mark was recorded: the old mark could already have
+been pushed past scenes a failed sync never reached, so it is not trusted.
 
 Incremental sync cannot see a scene that was deleted from Stash outright —
 there is no `updated_at` event for "this row is gone". Run `--full`
@@ -110,7 +126,7 @@ looked at the library again.
 
 ```
 sync (incremental)
-  since:    2026-08-28T08:50:29Z
+  since:    2026-08-28T08:49:28Z
   pages:    1
   scenes:   0
   files:    0

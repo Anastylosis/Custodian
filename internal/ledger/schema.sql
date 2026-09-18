@@ -106,7 +106,12 @@ CREATE TABLE IF NOT EXISTS run (
   files_seen    INTEGER NOT NULL DEFAULT 0,
   scenes_gone   INTEGER NOT NULL DEFAULT 0,
   stash_version TEXT NOT NULL DEFAULT '',
-  notes         TEXT NOT NULL DEFAULT ''
+  notes         TEXT NOT NULL DEFAULT '',
+  -- Sync runs only. NULL until the run finishes WITHOUT error; then the
+  -- newest scene.updated_at it observed, in Stash's clock ('' if there was
+  -- nothing to observe). The next incremental sync starts from the newest
+  -- non-NULL one, so a failed sync never moves the mark.
+  high_water    TEXT
 );
 
 -- Operator overrides, keyed by the set of file oshashes (falls back to

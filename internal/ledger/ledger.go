@@ -17,7 +17,7 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
@@ -92,6 +92,12 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 		}
 	}
 
+	if current < 7 {
+		if err := l.migrateRunHighWater(ctx); err != nil {
+			return err
+		}
+	}
+
 	if current >= currentSchemaVersion {
 		return nil
 	}
@@ -138,13 +144,25 @@ func (l *Ledger) addColumnIfMissing(ctx context.Context, table, column, decl str
 	return nil
 }
 
-// NewestUpdatedAt returns the newest scene.updated_at stored, or "" if the
-// ledger holds no scenes yet.
-func (l *Ledger) NewestUpdatedAt(ctx context.Context) (string, error) {
-	var newest sql.NullString
-	err := l.db.QueryRowContext(ctx, `SELECT MAX(updated_at) FROM scene`).Scan(&newest)
-	if err != nil {
-		return "", fmt.Errorf("ledger: reading newest updated_at: %w", err)
+// migrateRunHighWater adds run.high_water and, on a ledger that predates
+// it, marks the syncs that finished cleanly as complete with an EMPTY mark.
+//
+// No mark is invented for them: the old mark was MAX(scene.updated_at), which
+// a failed sync anywhere in the ledger's history may already have pushed past
+// scenes it never fetched, so the first sync after the upgrade has to be a
+// full one. The empty mark only keeps that sync from being reported as
+// following a failure. A legacy sync is known to have finished cleanly by
+// its notes — mirror wrote the error there, and nothing or the tombstone
+// count otherwise.
+func (l *Ledger) migrateRunHighWater(ctx context.Context) error {
+	if err := l.addColumnIfMissing(ctx, "run", "high_water", "TEXT"); err != nil {
+		return err
 	}
-	return newest.String, nil
+	if _, err := l.db.ExecContext(ctx,
+		`UPDATE run SET high_water = ''
+		 WHERE high_water IS NULL AND kind IN ('full', 'incremental')
+		   AND finished_at IS NOT NULL AND (notes = '' OR notes LIKE 'tombstoned %')`); err != nil {
+		return fmt.Errorf("ledger: backfilling run.high_water: %w", err)
+	}
+	return nil
 }

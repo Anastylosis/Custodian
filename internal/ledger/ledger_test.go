@@ -381,35 +381,6 @@ func TestLastRunOfKindNoneYet(t *testing.T) {
 	}
 }
 
-func TestNewestUpdatedAt(t *testing.T) {
-	ctx := context.Background()
-	l := newTestLedger(t)
-
-	empty, err := l.NewestUpdatedAt(ctx)
-	if err != nil {
-		t.Fatalf("NewestUpdatedAt (empty ledger): %v", err)
-	}
-	if empty != "" {
-		t.Errorf("NewestUpdatedAt on an empty ledger = %q, want empty", empty)
-	}
-
-	runID, err := l.BeginRun(ctx, "full", "")
-	if err != nil {
-		t.Fatalf("BeginRun: %v", err)
-	}
-	if err := l.UpsertScenes(ctx, runID, twoScenes()); err != nil {
-		t.Fatalf("UpsertScenes: %v", err)
-	}
-
-	newest, err := l.NewestUpdatedAt(ctx)
-	if err != nil {
-		t.Fatalf("NewestUpdatedAt: %v", err)
-	}
-	if newest != "2024-02-02 00:00:00" {
-		t.Errorf("NewestUpdatedAt = %q, want %q", newest, "2024-02-02 00:00:00")
-	}
-}
-
 func TestBeginFinishLastRunRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
@@ -551,9 +522,6 @@ func TestErrorsAreWrappedWhenTheLedgerIsClosed(t *testing.T) {
 	}
 	if _, err := l.LastRun(ctx); err == nil {
 		t.Error("LastRun on a closed ledger should fail")
-	}
-	if _, err := l.NewestUpdatedAt(ctx); err == nil {
-		t.Error("NewestUpdatedAt on a closed ledger should fail")
 	}
 	if err := l.UpsertScenes(ctx, 1, twoScenes()); err == nil {
 		t.Error("UpsertScenes on a closed ledger should fail")

@@ -132,16 +132,10 @@ func TestSyncIncrementalPassesUpdatedAfter(t *testing.T) {
 	l := newTestLedger(t)
 	ctx := context.Background()
 
-	// Seed a scene so NewestUpdatedAt is non-empty, forcing incremental mode.
-	seedRun, err := l.BeginRun(ctx, "full", "")
-	if err != nil {
-		t.Fatalf("BeginRun (seed): %v", err)
-	}
-	if err := l.UpsertScenes(ctx, seedRun, []stash.Scene{
-		{ID: "1", UpdatedAt: "2024-06-15 00:00:00"},
-	}); err != nil {
-		t.Fatalf("seeding: %v", err)
-	}
+	// Seed a complete sync so there is a high-water mark, forcing
+	// incremental mode. The mark is in Stash's zone-less notation here, and
+	// must go back in the same one.
+	seedCompleteSync(t, l, "2024-06-15 00:00:00", 9)
 
 	client := stash.NewClient(srv.URL)
 	report, err := Sync(ctx, client, l, Options{PerPage: 100})
@@ -152,8 +146,11 @@ func TestSyncIncrementalPassesUpdatedAfter(t *testing.T) {
 	if report.Kind != "incremental" {
 		t.Errorf("Kind = %q, want incremental", report.Kind)
 	}
-	if report.Since != "2024-06-15 00:00:00" {
-		t.Errorf("Since = %q, want %q", report.Since, "2024-06-15 00:00:00")
+	// The mark less the seeded run's 9s (+1s, its clock is whole seconds)
+	// and the one-minute overlap.
+	const wantSince = "2024-06-14 23:58:50"
+	if report.Since != wantSince {
+		t.Errorf("Since = %q, want %q", report.Since, wantSince)
 	}
 	if report.Gone != 0 {
 		t.Errorf("Gone = %d, want 0 (incremental sync never tombstones)", report.Gone)
@@ -170,8 +167,8 @@ func TestSyncIncrementalPassesUpdatedAfter(t *testing.T) {
 	if !ok {
 		t.Fatalf("scene_filter.updated_at not sent: %+v", sceneFilter)
 	}
-	if updatedAt["value"] != "2024-06-15 00:00:00" {
-		t.Errorf("updated_at.value = %v, want 2024-06-15 00:00:00", updatedAt["value"])
+	if updatedAt["value"] != wantSince {
+		t.Errorf("updated_at.value = %v, want %s", updatedAt["value"], wantSince)
 	}
 }
 
@@ -296,20 +293,20 @@ func TestSyncRecordsErrorWhenTombstoningFails(t *testing.T) {
 	}
 }
 
-func TestSyncFailsWhenNewestUpdatedAtErrors(t *testing.T) {
+func TestSyncFailsWhenTheRunHistoryCannotBeRead(t *testing.T) {
 	f := &fakeStash{pages: []string{scenePage(0)}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
 	l := newTestLedger(t)
 	ctx := context.Background()
-	if _, err := l.DB().ExecContext(ctx, `DROP TABLE scene`); err != nil {
-		t.Fatalf("dropping scene: %v", err)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE run`); err != nil {
+		t.Fatalf("dropping run: %v", err)
 	}
 	client := stash.NewClient(srv.URL)
 
 	if _, err := Sync(ctx, client, l, Options{PerPage: 100}); err == nil {
-		t.Fatal("Sync should fail when NewestUpdatedAt errors")
+		t.Fatal("Sync should fail when the run history cannot be read")
 	}
 }
 

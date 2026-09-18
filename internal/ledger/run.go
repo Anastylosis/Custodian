@@ -20,6 +20,12 @@ type Run struct {
 	ScenesGone   int
 	StashVersion string
 	Notes        string
+	// Complete is true for a sync that finished without error, and only
+	// then is HighWater meaningful: the newest scene.updated_at the run (or
+	// a complete sync before it) observed, in Stash's notation and Stash's
+	// clock. Empty when the library had nothing to observe.
+	Complete  bool
+	HighWater string
 }
 
 // RunSummary is what FinishRun records once a sync completes.
@@ -29,6 +35,12 @@ type RunSummary struct {
 	ScenesGone   int
 	StashVersion string
 	Notes        string
+	// Complete says the sync saw everything it asked for. HighWater is
+	// stored only when it is set: a failed or partial sync must never move
+	// the mark the next incremental sync starts from, because the scenes it
+	// did not reach may be older than the newest one it did.
+	Complete  bool
+	HighWater string
 }
 
 // BeginRun records the start of a sync and returns its run id.
@@ -48,12 +60,18 @@ func (l *Ledger) BeginRun(ctx context.Context, kind, since string) (int64, error
 
 // FinishRun records a sync's outcome against its run id.
 func (l *Ledger) FinishRun(ctx context.Context, runID int64, summary RunSummary) error {
+	// NULL, not '', is what marks a run incomplete: a complete sync of an
+	// empty library has an empty mark and is still a complete sync.
+	var highWater any
+	if summary.Complete {
+		highWater = summary.HighWater
+	}
 	_, err := l.db.ExecContext(ctx,
 		`UPDATE run SET finished_at = ?, scenes_seen = ?, files_seen = ?,
-		   scenes_gone = ?, stash_version = ?, notes = ?
+		   scenes_gone = ?, stash_version = ?, notes = ?, high_water = ?
 		 WHERE id = ?`,
 		time.Now().UTC().Format(time.RFC3339), summary.ScenesSeen, summary.FilesSeen,
-		summary.ScenesGone, summary.StashVersion, summary.Notes, runID)
+		summary.ScenesGone, summary.StashVersion, summary.Notes, highWater, runID)
 	if err != nil {
 		return fmt.Errorf("ledger: finishing run %d: %w", runID, err)
 	}
@@ -64,9 +82,7 @@ func (l *Ledger) FinishRun(ctx context.Context, runID int64, summary RunSummary)
 // none has run yet.
 func (l *Ledger) LastRun(ctx context.Context) (*Run, error) {
 	row := l.db.QueryRowContext(ctx,
-		`SELECT id, started_at, finished_at, kind, since, scenes_seen, files_seen,
-		        scenes_gone, stash_version, notes
-		 FROM run ORDER BY id DESC LIMIT 1`)
+		`SELECT `+runColumns+` FROM run ORDER BY id DESC LIMIT 1`)
 	return scanRun(row, "reading last run")
 }
 
@@ -85,18 +101,35 @@ func (l *Ledger) LastRunOfKind(ctx context.Context, kinds ...string) (*Run, erro
 		args[i] = k
 	}
 	row := l.db.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT id, started_at, finished_at, kind, since, scenes_seen, files_seen,
-		        scenes_gone, stash_version, notes
-		 FROM run WHERE kind IN (%s) ORDER BY id DESC LIMIT 1`, strings.Join(placeholders, ",")),
+		`SELECT `+runColumns+` FROM run WHERE kind IN (%s) ORDER BY id DESC LIMIT 1`,
+		strings.Join(placeholders, ",")),
 		args...)
 	return scanRun(row, "reading last run of kind")
 }
 
+// LastCompleteSync returns the newest sync run that finished without error,
+// or nil if none has. Its HighWater is where the next incremental sync
+// starts from — never MAX(scene.updated_at): pages arrive sorted by path and
+// each commits on its own, so a sync that died on a later page has already
+// stored the library's newest timestamp while older scenes went unfetched,
+// and a mark read off the scene rows would hide those for good.
+func (l *Ledger) LastCompleteSync(ctx context.Context) (*Run, error) {
+	row := l.db.QueryRowContext(ctx,
+		`SELECT `+runColumns+` FROM run
+		 WHERE kind IN ('full', 'incremental') AND high_water IS NOT NULL
+		 ORDER BY id DESC LIMIT 1`)
+	return scanRun(row, "reading last complete sync")
+}
+
+// runColumns is the column list scanRun expects, in its order.
+const runColumns = `id, started_at, finished_at, kind, since, scenes_seen, files_seen,
+		        scenes_gone, stash_version, notes, high_water`
+
 func scanRun(row *sql.Row, errContext string) (*Run, error) {
 	var r Run
-	var finishedAt, since sql.NullString
+	var finishedAt, since, highWater sql.NullString
 	err := row.Scan(&r.ID, &r.StartedAt, &finishedAt, &r.Kind, &since, &r.ScenesSeen,
-		&r.FilesSeen, &r.ScenesGone, &r.StashVersion, &r.Notes)
+		&r.FilesSeen, &r.ScenesGone, &r.StashVersion, &r.Notes, &highWater)
 	switch {
 	case err == sql.ErrNoRows:
 		return nil, nil
@@ -105,6 +138,8 @@ func scanRun(row *sql.Row, errContext string) (*Run, error) {
 	}
 	r.FinishedAt = finishedAt.String
 	r.Since = since.String
+	r.Complete = highWater.Valid
+	r.HighWater = highWater.String
 	return &r, nil
 }
 

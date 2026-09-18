@@ -28,7 +28,11 @@ func newSyncCmd() *cobra.Command {
 		Use:   "sync",
 		Short: "Mirror Stash's scenes and files into the local ledger",
 		Long: `Pages Stash's scenes and files into the ledger, incrementally by default:
-only scenes updated since the last sync are fetched.
+only scenes updated since the last sync that COMPLETED are fetched, less a
+small overlap. A sync that failed or was interrupted keeps what it fetched
+but never moves that mark, and the next sync says so. When no completed sync
+has a mark to offer — a new ledger, or one from before the mark was recorded
+— a plain sync is a full one.
 
 Incremental sync cannot see a scene deleted from Stash outright — there is no
 updated_at event for "this row is gone". Run with --full periodically, or
@@ -53,17 +57,23 @@ func runSync(cmd *cobra.Command, _ []string) error {
 		Full:    flagSyncFull,
 		PerPage: flagSyncPerPage,
 	})
-	if err != nil {
-		return err
+	// A sync that failed part-way still mirrored the pages before the
+	// failure; show what it did before returning why it stopped.
+	if report.Kind != "" {
+		fmt.Fprint(cmd.OutOrStdout(), formatReport(report))
 	}
-
-	fmt.Fprint(cmd.OutOrStdout(), formatReport(report))
-	return nil
+	return err
 }
 
 // formatReport renders a mirror.Report as the plain-text lines `sync` prints.
 func formatReport(report mirror.Report) string {
 	s := fmt.Sprintf("sync (%s)\n", report.Kind)
+	if report.PreviousFailed != "" {
+		s += fmt.Sprintf("  previous: %s — it did not move the high-water mark\n", report.PreviousFailed)
+	}
+	if report.FullReason != "" {
+		s += fmt.Sprintf("  why full: %s\n", report.FullReason)
+	}
 	if report.Since != "" {
 		s += fmt.Sprintf("  since:    %s\n", report.Since)
 	}
