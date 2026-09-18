@@ -3,6 +3,7 @@ package sidecar
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
@@ -324,6 +325,7 @@ func TestMover_ApplySourceVanished(t *testing.T) {
 // it, but the Spanish one is the only copy and must survive.
 func TestMover_RetireSplitsRescuesFromRedundant(t *testing.T) {
 	fs := vfs.NewMem(
+		"/mnt/lib/_quarantine/loser_480p.mp4", // Plan runs while the video is still there
 		"/mnt/lib/_quarantine/loser_480p.en.srt",
 		"/mnt/lib/_quarantine/loser_480p.es.srt",
 		"/mnt/lib/Keeper/keeper_4k.mp4",
@@ -386,5 +388,116 @@ func TestMover_RetireIgnoresAVanishedSource(t *testing.T) {
 	if r.Total() != 0 {
 		t.Errorf("Retire = rescued:%d deleted:%d failed:%d, want all zero",
 			len(r.Rescued), len(r.Deleted), len(r.Failed))
+	}
+}
+
+// countingFS wraps Mem and counts Exists calls, so a test can pin that the
+// visibility check costs nothing when the listing already shows the video.
+type countingFS struct {
+	*vfs.Mem
+	existsCalls int
+}
+
+func (c *countingFS) Exists(ctx context.Context, p string) (bool, error) {
+	c.existsCalls++
+	return c.Mem.Exists(ctx, p)
+}
+
+// A directory that does not exist on this machine lists as empty, which is
+// exactly what a folder with no subtitles looks like. The video's own absence
+// is what tells the two apart: nothing mounted, a path_map that points
+// nowhere, or an SFTP root that is not the one the map assumes.
+func TestMover_PlanRefusesAVideoItCannotSee(t *testing.T) {
+	rules := []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}}
+	for _, tc := range []struct {
+		name  string
+		files []string
+	}{
+		{"nothing at the mapped path", nil},
+		{"the directory is there but the video is not", []string{"/mnt/lib/a/other.mp4", "/mnt/lib/a/clip.en.srt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mv := newTestMover(t, vfs.NewMem(tc.files...), rules)
+			moves, err := mv.Plan(context.Background(), "/data/a/clip.mp4", "/data/b/clip.mp4")
+			if !errors.Is(err, ErrVideoNotVisible) {
+				t.Fatalf("Plan = (%+v, %v), want ErrVideoNotVisible", moves, err)
+			}
+			if moves != nil {
+				t.Errorf("Plan returned moves for a video it cannot see: %+v", moves)
+			}
+			// The message is what `doctor` prints: it has to name the path
+			// this machine looked for, and through what.
+			for _, want := range []string{"/data/a/clip.mp4", "/mnt/lib/a/clip.mp4", "in-memory (test)"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// The check rides on the listing Plan already reads: a video that is in it
+// costs no second round trip, which matters over SFTP on a large batch.
+func TestMover_PlanVisibleVideoCostsNoExtraCall(t *testing.T) {
+	fs := &countingFS{Mem: vfs.NewMem("/mnt/lib/a/clip.mp4", "/mnt/lib/a/clip.en.srt")}
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	moves, err := mv.Plan(context.Background(), "/data/a/clip.mp4", "/data/b/clip.mp4")
+	if err != nil || len(moves) != 1 {
+		t.Fatalf("Plan = (%+v, %v), want one move", moves, err)
+	}
+	if fs.existsCalls != 0 {
+		t.Errorf("Plan made %d Exists calls for a video the listing already showed, want 0", fs.existsCalls)
+	}
+}
+
+// A case-insensitive share lists CLIP.MP4 for what Stash calls clip.mp4; that
+// is the same file, so the listing settles it without a second call.
+func TestMover_PlanMatchesTheVideoCaseInsensitively(t *testing.T) {
+	fs := &countingFS{Mem: vfs.NewMem("/mnt/lib/a/CLIP.MP4", "/mnt/lib/a/clip.srt")}
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	moves, err := mv.Plan(context.Background(), "/data/a/clip.mp4", "/data/b/clip.mp4")
+	if err != nil || len(moves) != 1 {
+		t.Fatalf("Plan = (%+v, %v), want one move", moves, err)
+	}
+	if fs.existsCalls != 0 {
+		t.Errorf("Exists calls = %d, want 0", fs.existsCalls)
+	}
+}
+
+// A listing can spell a name differently from Stash — a share that hands back
+// decomposed Unicode for a composed name — so a miss in the listing is only a
+// question, and the filesystem's own answer settles it.
+func TestMover_PlanConfirmsAListingMissBeforeRefusing(t *testing.T) {
+	composed, decomposed := "/mnt/lib/a/café.mp4", "/mnt/lib/a/café.mp4"
+	fs := &normalisingFS{Mem: vfs.NewMem(decomposed), alias: map[string]string{composed: decomposed}}
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	if _, err := mv.Plan(context.Background(), "/data/a/café.mp4", "/data/b/clip.mp4"); err != nil {
+		t.Fatalf("Plan: %v — the filesystem resolves the composed name, so the video is visible", err)
+	}
+}
+
+// normalisingFS answers Exists the way a normalisation-insensitive filesystem
+// does: either spelling of a name reaches the same file.
+type normalisingFS struct {
+	*vfs.Mem
+	alias map[string]string
+}
+
+func (n *normalisingFS) Exists(ctx context.Context, p string) (bool, error) {
+	if to, ok := n.alias[p]; ok {
+		p = to
+	}
+	return n.Mem.Exists(ctx, p)
+}
+
+// A failing confirmation is not "the video is missing": it is an error, and it
+// must not be reported as the library being unreachable.
+func TestMover_PlanSurfacesAFailedConfirmation(t *testing.T) {
+	boom := errors.New("stat failed")
+	fs := &flakyFS{Mem: vfs.NewMem(), failExists: map[string]error{"/mnt/lib/a/clip.mp4": boom}}
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	_, err := mv.Plan(context.Background(), "/data/a/clip.mp4", "/data/b/clip.mp4")
+	if !errors.Is(err, boom) || errors.Is(err, ErrVideoNotVisible) {
+		t.Fatalf("Plan error = %v, want the stat failure and not ErrVideoNotVisible", err)
 	}
 }

@@ -608,7 +608,7 @@ anything. `validate` names each retired key and what replaced it:
 
 Read-only. Checks that Stash answers, that the ledger is readable, that the
 sidecar backend opens, and that `sidecars.path_map` resolves real library
-paths to readable ones — then prints a **gap report** from the ledger
+paths to videos this machine can actually see — then prints a **gap report** from the ledger
 (REBUILD.md §7 phase 0): files with no phash, files sitting in the
 quarantine directory that no logged move put there ("foreign" quarantine),
 scenes with no primary file, scenes tombstoned in the ledger but still
@@ -916,6 +916,23 @@ sidecars:
     accept_new_host_key: false
 ```
 
+`local:` is the path **as the SFTP login sees it**, which is not always the
+path on the NAS. Many NAS SFTP services root (chroot) each login at a share or
+a home directory, so the same folder has a shorter name over SFTP:
+
+```yaml
+sidecars:
+  access: ssh
+  path_map:
+    - stash: /data
+      local: /Videos               # on the NAS: /share/main/Videos, but this
+                                   # login is rooted at /share/main
+```
+
+`sftp me@nas.local` and `ls` shows what the login sees. A map written with the
+NAS's own path against a rooted login points at nothing, and `custodian
+doctor` fails every path with "video not visible".
+
 Authentication order: explicit key, ssh-agent, then `~/.ssh/id_ed25519` /
 `id_rsa` / `id_ecdsa`, then password. Host keys are verified against
 `~/.ssh/known_hosts`. `accept_new_host_key` trusts an *unknown* host on first
@@ -927,10 +944,23 @@ contact; a **changed** key on an already-known host is always rejected.
 custodian doctor
 ```
 
-This resolves real library paths through your `path_map` and reads them back,
-so a mapping that parses fine but points nowhere fails loudly here rather than
-silently skipping files during an apply. Use `--path /data/some/file.mp4` to
-probe one specific path.
+This takes real video paths from the ledger, resolves each through your
+`path_map`, lists its folder and requires **the video itself** to be there. A
+folder that merely reads back is not enough: a directory that does not exist
+lists as empty, exactly like one with no subtitles in it, so the video — the
+one file Stash has just said is there — is the proof that the map leads to the
+library. A mapping that parses fine but points nowhere, a share that is not
+mounted and an SFTP login rooted somewhere else all fail loudly here:
+
+```
+paths:     testing 5
+             FAIL /data/Some Performer/clip.mp4
+                  sidecar: video not visible through the library backend: /data/Some Performer/clip.mp4 should be at /mnt/nas/Videos/Some Performer/clip.mp4 on local filesystem
+```
+
+Use `--path /data/some/file.mp4` to probe one specific path. If only some
+sampled paths fail, the ledger may be behind Stash — run `custodian sync` and
+try again.
 
 After a run that moved subtitles, run a Stash scan over the affected folders
 so the captions are re-attached.
@@ -965,10 +995,17 @@ none of them are guesses.
 
 ## Troubleshooting
 
-**`custodian doctor` says the library cannot be opened.** `sidecars.access` is
+**`custodian doctor` says the library cannot be opened.** The backend itself
+failed to start — for `ssh`, the connection or the login. `sidecars.access` is
 `auto`, which picks `ssh` when `sidecars.ssh.host` is set and `local`
-otherwise. If the library is a mount that is not currently mounted, `local`
-will fail on every path.
+otherwise; check it picked the one you meant.
+
+**`doctor` fails every path with "video not visible".** The backend opened,
+but the mapped path is not the library. The message names the path it looked
+for and through which backend. On `local`: the share is not mounted, or
+`path_map`'s `local:` is wrong. On `ssh`: `local:` must be the path as the
+SFTP login sees it, and a login rooted at a share sees `/Videos`, not
+`/share/main/Videos` — see [When the library isn't mounted](#when-the-library-isnt-mounted).
 
 **`doctor` resolves paths but finds no sidecars.** That is a correct result if
 there are none. `--path` a video you know has a subtitle beside it to be sure.

@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -49,7 +51,8 @@ func newDoctorCmd() *cobra.Command {
   - Stash answers at stash.url
   - the ledger exists and how much it holds
   - the sidecar backend (local or ssh) can be opened
-  - sidecars.path_map resolves real library paths to readable ones
+  - sidecars.path_map resolves real library paths to videos this machine
+    can actually see — a mapped folder that reads back empty is a failure
 
 ...then prints a gap report from the ledger (REBUILD.md §7 phase 0): files
 with no phash, files sitting in the quarantine directory that no logged move
@@ -266,12 +269,29 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 		return 0
 	}
 
-	var ok, bad, found int
+	if doctorProbe(ctx, out, mover, paths) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// doctorProbe plans each path against itself — no move, just the read the
+// chain would do — and returns how many failed. A path passes only when the
+// video Stash reports is actually there: the backends list a missing
+// directory as an empty one, so "the folder read back fine" proves nothing
+// about a path_map that points nowhere, a share that is not mounted, or an
+// SFTP server rooted somewhere else. The video is the one file that must
+// exist, and sidecar.Plan refuses without it.
+func doctorProbe(ctx context.Context, out io.Writer, mover *sidecar.Mover, paths []string) int {
+	var ok, bad, invisible, found int
 	fmt.Fprintf(out, "paths:     testing %d\n", len(paths))
 	for _, p := range paths {
 		moves, err := mover.Plan(ctx, p, p)
 		if err != nil {
 			bad++
+			if errors.Is(err, sidecar.ErrVideoNotVisible) {
+				invisible++
+			}
 			fmt.Fprintf(out, "             FAIL %s\n                  %v\n", p, err)
 			continue
 		}
@@ -284,11 +304,17 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 	}
 	fmt.Fprintf(out, "           readable %d, failed %d, sidecars found %d\n", ok, bad, found)
 	if bad > 0 {
-		fmt.Fprintln(out, "\nFix sidecars.path_map so every Stash prefix maps to a directory this")
-		fmt.Fprintln(out, "machine can read, then re-run.")
-		return 1
+		fmt.Fprintln(out, "\nFix sidecars.path_map so every Stash prefix maps to the directory that")
+		fmt.Fprintln(out, "holds those files as THIS backend sees them, then re-run. Until it passes,")
+		fmt.Fprintln(out, "`file`, `apply` and `prune` would leave subtitles behind.")
 	}
-	return 0
+	if invisible > 0 {
+		fmt.Fprintln(out, "\nA video that is not visible means the mapped path is not the library:")
+		fmt.Fprintln(out, "the share is not mounted, the map points at the wrong directory, or an")
+		fmt.Fprintln(out, "SFTP login is rooted somewhere other than `local:` assumes. If only some")
+		fmt.Fprintln(out, "paths fail, the ledger may be stale — run `custodian sync` and try again.")
+	}
+	return bad
 }
 
 // doctorPaths picks the library paths to test: the one named by --path, or a

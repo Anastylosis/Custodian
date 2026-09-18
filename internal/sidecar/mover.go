@@ -4,10 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
+
+// ErrVideoNotVisible is returned by Plan when the video it was asked about is
+// not where the path map says it is, as seen through the library backend.
+//
+// vfs reports a missing directory as an empty one, so without this a library
+// that is not reachable at all — nothing mounted, a path_map that points
+// nowhere, an SFTP server chrooted somewhere the map does not expect — reads
+// exactly like a folder with no subtitles, and the video is moved or deleted
+// with its captions left behind. Stash has just reported the video at this
+// path, so the one file that must be there is the video itself.
+var ErrVideoNotVisible = errors.New("sidecar: video not visible through the library backend")
 
 // PlannedMove is one sidecar relocation, resolved in both path spaces.
 // The Stash-space paths are what users recognise from reports and the Stash UI;
@@ -100,6 +112,11 @@ func (mv *Mover) Describe() string {
 // competing videos apart. Computing it up front is also what lets a dry run
 // report sidecars accurately.
 //
+// The video itself must be visible at srcVideo: if neither the listing nor the
+// filesystem shows it, Plan returns ErrVideoNotVisible instead of "no
+// sidecars", because it cannot tell an empty folder from a library it is not
+// looking at.
+//
 // A nil Mover returns no moves and no error.
 func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]PlannedMove, error) {
 	if mv == nil {
@@ -125,9 +142,16 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 		return nil, err
 	}
 	siblings := make([]string, 0, len(entries))
+	listed := false
 	for _, e := range entries {
 		if !e.IsDir {
 			siblings = append(siblings, e.Name)
+			listed = listed || strings.EqualFold(e.Name, srcBase)
+		}
+	}
+	if !listed {
+		if err := mv.confirmVisible(ctx, srcVideo, pathmap.Join(srcDirLocal, srcBase)); err != nil {
+			return nil, err
 		}
 	}
 	moves := Plan(srcBase, dstBase, siblings, mv.exts)
@@ -143,6 +167,23 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 		})
 	}
 	return out, nil
+}
+
+// confirmVisible settles a video the directory listing did not show. The
+// listing is only a hint: a case-insensitive share is matched above, but one
+// that hands names back in a different Unicode normalisation than Stash
+// reported (decomposed for composed) spells the same file differently, and the
+// filesystem resolving the path is the honest test of that. It costs a round
+// trip, which is why it is asked only on a miss.
+func (mv *Mover) confirmVisible(ctx context.Context, srcVideo, srcVideoLocal string) error {
+	ok, err := mv.fs.Exists(ctx, srcVideoLocal)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s should be at %s on %s", ErrVideoNotVisible, srcVideo, srcVideoLocal, mv.fs.Describe())
+	}
+	return nil
 }
 
 // Apply performs the planned moves.

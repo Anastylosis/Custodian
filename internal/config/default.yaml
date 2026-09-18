@@ -149,6 +149,16 @@ sidecars:
   # path_map:
   #   - stash: /data
   #     local: 'Z:\Videos'
+  #
+  # Over SSH, `local` is the path as the SFTP login sees it. A NAS that roots
+  # (chroots) the login at a share shows /share/main/Videos as just /Videos:
+  # path_map:
+  #   - stash: /data
+  #     local: /Videos
+  #
+  # A map that points nowhere reads as empty folders, not as an error —
+  # `custodian doctor` is what catches it: it fails any path whose video this
+  # machine cannot see.
 
   # Only used when access resolves to ssh.
   ssh:

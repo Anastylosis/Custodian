@@ -334,6 +334,11 @@ func TestUndoMovesSidecarsBack(t *testing.T) {
 	if !slices.Contains(mem.Renames, "/data/tmp/worse.en.srt -> /data/_quarantine/worse.en.srt") {
 		t.Fatalf("renames after apply = %v", mem.Renames)
 	}
+	// The fake Stash and the in-memory library are separate worlds: moveFiles
+	// moved the video in the first only. Undo plans from where the video is
+	// now, and refuses one it cannot see, so put it there.
+	delete(mem.Files, "/data/tmp/worse.mp4")
+	mem.Files["/data/_quarantine/worse.mp4"] = true
 
 	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true, Sidecars: mover})
 	if err != nil {
