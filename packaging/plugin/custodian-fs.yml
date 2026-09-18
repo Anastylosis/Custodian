@@ -1,0 +1,17 @@
+# custodian-fs Stash plugin: lets custodian reach subtitle sidecar files on the
+# Stash server through Stash itself, with neither a mount nor an SSH account.
+#
+# The exec is a static Go binary speaking the RPC plugin interface, the same
+# one the owner's other exec plugin runs on. There are deliberately no tasks,
+# hooks, settings or UI: it is only ever called through runPluginOperation,
+# and it takes its confinement (Stash's own library paths) from Stash's
+# configuration rather than from anything that could be set here.
+#
+# This file's name is the plugin id: custodian-fs.yml -> "custodian-fs".
+name: custodian-fs
+description: File operations on subtitle sidecars inside the library, for custodian. Confined to Stash's library paths; never touches videos, never overwrites.
+version: 0.1.0
+exec:
+  - custodian-fs-plugin
+interface: rpc
+errLog: error
