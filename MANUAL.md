@@ -96,6 +96,12 @@ periodically, and after any bulk deletion in Stash, so what vanished gets
 tombstoned. Tombstoned rows are kept, never deleted, so the mutation log
 keeps its referent.
 
+A file that left a scene Stash still has — deleted, replaced, or reassigned
+to another scene — is different: the scene itself changed, so any sync that
+fetches it tombstones the files it no longer lists. `apply` skips a scene
+whose recorded primary file has been tombstoned this way until `scan` has
+looked at the library again.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--full` | off | resync everything and tombstone what is gone |

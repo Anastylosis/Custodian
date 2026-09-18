@@ -316,7 +316,14 @@ func (a *applier) scene(ctx context.Context, id string, files map[string]ledger.
 	if pf == nil {
 		return nil, fmt.Sprintf("scene %s has no file", id), nil
 	}
-	if known, ok := files[id]; ok && known.Path != "" && known.Path != pf.Path {
+	// The ledger reports live primaries only. A scene absent from it lost the
+	// file the group was judged on, and whatever Stash shows there now was
+	// never compared with anything — there is no recorded path to hold it to.
+	known, ok := files[id]
+	if !ok {
+		return nil, fmt.Sprintf("scene %s has no live primary file in the ledger — re-run `custodian sync` and `custodian scan`", id), nil
+	}
+	if known.Path != "" && known.Path != pf.Path {
 		return nil, fmt.Sprintf("scene %s moved since the last sync (%s → %s) — re-run `custodian sync`",
 			id, known.Path, pf.Path), nil
 	}

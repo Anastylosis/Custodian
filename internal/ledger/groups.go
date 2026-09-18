@@ -272,7 +272,15 @@ func (s *groupStatements) upsertGroup(ctx context.Context, runID int64, g Group)
 	if _, err := s.delScene.ExecContext(ctx, g.Signature); err != nil {
 		return fmt.Errorf("ledger: clearing candidate_scene for %s: %w", g.Signature, err)
 	}
+	// A generator fed a scene twice — the ledger has held scenes with two
+	// live primary files — lists it twice here. That is one member, not a
+	// primary-key violation that rolls back every other group of the scan.
+	listed := make(map[string]bool, len(g.SceneIDs))
 	for _, id := range g.SceneIDs {
+		if listed[id] {
+			continue
+		}
+		listed[id] = true
 		if _, err := s.insScene.ExecContext(ctx, g.Signature, id); err != nil {
 			return fmt.Errorf("ledger: adding candidate_scene to %s: %w", g.Signature, err)
 		}
@@ -621,8 +629,15 @@ func (l *Ledger) sumPrimaryFileSizes(ctx context.Context, sceneIDs []string) (in
 		placeholders[i] = "?"
 		args[i] = id
 	}
-	query := fmt.Sprintf(`SELECT COALESCE(SUM(size), 0) FROM file
-		WHERE is_primary = 1 AND scene_id IN (%s)`, strings.Join(placeholders, ","))
+	// One live primary per scene: a gone row is a file already deleted or
+	// moved off the scene, and counting it promises space that is not
+	// there. The inner MAX(seen_run) is SQLite's bare-column rule — size
+	// comes from the row holding the maximum — and settles a ledger synced
+	// before UpsertScenes retired files, where a scene can still hold two.
+	query := fmt.Sprintf(`SELECT COALESCE(SUM(size), 0) FROM (
+			SELECT size, MAX(seen_run) FROM file
+			WHERE is_primary = 1 AND gone_run IS NULL AND scene_id IN (%s)
+			GROUP BY scene_id)`, strings.Join(placeholders, ","))
 	var sum int64
 	if err := l.db.QueryRowContext(ctx, query, args...).Scan(&sum); err != nil {
 		return 0, fmt.Errorf("ledger: summing loser primary file sizes: %w", err)
@@ -712,8 +727,10 @@ type PrimaryFile struct {
 	Oshash string
 }
 
-// PrimaryFiles returns the primary file metadata for each of the given
-// scene ids. A scene with no primary file row is simply absent from the map.
+// PrimaryFiles returns the live primary file metadata for each of the given
+// scene ids. A scene with no live primary file row is simply absent from the
+// map — a caller about to act on a scene must treat that as "unknown", not
+// as a zero-sized file.
 func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[string]PrimaryFile, error) {
 	out := make(map[string]PrimaryFile, len(sceneIDs))
 	if len(sceneIDs) == 0 {
@@ -721,8 +738,13 @@ func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[strin
 	}
 
 	placeholders, args := inClause(sceneIDs)
+	// Live rows only — a tombstoned primary describes a file the scene no
+	// longer has, and the keeper rules would score it as if it did. Ordered
+	// so that where a ledger from before UpsertScenes retired files still
+	// holds two live primaries for a scene, the one seen last wins the map.
 	query := fmt.Sprintf(`SELECT scene_id, path, basename, size, width, height, duration, video_codec, bit_rate, oshash FROM file
-		WHERE is_primary = 1 AND scene_id IN (%s)`, placeholders)
+		WHERE is_primary = 1 AND gone_run IS NULL AND scene_id IN (%s)
+		ORDER BY seen_run, id`, placeholders)
 
 	rows, err := l.db.QueryContext(ctx, query, args...)
 	if err != nil {

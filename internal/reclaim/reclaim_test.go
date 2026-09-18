@@ -162,6 +162,29 @@ func TestStalePathIsSkipped(t *testing.T) {
 	}
 }
 
+// The ledger's PrimaryFiles leaves out a scene whose primary file row is
+// tombstoned. With nothing recorded there is no path to hold the live scene
+// against, so whatever file Stash shows on it now was never judged.
+func TestSceneWithoutALivePrimaryInTheLedgerIsSkipped(t *testing.T) {
+	f, c, l := twoSceneGroup(t)
+	if _, err := l.DB().Exec(`UPDATE file SET gone_run = seen_run WHERE scene_id = '11'`); err != nil {
+		t.Fatalf("tombstoning the loser's file: %v", err)
+	}
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(rep.Groups) != 1 || !rep.Groups[0].Skipped ||
+		!strings.Contains(rep.Groups[0].Reason, "no live primary file in the ledger") {
+		t.Fatalf("group = %+v, want it skipped for the missing ledger file", rep.Groups[0])
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Errorf("writes = %v, want the backup alone", got)
+	}
+	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+}
+
 func TestSceneWithNoFileIsSkipped(t *testing.T) {
 	f, c, l := twoSceneGroup(t)
 	empty := f.scenes["11"]

@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS scene_stash_id (
 CREATE INDEX IF NOT EXISTS idx_scene_stash_id_scene ON scene_stash_id(scene_id);
 
 -- One row per file Stash reports, keyed by Stash's own file id. Files
--- migrate between scenes on merge, so scene_id is not part of the key.
+-- migrate between scenes on merge, so scene_id is not part of the key. A
+-- file its scene no longer lists is tombstoned by that scene's next upsert,
+-- with is_primary cleared, so a scene never holds two live primaries.
 CREATE TABLE IF NOT EXISTS file (
   id          TEXT PRIMARY KEY,
   scene_id    TEXT NOT NULL REFERENCES scene(id) ON DELETE CASCADE,

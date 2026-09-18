@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	stash "github.com/Anastylosis/stash-go"
 )
 
 // UpsertScenes writes one page of scenes into the ledger in a single
-// transaction, replacing each scene's child tables wholesale.
+// transaction, replacing each scene's child tables wholesale and retiring
+// the file rows a scene no longer holds (see retireOtherFiles).
 func (l *Ledger) UpsertScenes(ctx context.Context, runID int64, scenes []stash.Scene) error {
 	if len(scenes) == 0 {
 		return nil
@@ -26,6 +28,7 @@ func (l *Ledger) UpsertScenes(ctx context.Context, runID int64, scenes []stash.S
 		return err
 	}
 	defer stmts.close()
+	stmts.tx = tx
 
 	for _, s := range scenes {
 		if err := stmts.upsertScene(ctx, runID, s); err != nil {
@@ -51,6 +54,12 @@ type upsertStatements struct {
 	insURL       *sql.Stmt
 	insStashID   *sql.Stmt
 	file         *sql.Stmt
+
+	// retire holds retireOtherFiles' statements by how many files the scene
+	// kept: the NOT IN list is as long as that, and nearly every scene has
+	// exactly one, so a full sync prepares one statement rather than 61k.
+	tx     *sql.Tx
+	retire map[int]*sql.Stmt
 }
 
 func prepareUpsertStatements(ctx context.Context, tx *sql.Tx) (*upsertStatements, error) {
@@ -110,6 +119,9 @@ func (s *upsertStatements) close() {
 			_ = stmt.Close()
 		}
 	}
+	for _, stmt := range s.retire {
+		_ = stmt.Close()
+	}
 }
 
 func (s *upsertStatements) upsertScene(ctx context.Context, runID int64, sc stash.Scene) error {
@@ -137,7 +149,56 @@ func (s *upsertStatements) upsertScene(ctx context.Context, runID int64, sc stas
 			return fmt.Errorf("ledger: upserting file %s (scene %s): %w", f.ID, sc.ID, err)
 		}
 	}
+	return s.retireOtherFiles(ctx, runID, sc)
+}
+
+// retireOtherFiles tombstones the live file rows still filed under sc that
+// Stash no longer lists on it — a file deleted, replaced, or reassigned.
+//
+// TombstoneUnseen only runs after a full sync, and an incremental one is the
+// default. Until then such a row stayed live and, when it had been the
+// primary, stayed is_primary too: the scene then had two live primaries,
+// every query joining on "is_primary = 1 AND gone_run IS NULL" returned it
+// twice, and a second plain file made a false multifile group of it.
+//
+// A file that moved to another scene is safe in either order. If that scene
+// was upserted first, the row already carries its scene_id and does not
+// match here; if it comes later, its upsert clears the gone_run set here.
+// is_primary is dropped along with gone_run so that a reader which forgets
+// the gone_run filter still cannot mistake the row for the scene's primary.
+func (s *upsertStatements) retireOtherFiles(ctx context.Context, runID int64, sc stash.Scene) error {
+	stmt, err := s.retireStmt(ctx, len(sc.Files))
+	if err != nil {
+		return err
+	}
+	args := make([]any, 0, len(sc.Files)+2)
+	args = append(args, runID, sc.ID)
+	for _, f := range sc.Files {
+		args = append(args, f.ID)
+	}
+	if _, err := stmt.ExecContext(ctx, args...); err != nil {
+		return fmt.Errorf("ledger: retiring files that left scene %s: %w", sc.ID, err)
+	}
 	return nil
+}
+
+func (s *upsertStatements) retireStmt(ctx context.Context, kept int) (*sql.Stmt, error) {
+	if stmt, ok := s.retire[kept]; ok {
+		return stmt, nil
+	}
+	query := `UPDATE file SET gone_run = ?, is_primary = 0 WHERE scene_id = ? AND gone_run IS NULL`
+	if kept > 0 {
+		query += ` AND id NOT IN (?` + strings.Repeat(",?", kept-1) + `)`
+	}
+	stmt, err := s.tx.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: preparing the file retirement: %w", err)
+	}
+	if s.retire == nil {
+		s.retire = map[int]*sql.Stmt{}
+	}
+	s.retire[kept] = stmt
+	return stmt, nil
 }
 
 func (s *upsertStatements) replaceChildren(ctx context.Context, sc stash.Scene) error {
