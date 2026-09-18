@@ -1,0 +1,170 @@
+package organize
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/sidecar"
+	"github.com/Anastylosis/Custodian/internal/vfs"
+)
+
+func manyPlan(froms ...string) *ApplyPlan {
+	plan := &ApplyPlan{}
+	for i, from := range froms {
+		id := string(rune('1' + i))
+		plan.Moves = append(plan.Moves, Entry{
+			SceneID: id, FileID: "f" + id, CurrentPath: from,
+			TargetPath: "/data/P/2024-01-0" + id + "_P-T_1080p.mp4", Status: "move",
+		})
+	}
+	return plan
+}
+
+func movedIDs(f *fakeStash) string {
+	var ids []string
+	for _, c := range f.moveCalls() {
+		ids = append(ids, c.FileID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// A connection that drops mid-run fails every later listing the same way. The
+// run has to stop there: moving on would send moveFiles for each remaining
+// video and leave every one of their subtitles behind.
+func TestExecuteStopsBeforeTheNextMoveWhenTheBackendGoesDown(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/b.en.srt", "/incoming/c.mp4")
+	fs.DownAfter = 1 // the first video's listing is answered, nothing after it
+
+	report, err := Execute(context.Background(), client, l,
+		manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4"), testMover(t, fs), Options{Commit: true})
+	if !errors.Is(err, vfs.ErrBackendDown) {
+		t.Fatalf("Execute error = %v, want ErrBackendDown", err)
+	}
+	if got := movedIDs(f); got != "f1" {
+		t.Fatalf("moveFiles was sent for %q, want only f1 — nothing after the backend went down", got)
+	}
+	if report.Succeeded != 1 || report.Failed != 1 || report.Stopped == "" {
+		t.Errorf("report = %+v, want 1 moved, 1 left alone, and a stop reason", report)
+	}
+	if !fs.Files["/incoming/b.en.srt"] {
+		t.Error("the subtitle of a video that was never moved must still be beside it")
+	}
+}
+
+// One video this machine cannot see is a stale path: leave that video where it
+// is, say so, and carry on with the rest.
+func TestExecuteLeavesAVideoItCannotSeeWhereItIs(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/incoming/a.mp4", "/incoming/c.mp4")
+
+	report, err := Execute(context.Background(), client, l,
+		manyPlan("/incoming/a.mp4", "/incoming/gone.mp4", "/incoming/c.mp4"), testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := movedIDs(f); got != "f1,f3" {
+		t.Fatalf("moveFiles was sent for %q, want f1,f3", got)
+	}
+	if report.Succeeded != 2 || report.Failed != 1 || report.Stopped != "" {
+		t.Errorf("report = %+v", report)
+	}
+	if len(report.Failures) != 1 || !strings.Contains(report.Failures[0], "/incoming/gone.mp4") ||
+		!strings.Contains(report.Failures[0], "not visible") {
+		t.Errorf("Failures = %v, want the skipped video named with the reason", report.Failures)
+	}
+}
+
+// Several in a row is not stale paths, it is the library not being there. The
+// fourth video is visible, and still must not be reached.
+func TestExecuteStopsAfterThreeInvisibleVideosInARow(t *testing.T) {
+	for _, commit := range []bool{true, false} {
+		f, client := newFakeStash(t)
+		l := newTestLedger(t)
+		fs := vfs.NewMem("/incoming/d.mp4")
+
+		report, err := Execute(context.Background(), client, l,
+			manyPlan("/gone/a.mp4", "/gone/b.mp4", "/gone/c.mp4", "/incoming/d.mp4"), testMover(t, fs), Options{Commit: commit})
+		if !errors.Is(err, sidecar.ErrVideoNotVisible) {
+			t.Fatalf("commit=%v: Execute error = %v, want ErrVideoNotVisible", commit, err)
+		}
+		if got := movedIDs(f); got != "" {
+			t.Fatalf("commit=%v: moveFiles was sent for %q, want none", commit, got)
+		}
+		if report.Succeeded != 0 || report.Failed != 3 || report.Stopped == "" {
+			t.Errorf("commit=%v: report = %+v", commit, report)
+		}
+	}
+}
+
+// errDirFS fails the listing of one directory on an otherwise healthy backend.
+type errDirFS struct {
+	*vfs.Mem
+	dir string
+	err error
+}
+
+func (e *errDirFS) ReadDir(ctx context.Context, dir string) ([]vfs.Entry, error) {
+	if dir == e.dir {
+		return nil, e.err
+	}
+	return e.Mem.ReadDir(ctx, dir)
+}
+
+// The deliberate half of the old behaviour stays: one unreadable directory is
+// noted, and its video is still moved.
+func TestExecuteStillMovesAVideoWhoseFolderCannotBeRead(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := &errDirFS{Mem: vfs.NewMem("/locked/a.mp4", "/incoming/b.mp4"), dir: "/locked", err: errors.New("permission denied")}
+	mp, err := pathmap.New(nil) // identity mapping, as testMover uses
+	if err != nil {
+		t.Fatalf("pathmap.New: %v", err)
+	}
+	mover, err := sidecar.NewMover(fs, mp, nil)
+	if err != nil {
+		t.Fatalf("NewMover: %v", err)
+	}
+
+	report, err := Execute(context.Background(), client, l,
+		manyPlan("/locked/a.mp4", "/incoming/b.mp4"), mover, Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := movedIDs(f); got != "f1,f2" {
+		t.Fatalf("moveFiles was sent for %q, want f1,f2", got)
+	}
+	if len(report.SidecarNotes) != 1 || !strings.Contains(report.SidecarNotes[0], "permission denied") {
+		t.Errorf("SidecarNotes = %v", report.SidecarNotes)
+	}
+}
+
+// The dry-run preview walks the same paths; over a dead connection it must
+// say so once, not once per file.
+func TestPreviewSidecarsStopsAtADeadBackend(t *testing.T) {
+	fs := vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4")
+	fs.DownAfter = 1
+	n, notes := PreviewSidecars(context.Background(),
+		manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4"), testMover(t, fs))
+	if n != 1 {
+		t.Errorf("sidecars = %d, want the 1 found before the backend went down", n)
+	}
+	if len(notes) != 2 || !strings.Contains(notes[1], "--commit would stop here") {
+		t.Errorf("notes = %q, want the failing path and one stop note", notes)
+	}
+}
+
+func TestPrintApplyReportSaysWhenTheRunStoppedEarly(t *testing.T) {
+	var b strings.Builder
+	if err := PrintApplyReport(&b, &ApplyReport{Succeeded: 1, Failed: 1, Stopped: "2 of 4 file(s) not attempted: the library backend went away"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "STOPPED EARLY — 2 of 4 file(s) not attempted") {
+		t.Errorf("report does not say the run stopped:\n%s", b.String())
+	}
+}

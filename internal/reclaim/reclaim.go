@@ -144,22 +144,41 @@ type applier struct {
 	tagID       string
 	mistagTagID string
 	used        map[string]bool
+	// watch reads the sidecar plans' errors across the run: it is what tells
+	// one stale path from a library that is not reachable at all.
+	watch sidecar.Watch
 }
 
 func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, files map[string]ledger.PrimaryFile, mistags, multifiles []ledger.Group) error {
 	if err := a.backup(ctx, rep); err != nil {
 		return err
 	}
+	// The watch is asked before every group, not after: once the library
+	// backend is gone, or plainly not there, the next video must not move.
 	for _, g := range groups {
+		if a.watch.Stopped() != nil {
+			break
+		}
 		rep.Groups = append(rep.Groups, a.group(ctx, g, files))
 	}
 	for _, g := range multifiles {
+		if a.watch.Stopped() != nil {
+			break
+		}
 		rep.Multifiles = append(rep.Multifiles, a.multifileGroup(ctx, g))
 	}
 	for _, g := range mistags {
+		if a.watch.Stopped() != nil {
+			break
+		}
 		rep.Mistags = append(rep.Mistags, a.mistag(ctx, g))
 	}
+	// Written even when the run stops early: what was quarantined before the
+	// stop is exactly what `undo` has to be able to find.
 	a.writeChanges(rep)
+	if stop := a.watch.Stopped(); stop != nil {
+		return fmt.Errorf("reclaim: apply stopped early: %w", stop)
+	}
 	return nil
 }
 
@@ -367,8 +386,15 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 	}, func() error { return a.client.UpdateScene(ctx, update) })
 }
 
-// quarantine is §4.4 step 3 for one loser: tag it, plan its sidecars, move
+// quarantine is §4.4 step 3 for one loser: plan its sidecars, tag it, move
 // its file, then move the sidecars after Stash confirms.
+//
+// The plan comes first because it is also the check that this machine can see
+// the loser at all. A plan that fails for an ordinary reason is a note — a
+// subtitle is never worth losing the reclaim over. A loser that is not
+// visible, or a library backend that has gone away, is not ordinary
+// (sidecar.Watch): the loser is left exactly as it was, untagged and unmoved,
+// because moving it would strand subtitles nothing could then find.
 func (a *applier) quarantine(ctx context.Context, loser *stash.Scene) (LoserReport, error) {
 	pf := loser.PrimaryFile()
 	basename := a.quarantineName(pf.Basename, loser.ID)
@@ -377,17 +403,20 @@ func (a *applier) quarantine(ctx context.Context, loser *stash.Scene) (LoserRepo
 		To: pathmap.Join(a.opts.QuarantineDir, basename),
 	}
 
+	// Planned BEFORE the video moves: afterwards the source directory no
+	// longer holds the context that tells competing videos apart.
+	planned, err := a.opts.Sidecars.Plan(ctx, pf.Path, lr.To)
+	if a.watch.Observe(err) {
+		return lr, fmt.Errorf("scene %s left where it is, untagged and unmoved: %w", loser.ID, err)
+	}
+	if err != nil {
+		lr.Notes = append(lr.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
+	}
+
 	if err := a.tag(ctx, loser.ID); err != nil {
 		return lr, err
 	}
 	lr.Tagged = true
-
-	// Planned BEFORE the video moves: afterwards the source directory no
-	// longer holds the context that tells competing videos apart.
-	planned, err := a.opts.Sidecars.Plan(ctx, pf.Path, lr.To)
-	if err != nil {
-		lr.Notes = append(lr.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
-	}
 
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + pf.ID, From: pf.Path, To: lr.To, Note: "moveFiles",
@@ -742,6 +771,10 @@ func (a *applier) quarantineFile(ctx context.Context, f stash.File) (MovedFile, 
 	// Planned BEFORE the video moves: afterwards the source directory no
 	// longer holds the context that tells competing videos apart.
 	planned, err := a.opts.Sidecars.Plan(ctx, f.Path, mf.To)
+	if a.watch.Observe(err) {
+		// As for a loser scene (quarantine): not a note to move past.
+		return mf, fmt.Errorf("file %s left where it is: %w", f.ID, err)
+	}
 	if err != nil {
 		mf.Notes = append(mf.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
 	}

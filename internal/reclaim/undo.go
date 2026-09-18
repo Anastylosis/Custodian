@@ -269,6 +269,11 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 	}
 
 	for _, g := range groups {
+		// Asked before every group: once the library backend is gone, or
+		// plainly not there, the next video must not move.
+		if u.watch.Stopped() != nil {
+			break
+		}
 		if IsMultifileGroup(g) {
 			rep.Multifiles = append(rep.Multifiles, u.multifileGroup(ctx, g))
 			continue
@@ -277,6 +282,9 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 	}
 	if u.runID != 0 {
 		_ = l.FinishRun(ctx, u.runID, ledger.RunSummary{Notes: rep.Summary()})
+	}
+	if stop := u.watch.Stopped(); stop != nil {
+		return rep, fmt.Errorf("reclaim: undo stopped early: %w", stop)
 	}
 	return rep, nil
 }
@@ -307,6 +315,8 @@ type undoer struct {
 	opts   UndoOptions
 	runID  int64
 	tagID  string
+	// watch reads the sidecar plans' errors across the run, as Apply's does.
+	watch sidecar.Watch
 }
 
 // group reverses one candidate group, in the order REBUILD.md §4.4's
@@ -331,10 +341,18 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 	}
 
 	for _, id := range loserIDsOf(g) {
+		if u.watch.Stopped() != nil {
+			break
+		}
 		gr.Losers = append(gr.Losers, u.loser(ctx, rows, id))
 	}
 	for _, lr := range gr.Losers {
 		gr.Errs = append(gr.Errs, lr.Errs...)
+	}
+	if u.watch.Stopped() != nil {
+		// The run is over; the keeper is not restored around losers that are
+		// still in quarantine.
+		return gr
 	}
 
 	if unionRow, ok := findRow(rows, "union", "scene "+g.Keeper); ok {
@@ -402,6 +420,18 @@ func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID stri
 			"file sits at %s, not where quarantine left it (%s) — restoring it anyway", pf.Path, move.To))
 	}
 
+	// Planned BEFORE the video moves back, mirroring Apply: afterwards the
+	// quarantine directory no longer holds the context to tell competing
+	// videos' sidecars apart. And before the tag comes off, because the plan
+	// is also the check that this machine can see the loser: one it cannot
+	// see stays in quarantine as it was, rather than going home without the
+	// subtitles that were quarantined with it.
+	planned, planErr := u.opts.Sidecars.Plan(ctx, pf.Path, move.From)
+	if u.watch.Observe(planErr) {
+		lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", planErr))
+		return lr
+	}
+
 	if err := u.untag(ctx, sceneID, tagRow.To); err != nil {
 		lr.Errs = append(lr.Errs, err.Error())
 	} else {
@@ -413,10 +443,6 @@ func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID stri
 		return lr
 	}
 
-	// Planned BEFORE the video moves back, mirroring Apply: afterwards the
-	// quarantine directory no longer holds the context to tell competing
-	// videos' sidecars apart.
-	planned, planErr := u.opts.Sidecars.Plan(ctx, pf.Path, move.From)
 	if planErr != nil {
 		lr.Notes = append(lr.Notes, fmt.Sprintf("could not inspect sidecars: %v", planErr))
 	}
@@ -564,10 +590,18 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 		if !ok {
 			continue // the file this group kept as primary — never moved
 		}
+		if u.watch.Stopped() != nil {
+			break
+		}
 		gr.Moved = append(gr.Moved, u.movedFileBack(ctx, sceneID, f, move))
 	}
 	for _, m := range gr.Moved {
 		gr.Errs = append(gr.Errs, m.Errs...)
+	}
+	if u.watch.Stopped() != nil {
+		// The run is over; the primary is not restored around files that are
+		// still in quarantine.
+		return gr
 	}
 	if len(gr.Moved) == 0 {
 		gr.Skipped, gr.Reason = true, "no move mutation logged for this group's files"
@@ -618,6 +652,10 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 	// quarantine directory no longer holds the context to tell competing
 	// videos' sidecars apart.
 	planned, planErr := u.opts.Sidecars.Plan(ctx, f.Path, move.From)
+	if u.watch.Observe(planErr) {
+		mv.Errs = append(mv.Errs, fmt.Sprintf("left in quarantine: %v", planErr))
+		return mv
+	}
 	if planErr != nil {
 		mv.Notes = append(mv.Notes, fmt.Sprintf("could not inspect sidecars: %v", planErr))
 	}

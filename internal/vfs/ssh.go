@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -54,6 +55,71 @@ type SSH struct {
 	client *sftp.Client
 	conn   *ssh.Client
 	label  string
+
+	// downErr is the connection-level failure that took the backend down, or
+	// nil while it is up. It is sticky: there is no reconnect, so every call
+	// after it answers ErrBackendDown instead of a fresh-looking error.
+	mu      sync.Mutex
+	downErr error
+}
+
+// isConnectionError tells a failure of the connection from a failure of one
+// path. pkg/sftp answers every request on a dead session with "connection
+// lost"; the rest are what the transport underneath reports when a write or a
+// read hits a closed or reset socket. Permission and not-found errors are
+// per-file and deliberately absent.
+func isConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, sftp.ErrSSHFxNoConnection) {
+		return true
+	}
+	var st *sftp.StatusError
+	if errors.As(err, &st) {
+		code := st.FxCode()
+		return code == sftp.ErrSSHFxConnectionLost || code == sftp.ErrSSHFxNoConnection
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// markDown records the failure that took the backend down. The first cause
+// wins: it is the one worth reading.
+func (s *SSH) markDown(cause error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.downErr == nil {
+		s.downErr = cause
+	}
+}
+
+// ready is every operation's first step: the caller's context, then whether
+// the backend is already known to be down.
+func (s *SSH) ready(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.downErr != nil {
+		return fmt.Errorf("%w: %s: %w", ErrBackendDown, s.label, s.downErr)
+	}
+	return nil
+}
+
+// wrap passes a per-file error through and turns a connection-level one into
+// ErrBackendDown, marking the backend down for every later call.
+func (s *SSH) wrap(err error) error {
+	if !isConnectionError(err) {
+		return err
+	}
+	s.markDown(err)
+	return fmt.Errorf("%w: %s: %w", ErrBackendDown, s.label, err)
 }
 
 // expandHome resolves a leading ~ in a config-supplied key/known_hosts path.
@@ -263,7 +329,7 @@ func (s *SSH) Close() error {
 }
 
 func (s *SSH) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}
 	entries, err := s.client.ReadDir(dir)
@@ -271,7 +337,7 @@ func (s *SSH) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("list %q: %w", dir, err)
+		return nil, s.wrap(fmt.Errorf("list %q: %w", dir, err))
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
@@ -281,18 +347,18 @@ func (s *SSH) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
 }
 
 func (s *SSH) Open(ctx context.Context, p string) (io.ReadCloser, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}
 	f, err := s.client.Open(p)
 	if err != nil {
-		return nil, fmt.Errorf("open %q: %w", p, err)
+		return nil, s.wrap(fmt.Errorf("open %q: %w", p, err))
 	}
 	return f, nil
 }
 
 func (s *SSH) Exists(ctx context.Context, p string) (bool, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return false, err
 	}
 	_, err := s.client.Lstat(p)
@@ -302,21 +368,21 @@ func (s *SSH) Exists(ctx context.Context, p string) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return false, fmt.Errorf("stat %q: %w", p, err)
+	return false, s.wrap(fmt.Errorf("stat %q: %w", p, err))
 }
 
 func (s *SSH) MkdirAll(ctx context.Context, dir string) error {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return err
 	}
 	if err := s.client.MkdirAll(dir); err != nil {
-		return fmt.Errorf("mkdir %q: %w", dir, err)
+		return s.wrap(fmt.Errorf("mkdir %q: %w", dir, err))
 	}
 	return nil
 }
 
 func (s *SSH) Rename(ctx context.Context, src, dst string) error {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return err
 	}
 	if ok, err := s.Exists(ctx, src); err != nil {
@@ -330,10 +396,14 @@ func (s *SSH) Rename(ctx context.Context, src, dst string) error {
 		return fmt.Errorf("%w: %s", ErrExist, dst)
 	}
 	if err := s.client.MkdirAll(path.Dir(dst)); err != nil {
-		return fmt.Errorf("mkdir for %q: %w", dst, err)
+		return s.wrap(fmt.Errorf("mkdir for %q: %w", dst, err))
 	}
-	if err := s.client.Rename(src, dst); err == nil {
+	err := s.client.Rename(src, dst)
+	if err == nil {
 		return nil
+	}
+	if isConnectionError(err) {
+		return s.wrap(fmt.Errorf("rename %q: %w", src, err))
 	}
 	// A NAS library often spans several mounts, where the server refuses a
 	// rename across them. Fall back to streaming the file over.
@@ -343,54 +413,54 @@ func (s *SSH) Rename(ctx context.Context, src, dst string) error {
 func (s *SSH) copyThenRemove(src, dst string) error {
 	in, err := s.client.Open(src)
 	if err != nil {
-		return fmt.Errorf("open %q: %w", src, err)
+		return s.wrap(fmt.Errorf("open %q: %w", src, err))
 	}
 	defer func() { _ = in.Close() }()
 
 	tmp := dst + ".sj-partial"
 	out, err := s.client.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return fmt.Errorf("create %q: %w", tmp, err)
+		return s.wrap(fmt.Errorf("create %q: %w", tmp, err))
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		_ = s.client.Remove(tmp)
-		return fmt.Errorf("copy %q → %q: %w", src, dst, err)
+		return s.wrap(fmt.Errorf("copy %q → %q: %w", src, dst, err))
 	}
 	if err := out.Close(); err != nil {
 		_ = s.client.Remove(tmp)
-		return fmt.Errorf("close %q: %w", tmp, err)
+		return s.wrap(fmt.Errorf("close %q: %w", tmp, err))
 	}
 	if err := s.client.Rename(tmp, dst); err != nil {
 		_ = s.client.Remove(tmp)
-		return fmt.Errorf("finalise %q: %w", dst, err)
+		return s.wrap(fmt.Errorf("finalise %q: %w", dst, err))
 	}
 	if err := s.client.Remove(src); err != nil {
-		return fmt.Errorf("copied to %q but could not remove original %q: %w", dst, src, err)
+		return s.wrap(fmt.Errorf("copied to %q but could not remove original %q: %w", dst, src, err))
 	}
 	return nil
 }
 
 func (s *SSH) Create(ctx context.Context, p string) (io.WriteCloser, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return nil, err
 	}
 	if err := s.client.MkdirAll(path.Dir(p)); err != nil {
-		return nil, fmt.Errorf("mkdir for %q: %w", p, err)
+		return nil, s.wrap(fmt.Errorf("mkdir for %q: %w", p, err))
 	}
 	f, err := s.client.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return nil, fmt.Errorf("create %q: %w", p, err)
+		return nil, s.wrap(fmt.Errorf("create %q: %w", p, err))
 	}
 	return f, nil
 }
 
 func (s *SSH) Remove(ctx context.Context, p string) error {
-	if err := ctx.Err(); err != nil {
+	if err := s.ready(ctx); err != nil {
 		return err
 	}
 	if err := s.client.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %q: %w", p, err)
+		return s.wrap(fmt.Errorf("remove %q: %w", p, err))
 	}
 	return nil
 }

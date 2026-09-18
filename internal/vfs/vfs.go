@@ -29,6 +29,17 @@ var ErrNotExist = errors.New("vfs: file does not exist")
 // whereas leaving one behind is not.
 var ErrExist = errors.New("vfs: destination already exists")
 
+// ErrBackendDown is returned when the backend itself has gone away — a dropped
+// SSH connection — as opposed to one path failing on a healthy backend.
+//
+// The distinction is what a long run needs. Callers deliberately note a
+// per-file error and carry on, because one unreadable directory is not worth
+// stopping a reclaim for. A dead connection fails every call after it the same
+// way, so carrying on moves or deletes each remaining video with its subtitles
+// left behind. No backend reconnects: once down, it stays down, and a caller
+// that sees this must stop before it mutates another video.
+var ErrBackendDown = errors.New("vfs: backend is down")
+
 // Entry is one directory entry.
 type Entry struct {
 	Name  string

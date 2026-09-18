@@ -125,3 +125,35 @@ func TestMemSortedAndString(t *testing.T) {
 		t.Errorf("String() = %q", m.String())
 	}
 }
+
+// DownAfter is what lets the callers' "stop before the next video" handling be
+// tested: the double has to fail the way a dropped connection does — every
+// call, from one point on, with ErrBackendDown.
+func TestMem_DownAfterFailsEveryLaterCall(t *testing.T) {
+	ctx := context.Background()
+	m := NewMem("/lib/a/clip.mp4", "/lib/a/clip.srt")
+	m.DownAfter = 2
+
+	if _, err := m.ReadDir(ctx, "/lib/a"); err != nil {
+		t.Fatalf("call 1: %v", err)
+	}
+	if ok, err := m.Exists(ctx, "/lib/a/clip.mp4"); err != nil || !ok {
+		t.Fatalf("call 2 = (%v, %v)", ok, err)
+	}
+	for name, call := range map[string]func() error{
+		"ReadDir":  func() error { _, err := m.ReadDir(ctx, "/lib/a"); return err },
+		"Open":     func() error { _, err := m.Open(ctx, "/lib/a/clip.srt"); return err },
+		"Create":   func() error { _, err := m.Create(ctx, "/lib/a/new.srt"); return err },
+		"Remove":   func() error { return m.Remove(ctx, "/lib/a/clip.srt") },
+		"Exists":   func() error { _, err := m.Exists(ctx, "/lib/a/clip.srt"); return err },
+		"MkdirAll": func() error { return m.MkdirAll(ctx, "/lib/b") },
+		"Rename":   func() error { return m.Rename(ctx, "/lib/a/clip.srt", "/lib/b/clip.srt") },
+	} {
+		if err := call(); !errors.Is(err, ErrBackendDown) {
+			t.Errorf("%s after the backend went down = %v, want ErrBackendDown", name, err)
+		}
+	}
+	if !m.Files["/lib/a/clip.srt"] || len(m.Renames) != 0 {
+		t.Errorf("a downed backend changed something. Have:\n%s", m)
+	}
+}

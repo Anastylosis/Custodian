@@ -238,6 +238,9 @@ type pruner struct {
 	l      *ledger.Ledger
 	opts   PruneOptions
 	runID  int64
+	// watch reads the sidecar plans' errors across the run. Prune is where it
+	// matters most: the video a stranded subtitle belonged to is deleted.
+	watch sidecar.Watch
 }
 
 func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Group) error {
@@ -245,6 +248,11 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 		return err
 	}
 	for _, g := range groups {
+		// Asked before every group: once the library backend is gone, or
+		// plainly not there, the next video must not be deleted.
+		if p.watch.Stopped() != nil {
+			break
+		}
 		if IsMultifileGroup(g) {
 			rep.Groups = append(rep.Groups, p.multifileGroup(ctx, g))
 			continue
@@ -252,6 +260,9 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 		rep.Groups = append(rep.Groups, p.group(ctx, g))
 	}
 	p.writeChanges(rep)
+	if stop := p.watch.Stopped(); stop != nil {
+		return fmt.Errorf("reclaim: prune stopped early: %w", stop)
+	}
 	return nil
 }
 
@@ -372,6 +383,16 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 		fileIDs = append(fileIDs, l.FileID)
 	}
 
+	// Planned BEFORE the videos go: afterwards the quarantine directory no
+	// longer holds the context that tells one deleted video's captions from
+	// another's, and an orphaned subtitle is what nothing can match again.
+	// And before the merge, which cannot be undone either: a group whose
+	// videos this machine cannot see is left whole.
+	planned, err := p.planSidecars(ctx, keeperPath, pg)
+	if err != nil {
+		return err
+	}
+
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "merge", Target: "scene " + keeperID,
@@ -382,11 +403,6 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 	}); err != nil {
 		return err
 	}
-
-	// Planned BEFORE the videos go: afterwards the quarantine directory no
-	// longer holds the context that tells one deleted video's captions from
-	// another's, and an orphaned subtitle is what nothing can match again.
-	planned := p.planSidecars(ctx, keeperPath, pg)
 
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
@@ -400,22 +416,32 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 }
 
 // planSidecars works out where each loser's companions would go if the keeper
-// needs them. It reports rather than fails: a subtitle is never worth losing
-// the reclaim over, and a dry run wants the same answer without acting.
-func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneGroup) []sidecar.PlannedMove {
+// needs them. For an ordinary failure it reports rather than fails: a subtitle
+// is never worth losing the reclaim over, and a dry run wants the same answer
+// without acting.
+//
+// It does fail for the two errors that are not ordinary (sidecar.Watch): a
+// loser this machine cannot see, or a library backend that has gone away. The
+// delete that follows is the irreversible step, and deleting a video whose
+// folder could not even be looked at orphans whatever sat beside it. The
+// group's losers are deleted in one call, so one such loser holds the group.
+func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneGroup) ([]sidecar.PlannedMove, error) {
 	if p.opts.Sidecars == nil || keeperPath == "" {
-		return nil
+		return nil, nil
 	}
 	var out []sidecar.PlannedMove
 	for _, l := range pg.Losers {
 		moves, err := p.opts.Sidecars.Plan(ctx, l.Path, keeperPath)
+		if p.watch.Observe(err) {
+			return nil, fmt.Errorf("nothing merged or deleted: %w", err)
+		}
 		if err != nil {
 			pg.Errs = append(pg.Errs, fmt.Sprintf("could not inspect sidecars of %s: %v", l.Path, err))
 			continue
 		}
 		out = append(out, moves...)
 	}
-	return out
+	return out, nil
 }
 
 // retireSidecars settles what planSidecars found, once the videos are gone.
@@ -502,7 +528,11 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 			break
 		}
 	}
-	planned := p.planSidecars(ctx, keeperPath, &pg)
+	planned, err := p.planSidecars(ctx, keeperPath, &pg)
+	if err != nil {
+		pg.Errs = append(pg.Errs, err.Error())
+		return pg
+	}
 
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if err := a.do(ctx, ledger.Mutation{

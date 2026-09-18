@@ -1,0 +1,86 @@
+package sidecar
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/Anastylosis/Custodian/internal/vfs"
+)
+
+func TestWatch(t *testing.T) {
+	notVisible := fmt.Errorf("%w: /data/a/clip.mp4", ErrVideoNotVisible)
+	down := fmt.Errorf("%w: connection lost", vfs.ErrBackendDown)
+	ordinary := errors.New("list \"/lib/a\": permission denied")
+
+	type step struct {
+		err      error
+		wantSkip bool
+		wantStop bool
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []step
+	}{
+		{"a clean run never stops", []step{{nil, false, false}, {nil, false, false}}},
+		{"an ordinary error is noted, not acted on", []step{
+			{ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false},
+		}},
+		{"a dead backend stops the run at once", []step{{nil, false, false}, {down, true, true}}},
+		{"one stale path skips that video only", []step{{notVisible, true, false}, {nil, false, false}}},
+		{"three in a row is the library, not the files", []step{
+			{notVisible, true, false}, {notVisible, true, false}, {notVisible, true, true},
+		}},
+		{"a video that is seen breaks the streak", []step{
+			{notVisible, true, false}, {notVisible, true, false}, {nil, false, false},
+			{notVisible, true, false}, {notVisible, true, false}, {nil, false, false},
+		}},
+		{"an ordinary error does not break the streak", []step{
+			{notVisible, true, false}, {notVisible, true, false}, {ordinary, false, false}, {notVisible, true, true},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w Watch
+			for i, s := range tc.steps {
+				if got := w.Observe(s.err); got != s.wantSkip {
+					t.Errorf("step %d: Observe(%v) = %v, want %v", i, s.err, got, s.wantSkip)
+				}
+				if got := w.Stopped() != nil; got != s.wantStop {
+					t.Errorf("step %d: Stopped() = %v, want stopped=%v", i, w.Stopped(), s.wantStop)
+				}
+			}
+		})
+	}
+}
+
+// The stop reason is what the user reads when a run ends early: it must keep
+// the cause reachable and, once set, not be replaced by a later one.
+func TestWatch_StoppedKeepsItsCause(t *testing.T) {
+	var w Watch
+	down := fmt.Errorf("%w: connection lost", vfs.ErrBackendDown)
+	w.Observe(down)
+	w.Observe(fmt.Errorf("%w: later", ErrVideoNotVisible))
+	if !errors.Is(w.Stopped(), vfs.ErrBackendDown) {
+		t.Fatalf("Stopped() = %v, want it to wrap ErrBackendDown", w.Stopped())
+	}
+
+	var v Watch
+	for range MaxNotVisibleInARow {
+		v.Observe(fmt.Errorf("%w: /data/a/clip.mp4", ErrVideoNotVisible))
+	}
+	if !errors.Is(v.Stopped(), ErrVideoNotVisible) {
+		t.Fatalf("Stopped() = %v, want it to wrap ErrVideoNotVisible", v.Stopped())
+	}
+}
+
+// A nil *Watch is what a caller with no run-wide state holds; it must behave
+// like a fresh one that never stops rather than panic.
+func TestWatch_NilNeverStops(t *testing.T) {
+	var w *Watch
+	if !w.Observe(fmt.Errorf("%w: x", ErrVideoNotVisible)) {
+		t.Error("a nil Watch must still refuse a video that is not visible")
+	}
+	if w.Stopped() != nil {
+		t.Errorf("nil Watch Stopped() = %v, want nil", w.Stopped())
+	}
+}

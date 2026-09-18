@@ -968,6 +968,29 @@ Use `--path /data/some/file.mp4` to probe one specific path. If only some
 sampled paths fail, the ledger may be behind Stash — run `custodian sync` and
 try again.
 
+### When the library cannot be seen mid-run
+
+`doctor` checks before a run; the same check runs during one. `file`, `apply`,
+`prune` and `undo` look beside every video before Stash moves or deletes it,
+and what they do about a failure depends on what it says:
+
+| What the look reports | What happens to that video | What happens to the run |
+|---|---|---|
+| One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
+| The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
+| Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |
+| The **backend is gone** (the SSH connection dropped) | left as it was | **stops** before the next video |
+
+A stopped run exits with an error naming the reason. Everything it did before
+stopping is in the mutation log and the changes JSON as usual, so `undo` and
+`log` see it; nothing after the stop was touched. In `prune` one invisible
+loser holds its whole group — nothing is merged and nothing deleted — because
+the group's videos are deleted in a single call. Dry runs apply the same rules,
+so the place to find out is before `--commit`.
+
+Fix the mount, the connection or `path_map`, confirm with `custodian doctor`,
+and run the command again: it picks up where the stop left it.
+
 After a run that moved subtitles, run a Stash scan over the affected folders
 so the captions are re-attached.
 
@@ -1012,6 +1035,12 @@ for and through which backend. On `local`: the share is not mounted, or
 `path_map`'s `local:` is wrong. On `ssh`: `local:` must be the path as the
 SFTP login sees it, and a login rooted at a share sees `/Videos`, not
 `/share/main/Videos` — see [When the library isn't mounted](#when-the-library-isnt-mounted).
+
+**A run stopped with "the library backend went away" or "videos in a row are
+not visible".** Custodian lost sight of the library partway through and
+refused to move or delete videos whose subtitles it could no longer find —
+see [When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run).
+Nothing after the stop was touched; fix access and re-run.
 
 **`doctor` resolves paths but finds no sidecars.** That is a correct result if
 there are none. `--path` a video you know has a subtitle beside it to be sure.

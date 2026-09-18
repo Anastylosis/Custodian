@@ -23,6 +23,20 @@ type Mem struct {
 	FailRename map[string]error
 	// Contents optionally holds file bodies, for tests that read files.
 	Contents map[string]string
+	// DownAfter, when positive, takes the backend down once that many calls
+	// have been answered: every call after them fails with ErrBackendDown, the
+	// way an SSH backend does when its connection drops mid-run.
+	DownAfter int
+	calls     int
+}
+
+// up counts one call and reports whether the backend is still there for it.
+func (m *Mem) up() error {
+	if m.DownAfter > 0 && m.calls >= m.DownAfter {
+		return fmt.Errorf("%w: %s: connection lost", ErrBackendDown, m.Describe())
+	}
+	m.calls++
+	return nil
 }
 
 // NewMem builds a Mem pre-populated with the given paths.
@@ -38,6 +52,9 @@ func (m *Mem) Describe() string { return "in-memory (test)" }
 func (m *Mem) Close() error     { return nil }
 
 func (m *Mem) ReadDir(_ context.Context, dir string) ([]Entry, error) {
+	if err := m.up(); err != nil {
+		return nil, err
+	}
 	seen := map[string]Entry{}
 	for p, ok := range m.Files {
 		if !ok {
@@ -67,6 +84,9 @@ func (m *Mem) ReadDir(_ context.Context, dir string) ([]Entry, error) {
 // Open returns the recorded contents of a file, or empty content when the file
 // exists but no contents were supplied.
 func (m *Mem) Open(_ context.Context, p string) (io.ReadCloser, error) {
+	if err := m.up(); err != nil {
+		return nil, err
+	}
 	if !m.Files[p] {
 		return nil, fmt.Errorf("%w: %s", ErrNotExist, p)
 	}
@@ -74,12 +94,18 @@ func (m *Mem) Open(_ context.Context, p string) (io.ReadCloser, error) {
 }
 
 func (m *Mem) Exists(_ context.Context, path string) (bool, error) {
+	if err := m.up(); err != nil {
+		return false, err
+	}
 	return m.Files[path], nil
 }
 
-func (m *Mem) MkdirAll(_ context.Context, _ string) error { return nil }
+func (m *Mem) MkdirAll(_ context.Context, _ string) error { return m.up() }
 
 func (m *Mem) Rename(_ context.Context, src, dst string) error {
+	if err := m.up(); err != nil {
+		return err
+	}
 	if err, ok := m.FailRename[src]; ok {
 		return err
 	}
@@ -128,10 +154,16 @@ func (w *memWriter) Close() error {
 }
 
 func (m *Mem) Create(_ context.Context, p string) (io.WriteCloser, error) {
+	if err := m.up(); err != nil {
+		return nil, err
+	}
 	return &memWriter{m: m, p: p}, nil
 }
 
 func (m *Mem) Remove(_ context.Context, p string) error {
+	if err := m.up(); err != nil {
+		return err
+	}
 	delete(m.Files, p)
 	delete(m.Contents, p)
 	return nil

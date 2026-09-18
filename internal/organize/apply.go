@@ -39,20 +39,29 @@ func BuildApplyPlan(entries []Entry) *ApplyPlan {
 // PreviewSidecars resolves the sidecars a dry run would move, so `file`
 // without --commit reports them rather than surprising the user at commit
 // time. Errors are returned as notes instead of aborting: an unreachable
-// library should not stop the caller previewing the video moves.
+// library should not stop the caller previewing the video moves. It stops
+// looking where Execute would stop moving, and says so — one note, not one per
+// remaining file over a connection that is gone.
 func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover) (int, []string) {
 	if mover == nil || plan == nil {
 		return 0, nil
 	}
 	var total int
 	var notes []string
+	var watch sidecar.Watch
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
-	for _, e := range all {
+	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, err))
+			watch.Observe(err)
+			if stop := watch.Stopped(); stop != nil {
+				notes = append(notes, fmt.Sprintf("--commit would stop here, with %d file(s) not attempted: %v", len(all)-i-1, stop))
+				break
+			}
 			continue
 		}
+		watch.Observe(nil)
 		total += len(moves)
 	}
 	return total, notes
@@ -82,6 +91,10 @@ type ApplyReport struct {
 	// failures. Successful moves are counted, not listed, to keep the
 	// report readable on large batches.
 	SidecarNotes []string
+
+	// Stopped is why the run ended before every file was attempted, empty
+	// when it ran to the end.
+	Stopped string
 }
 
 // Execute runs the moveFiles mutation for each actionable entry, relocates
@@ -93,6 +106,14 @@ type ApplyReport struct {
 // competing-video check can be made correctly. The sidecars are then moved
 // after Stash confirms the video move, so a failed moveFiles never leaves
 // subtitles stranded in a directory their video never reached.
+//
+// A sidecar plan that fails for an ordinary reason is noted and the video
+// still moves. Two failures are not ordinary (sidecar.Watch): a video this
+// machine cannot see is left where it is, and once the library backend is
+// gone — or three videos in a row were not visible, which is the same thing
+// seen from a mount — Execute stops BEFORE the next moveFiles and returns the
+// reason as its error. Going on would move every remaining video away from
+// subtitles nothing could then follow.
 //
 // mover may be nil, which disables sidecar handling entirely.
 func Execute(ctx context.Context, client *stash.Client, l *ledger.Ledger, plan *ApplyPlan, mover *sidecar.Mover, opts Options) (*ApplyReport, error) {
@@ -117,14 +138,30 @@ func Execute(ctx context.Context, client *stash.Client, l *ledger.Ledger, plan *
 		a.runID, report.RunID = runID, runID
 	}
 
+	var stop error
+	attempted := 0
 	for _, e := range all {
+		if stop = a.watch.Stopped(); stop != nil {
+			break
+		}
 		a.one(ctx, e, report)
+		attempted++
+	}
+	// The last entry can be the one that trips the watch.
+	if stop == nil {
+		stop = a.watch.Stopped()
 	}
 
+	notes := fmt.Sprintf("moved %d, failed %d", report.Succeeded, report.Failed)
+	if stop != nil {
+		report.Stopped = fmt.Sprintf("%d of %d file(s) not attempted: %v", len(all)-attempted, len(all), stop)
+		notes += "; stopped early, " + report.Stopped
+	}
 	if a.runID != 0 {
-		_ = l.FinishRun(ctx, a.runID, ledger.RunSummary{
-			Notes: fmt.Sprintf("moved %d, failed %d", report.Succeeded, report.Failed),
-		})
+		_ = l.FinishRun(ctx, a.runID, ledger.RunSummary{Notes: notes})
+	}
+	if stop != nil {
+		return report, fmt.Errorf("organize: stopped with %d of %d file(s) not attempted: %w", len(all)-attempted, len(all), stop)
 	}
 	return report, nil
 }
@@ -136,6 +173,9 @@ type applier struct {
 	mover  *sidecar.Mover
 	commit bool
 	runID  int64
+	// watch reads the sidecar plans' errors across the run: it is what knows
+	// one stale path from a library that is not there.
+	watch sidecar.Watch
 }
 
 func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
@@ -147,6 +187,15 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
+	if a.watch.Observe(sideErr) {
+		// Not an error to note and move past: this machine is not looking at
+		// the file Stash would move, so whatever sits beside it would be left
+		// behind. Nothing has been sent for it yet, and nothing is.
+		report.Failed++
+		report.Failures = append(report.Failures,
+			fmt.Sprintf("file %s: left where it is, %s — %v", e.FileID, e.CurrentPath, sideErr))
+		return
+	}
 	if sideErr != nil {
 		report.SidecarNotes = append(report.SidecarNotes,
 			fmt.Sprintf("%s: could not inspect sidecars: %v", e.CurrentPath, sideErr))
@@ -282,6 +331,9 @@ func PrintApplyReport(w io.Writer, r *ApplyReport) error {
 		if r.SidecarsFailed > 0 {
 			fmt.Fprintf(w, "  sidecars failed:  %d\n", r.SidecarsFailed)
 		}
+	}
+	if r.Stopped != "" {
+		fmt.Fprintf(w, "\nSTOPPED EARLY — %s\n", r.Stopped)
 	}
 	if r.Failed > 0 {
 		fmt.Fprintln(w, "\nFailures:")
