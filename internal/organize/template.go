@@ -4,7 +4,6 @@ package organize
 
 import (
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -19,14 +18,24 @@ const maxPathLen = 240 // leave room for the _{id}.ext suffix
 
 // ComputeTargetPath applies the path template to a scene's metadata and
 // returns the full target path (base_dir + rendered template). Returns ""
-// and a reason if the scene lacks required fields.
+// and a reason if the scene lacks required fields, or if one sanitises away
+// to nothing.
 func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfig) (string, string) {
 	vars := extractVars(scene, file, cfg)
 
-	// Check required fields.
+	// Required fields are checked twice: first that Stash gave us something
+	// at all, then that the something survives sanitising. Checking only the
+	// raw value here and letting sanitizePath clean the assembled path
+	// afterwards was the bug: a performer or studio name that sanitised to
+	// "" left an empty path component, which path.Clean then silently
+	// dropped, filing the scene one level up instead of refusing it.
 	for _, field := range cfg.RequiredFields {
-		if vars[field] == "" {
+		v := vars[field]
+		if v == "" {
 			return "", "missing required field: " + field
+		}
+		if sanitizedFieldEmpty(v) {
+			return "", "not fileable: " + field + " is empty after sanitising"
 		}
 	}
 
@@ -166,26 +175,48 @@ func substituteVars(s string, vars map[string]string, spaceChar string) string {
 	return s
 }
 
-// emojiAndNonASCIIRegex matches emoji and other non-ASCII characters that
-// can cause trouble on NFS/SMB mounts and Windows filesystems.
-var emojiAndNonASCIIRegex = regexp.MustCompile(`[^\x20-\x7E]`)
+// illegalCharsReplacer removes or replaces the punctuation Windows and SMB
+// shares disallow in a path component. It is package-level so
+// sanitizedFieldEmpty can ask the same question sanitizePath does further
+// down the line: would this value survive at all?
+var illegalCharsReplacer = strings.NewReplacer(
+	":", "-",
+	"?", "",
+	"*", "",
+	"\"", "",
+	"<", "",
+	">", "",
+	"|", "",
+)
+
+// keepRune reports whether sanitizePath keeps r. Everything printable-ASCII
+// is kept, as before (illegalCharsReplacer has already dealt with the bytes
+// that are not welcome there); outside that range a letter or digit is kept
+// too — REBUILD.md records no ASCII-only decision, and blanket-stripping
+// every non-ASCII byte silently deleted a non-Latin performer or studio name
+// instead of just, say, a diacritic. Anything else — emoji, other symbols,
+// control characters — is still removed: those are what actually cause
+// trouble on NFS/SMB/Windows, not a person's own alphabet.
+func keepRune(r rune) bool {
+	if r >= 0x20 && r <= 0x7E {
+		return true
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
 
 // sanitizePath cleans up characters that are problematic in filenames.
 func sanitizePath(p string) string {
 	// Replace characters that cause trouble on common filesystems.
-	replacer := strings.NewReplacer(
-		":", "-",
-		"?", "",
-		"*", "",
-		"\"", "",
-		"<", "",
-		">", "",
-		"|", "",
-	)
-	p = replacer.Replace(p)
+	p = illegalCharsReplacer.Replace(p)
 
-	// Strip emoji and non-ASCII (problematic on NFS/SMB/Windows).
-	p = emojiAndNonASCIIRegex.ReplaceAllString(p, "")
+	// Strip emoji, symbols and control characters; keep letters and digits
+	// in any script.
+	p = strings.Map(func(r rune) rune {
+		if keepRune(r) {
+			return r
+		}
+		return -1
+	}, p)
 
 	// Collapse multiple spaces/dots/underscores left by stripping.
 	for strings.Contains(p, "  ") {
@@ -228,6 +259,26 @@ func sanitizeValue(v string) string {
 		return r
 	}, v)
 	return v
+}
+
+// sanitizedFieldEmpty reports whether v — a required field's raw value —
+// would render as nothing once it goes through what its own path component
+// goes through: sanitizeValue's pass, the punctuation Windows/SMB disallow,
+// keepRune's filter, and the leading/trailing dot-and-space trim every path
+// component gets (mirroring sanitizePath's own TrimFunc below). A field
+// present in the metadata but empty by the end of that is not fileable, and
+// must say so rather than let path.Clean quietly drop the component.
+func sanitizedFieldEmpty(v string) bool {
+	v = sanitizeValue(v)
+	v = illegalCharsReplacer.Replace(v)
+	v = strings.Map(func(r rune) rune {
+		if keepRune(r) {
+			return r
+		}
+		return -1
+	}, v)
+	v = strings.TrimFunc(v, func(r rune) bool { return r == '.' || r == ' ' })
+	return v == ""
 }
 
 // truncatePath ensures the total path length stays under maxPathLen.

@@ -510,11 +510,16 @@ are skipped — they are about to leave the library.
 | `--limit N` | 0 | cap how many scenes are considered |
 
 Scenes missing any of `organize.required_fields` (performer and date by
-default) are left where they are. On the reference library, a full dry run
-over 61,217 scenes takes under a second and reports 1,040 to move, 528 to
-rename, 26,914 already filed, 31,980 with no usable metadata, and 755
-conflicts — target paths two scenes both want, which you should inspect
-before any commit.
+default) are left where they are — and so is a scene where a required field
+is *present* but sanitises away to nothing (`not fileable: performer is
+empty after sanitising`), rather than filing it a level up in the tree with
+that folder component silently missing. A non-Latin performer or studio name
+is not such a case: letters and digits in any script survive sanitising —
+only characters illegal on Windows/SMB shares, and symbols such as emoji, are
+stripped. On the reference library, a full dry run over 61,217 scenes takes
+under a second and reports 1,040 to move, 528 to rename, 26,914 already
+filed, 31,980 with no usable metadata, and 755 conflicts — target paths two
+scenes both want, which you should inspect before any commit.
 
 ### `custodian captions`
 

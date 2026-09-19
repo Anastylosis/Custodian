@@ -1,6 +1,7 @@
 package organize
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -260,6 +261,97 @@ func TestComputeTargetPathBackslashInPerformer(t *testing.T) {
 		t.Errorf("got:  %s\nwant: %s", target, want)
 	}
 }
+
+// A performer or studio name entirely outside Latin script is not an error:
+// REBUILD.md records no ASCII-only decision. Before this fix, sanitizePath's
+// blanket non-ASCII strip deleted a name like this down to nothing, and
+// path.Clean silently dropped the now-empty folder component — filing the
+// scene into base_dir instead of under the performer.
+func TestComputeTargetPathNonLatinPerformerFilesUnderItsOwnFolder(t *testing.T) {
+	scene := &stash.Scene{
+		ID: "42", Title: "Title", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "田中さくら"}},
+	}
+	file := &stash.File{Basename: "x.mp4", Height: 1080}
+	target, reason := ComputeTargetPath(scene, file, defaultCfg())
+	if reason != "" {
+		t.Fatalf("reason = %q, want the scene to file", reason)
+	}
+	want := "/data/田中さくら/2024-01-01_田中さくら-Title_1080p.mp4"
+	if target != want {
+		t.Errorf("got:  %s\nwant: %s", target, want)
+	}
+	// The regression this guards: a scene must never end up filed directly
+	// under base_dir when its template has a directory component — that is
+	// what a silently-emptied folder component looks like.
+	if path.Dir(target) == cleanBase {
+		t.Errorf("scene filed directly under base_dir: %s", target)
+	}
+}
+
+// A partially non-ASCII name is preserved too, not mangled down to only its
+// ASCII half.
+func TestComputeTargetPathPartiallyNonLatinPerformerIsNotMangled(t *testing.T) {
+	scene := &stash.Scene{
+		ID: "42", Title: "Title", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "José García"}},
+	}
+	file := &stash.File{Basename: "x.mp4", Height: 1080}
+	target, reason := ComputeTargetPath(scene, file, defaultCfg())
+	if reason != "" {
+		t.Fatalf("reason = %q, want the scene to file", reason)
+	}
+	if !strings.Contains(target, "José.García") {
+		t.Errorf("name was mangled: %s", target)
+	}
+}
+
+// A required field that is present but sanitises away to nothing — here, a
+// performer name made entirely of characters Windows/SMB disallow — must
+// refuse the scene with a reason that says so, rather than compute a target
+// one level up in the tree.
+func TestComputeTargetPathRequiredFieldEmptyAfterSanitising(t *testing.T) {
+	scene := &stash.Scene{
+		ID: "42", Title: "Title", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "???"}},
+	}
+	file := &stash.File{Basename: "x.mp4", Height: 1080}
+	target, reason := ComputeTargetPath(scene, file, defaultCfg())
+	if target != "" {
+		t.Errorf("target = %q, want no target for an unfileable performer", target)
+	}
+	if !strings.Contains(reason, "performer") || !strings.Contains(reason, "empty after sanitising") {
+		t.Errorf("reason = %q, want it to name performer and say empty after sanitising", reason)
+	}
+}
+
+// No template with a directory component may ever produce a target that is a
+// direct child of base_dir — that is indistinguishable from a folder
+// component that silently sanitised away.
+func TestComputeTargetPathNeverFilesDirectlyUnderBaseDir(t *testing.T) {
+	names := []string{"田中さくら", "José García", "Some Performer", "★彡", "  ...  "}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			scene := &stash.Scene{
+				ID: "42", Title: "Title", Date: "2024-01-01",
+				Performers: []stash.Performer{{Name: name}},
+			}
+			file := &stash.File{Basename: "x.mp4", Height: 1080}
+			target, reason := ComputeTargetPath(scene, file, defaultCfg())
+			if target == "" {
+				return // refused outright, which is fine: reason must say why
+			}
+			if reason != "" {
+				t.Errorf("target %q returned alongside a reason %q", target, reason)
+			}
+			if path.Dir(target) == cleanBase {
+				t.Errorf("name %q filed directly under base_dir: %s", name, target)
+			}
+		})
+	}
+}
+
+const cleanBase = "/data"
 
 func contains(s, sub string) bool {
 	return len(s) > 0 && len(sub) > 0 && s != sub && indexOf(s, sub) >= 0
