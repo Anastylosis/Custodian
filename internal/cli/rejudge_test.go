@@ -41,3 +41,16 @@ func TestFormatRejudgeZeroOmitsExamples(t *testing.T) {
 		t.Errorf("formatRejudge(zero) =\n%q\nwant\n%q", got, want)
 	}
 }
+
+func TestFormatRejudgeReportsUnjudgedGroups(t *testing.T) {
+	got := formatRejudge(evidence.RejudgeSummary{Unjudged: 2})
+	want := "rejudge\n" +
+		"  -> certain:  0\n" +
+		"  -> partial:  0\n" +
+		"  -> mistag:   0\n" +
+		"  left alone, a scene has no live primary file or no duration: 2 — run `custodian sync`\n" +
+		"  duration:    0s\n"
+	if got != want {
+		t.Errorf("formatRejudge =\n%q\nwant\n%q", got, want)
+	}
+}

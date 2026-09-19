@@ -444,3 +444,81 @@ func TestRejudgeIgnoresRejectionWithoutConflictEvidence(t *testing.T) {
 		t.Errorf("summary = %+v, want the rejection untouched", sum)
 	}
 }
+
+// retireFile tombstones a file row the way UpsertScenes does when Stash stops
+// listing it on its scene, which drops the scene out of ledger.PrimaryFiles.
+func retireFile(t *testing.T, l *ledger.Ledger, fileID string) {
+	t.Helper()
+	if _, err := l.DB().ExecContext(context.Background(),
+		`UPDATE file SET gone_run = seen_run, is_primary = 0 WHERE id = ?`, fileID); err != nil {
+		t.Fatalf("retiring file %s: %v", fileID, err)
+	}
+}
+
+// A scene whose primary file is gone is absent from ledger.PrimaryFiles.
+// Read as a duration of zero it classified "shorter", which made a `partial`
+// of the group with that scene the loser — a verdict about a file nobody
+// measured.
+func TestRejudgeSkipsAGroupWithASceneMissingItsPrimaryFile(t *testing.T) {
+	ctx := context.Background()
+	for _, verdict := range []string{Conflicted, Certain} {
+		t.Run(verdict, func(t *testing.T) {
+			l := newTestLedger(t)
+			seedGroup(t, l, "sig-1", verdict,
+				fixtureScene("1", 1000, 1_000_000, "h1"),
+				fixtureScene("2", 1000, 900_000, "h2"))
+			putCanonical(t, l, "1", "stash-box", "https://sb", 1000)
+			putCanonical(t, l, "2", "stash-box", "https://sb", 1000)
+			retireFile(t, l, "f2")
+
+			sum, err := Rejudge(ctx, l, DefaultTrimmed)
+			if err != nil {
+				t.Fatalf("Rejudge: %v", err)
+			}
+			if sum.ToCertain+sum.ToPartial+sum.ToMistag != 0 {
+				t.Errorf("summary = %+v, want nothing moved", sum)
+			}
+			if sum.Unjudged != 1 {
+				t.Errorf("Unjudged = %d, want 1", sum.Unjudged)
+			}
+
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil {
+				t.Fatalf("Groups: %v", err)
+			}
+			if len(groups) != 1 || groups[0].Verdict != verdict || groups[0].Reason != "seed" {
+				t.Fatalf("group = %+v, want it left %s", groups, verdict)
+			}
+			if hasEvidenceKind(&groups[0], "canonical_duration") {
+				t.Errorf("Evidence = %+v, want no canonical_duration row for a scene nobody measured", groups[0].Evidence)
+			}
+		})
+	}
+}
+
+// A file Stash could not probe carries a duration of zero, which is no more
+// a measurement than a missing row is.
+func TestRejudgeSkipsAGroupWithAnUnmeasuredDuration(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedGroup(t, l, "sig-1", Conflicted,
+		fixtureScene("1", 1000, 1_000_000, "h1"),
+		fixtureScene("2", 0, 900_000, "h2"))
+	putCanonical(t, l, "1", "stash-box", "https://sb", 1000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 1000)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Unjudged != 1 || sum.ToPartial != 0 {
+		t.Fatalf("summary = %+v, want the group unjudged, not partial", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: Conflicted})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("conflicted groups = %d, want the group left where it was", len(groups))
+	}
+}

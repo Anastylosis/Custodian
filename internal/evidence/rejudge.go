@@ -60,6 +60,10 @@ type RejudgeSummary struct {
 	// endpoint's own answers settled, freeing them to be classified like
 	// any other group.
 	Resolved int
+	// Unjudged counts the groups left as they were because a scene in them
+	// has no live primary file, so there was no duration to hold against its
+	// canonical.
+	Unjudged int
 	Examples []RejudgeExample
 	Duration time.Duration
 }
@@ -114,6 +118,10 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		files, err := l.PrimaryFiles(ctx, g.SceneIDs)
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
+		}
+		if !everySceneHasDuration(g.SceneIDs, files) {
+			sum.Unjudged++
+			continue
 		}
 
 		newVerdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
@@ -224,6 +232,21 @@ func everySceneHasCanonical(ids []string, canons map[string][]ledger.Canonical) 
 	}
 	for _, id := range ids {
 		if len(canons[id]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// everySceneHasDuration reports whether every scene has a live primary file
+// with a measured duration. ledger.PrimaryFiles leaves out a scene whose
+// primary is tombstoned, and a map miss reads as a duration of zero — which
+// classify calls "shorter", making a `partial` of the group with that scene
+// as the clip. A file Stash could not probe carries the same zero. Neither is
+// a measurement, so the group is not judged at all.
+func everySceneHasDuration(ids []string, files map[string]ledger.PrimaryFile) bool {
+	for _, id := range ids {
+		if f, ok := files[id]; !ok || f.Duration <= 0 {
 			return false
 		}
 	}

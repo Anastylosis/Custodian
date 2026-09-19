@@ -32,6 +32,10 @@ numbered as different scenes of one release. The entry with the earliest
 release date becomes the canonical one; where the dates tie, the entry
 carrying more metadata does.
 
+A group with a scene whose primary file is gone from the ledger, or carries
+no duration, is left exactly as it was and counted: there is nothing to hold
+against the canonical runtime, and a missing file is not a short one.
+
 Read-only against Stash — rejudge only reads and writes the ledger.`,
 		RunE: runRejudge,
 	}
@@ -68,6 +72,9 @@ func formatRejudge(s evidence.RejudgeSummary) string {
 	fmt.Fprintf(&b, "  -> mistag:   %d\n", s.ToMistag)
 	if s.Resolved > 0 {
 		fmt.Fprintf(&b, "  conflicts settled by the stash-box: %d\n", s.Resolved)
+	}
+	if s.Unjudged > 0 {
+		fmt.Fprintf(&b, "  left alone, a scene has no live primary file or no duration: %d — run `custodian sync`\n", s.Unjudged)
 	}
 	fmt.Fprintf(&b, "  duration:    %s\n", s.Duration.Round(time.Millisecond))
 

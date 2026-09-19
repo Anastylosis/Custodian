@@ -293,6 +293,12 @@ outright: a 1080p copy at half the runtime loses to a complete 720p one.
 | `--trimmed-pct F` | 5 | trimmed tolerance as a percent of canonical |
 | `--trimmed-seconds F` | 90 | flat seconds cap on that tolerance |
 
+A group is only judged when every scene in it has a live primary file with a
+duration. One whose file has left the ledger — deleted, or moved to another
+scene since the last `sync` — is left exactly as it was and counted on its own
+line: a missing file is not a short one, and must not make its scene the clip
+of a `partial`. Run `sync` and `scan` to bring the group up to date.
+
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
 ### `custodian plan`
@@ -337,6 +343,11 @@ and the terminal scene-id tiebreak 94.
 | `--json` | off | emit the planned groups as JSON |
 
 `plan` never calls Stash and never touches a file.
+
+A group with a scene that has no live primary file in the ledger gets no
+keeper at all — its one step reads `primary_file: scene N has no live primary
+file → no keeper` — and `apply` skips it with "no keeper stored". A copy nobody
+could look at is neither the best one nor a loser.
 
 A keeper belongs to the verdict it was chosen under. Whenever a group's verdict
 changes — `rejudge` moving it to `partial`, a `confirm` or `dismiss`, or a

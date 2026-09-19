@@ -153,10 +153,28 @@ func hasStagingPrefix(path string, prefixes []string) bool {
 // r.Eligible to the scenes that matched their canonical duration (§4.3):
 // only those compete on the chain above, a leading "completeness" Step
 // records which ones, and every scene outside Eligible is still a loser.
+//
+// A scene absent from files cannot be judged, and neither can its group:
+// ledger.PrimaryFiles leaves out a scene whose primary file is tombstoned,
+// and the zero PrimaryFile standing in for it is a 0x0, 0-byte copy that
+// loses every rule — a loser chosen without anyone having looked at its
+// file. Choose then names no keeper and no losers, only a step saying which
+// scene stopped it; `apply` refuses a group with no keeper stored. That holds
+// for a scene outside Eligible too: it would be a loser either way, and a
+// loser is what gets quarantined.
 func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice {
 	ids := g.SceneIDs
 	if len(ids) == 0 {
 		return Choice{}
+	}
+	for _, id := range ids {
+		if _, ok := files[id]; !ok {
+			return Choice{Steps: []Step{{
+				Rule:    "primary_file",
+				Outcome: "no keeper",
+				Detail:  fmt.Sprintf("scene %s has no live primary file", id),
+			}}}
+		}
 	}
 	r.Filed = r.filedPredicate()
 

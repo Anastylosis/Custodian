@@ -455,3 +455,39 @@ func TestChooseEmptyStagingPrefixesTrustsFiledAlone(t *testing.T) {
 		t.Fatalf("Keeper = %q, want 1 (staging disqualification opted out)", got.Keeper)
 	}
 }
+
+// A scene absent from files has no live primary file — ledger.PrimaryFiles
+// leaves out a tombstoned one. Scored as the zero value it would lose every
+// rule and be quarantined on the strength of a file nobody looked at, or,
+// were it the only eligible copy, win with nothing behind it.
+func TestChooseRefusesAGroupWithASceneMissingItsPrimaryFile(t *testing.T) {
+	present := ledger.PrimaryFile{Width: 1280, Height: 720, BitRate: 2_000_000, VideoCodec: "h264", Size: 500_000, Path: "/lib/a.mp4"}
+	cases := []struct {
+		name     string
+		ids      []string
+		files    map[string]ledger.PrimaryFile
+		eligible []string
+		missing  string
+	}{
+		{"challenger missing", []string{"1", "2"}, map[string]ledger.PrimaryFile{"1": present}, nil, "2"},
+		{"incumbent missing", []string{"1", "2"}, map[string]ledger.PrimaryFile{"2": present}, nil, "1"},
+		{"nil map", []string{"1", "2"}, nil, nil, "1"},
+		{"missing scene outside the eligible pool", []string{"1", "2", "3"},
+			map[string]ledger.PrimaryFile{"1": present, "2": present}, []string{"1", "2"}, "3"},
+		{"single scene", []string{"42"}, map[string]ledger.PrimaryFile{}, nil, "42"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := DefaultRules()
+			r.Eligible = tc.eligible
+			got := Choose(group(tc.ids...), tc.files, r)
+			if got.Keeper != "" || got.Losers != nil {
+				t.Fatalf("Choose = keeper %q losers %v, want neither: a scene with no file cannot be judged", got.Keeper, got.Losers)
+			}
+			want := []Step{{Rule: "primary_file", Outcome: "no keeper", Detail: "scene " + tc.missing + " has no live primary file"}}
+			if !reflect.DeepEqual(got.Steps, want) {
+				t.Fatalf("Steps = %+v, want %+v", got.Steps, want)
+			}
+		})
+	}
+}
