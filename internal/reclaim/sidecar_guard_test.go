@@ -136,8 +136,10 @@ func TestMultifileApplyLeavesAFileItCannotSeeWhereItIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if slices.Contains(f.writes(), "moveFiles") {
-		t.Fatalf("writes = %v, want no moveFiles for a file this machine cannot see", f.writes())
+	// Nor SetPrimaryFile: it is the group's first write, and this group is
+	// not going ahead.
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Fatalf("writes = %v, want the backup alone for a file this machine cannot see", got)
 	}
 	if mr := rep.Multifiles[0]; mr.Done || !containsSubstring(mr.Errs, "not visible") {
 		t.Errorf("multifile group = %+v, want it reported, not done", mr)
@@ -372,4 +374,54 @@ func TestMultifileUndoStopsWhenTheBackendIsDown(t *testing.T) {
 		t.Errorf("group = %+v, want it reported and left alone", g)
 	}
 	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
+}
+
+// The union is the group's first write, and it used to go out before any
+// loser had been looked at: a loser that then turned out not to be visible
+// was left alone, with its metadata already on the keeper.
+func TestApplyLeavesTheKeeperAloneWhenALoserCannotBeSeen(t *testing.T) {
+	f, c, l := twoSceneGroup(t) // the loser's title is what the union would carry
+	mem := vfs.NewMem("/data/keep/best.mp4")
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: memMover(t, mem)})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Fatalf("writes = %v, want the backup alone — no union for a group that is not going ahead", got)
+	}
+	if kept, _ := f.scene("10"); kept.Title != "" {
+		t.Errorf("the keeper took the loser's title %q", kept.Title)
+	}
+	if g := rep.Groups[0]; g.Done || !containsSubstring(g.Errs, "not visible") {
+		t.Errorf("group = %+v, want it reported, not done", g)
+	}
+	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup"}) {
+		t.Errorf("mutation log = %v, want the backup alone", kinds)
+	}
+}
+
+// Every loser is looked at before the first of them moves: a group is one
+// decision, and half of it quarantined is not a state anybody planned.
+func TestApplyLooksAtEveryLoserBeforeItMovesTheFirst(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp1/clip.mp4", 2<<30),
+		scene("12", "/data/tmp2/clip.mp4", 1<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{"scene:10+scene:11+scene:12", "10", scenes})
+	mem := vfs.NewMem("/data/tmp1/clip.mp4") // the second loser is not there
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: memMover(t, mem)})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Fatalf("writes = %v, want the backup alone", got)
+	}
+	if g := rep.Groups[0]; g.Done || !containsSubstring(g.Errs, "scene 12") {
+		t.Errorf("group = %+v, want it to name the loser it could not see", g)
+	}
 }

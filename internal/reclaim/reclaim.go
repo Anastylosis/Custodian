@@ -252,13 +252,26 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 			"sidecars: no library access configured, so subtitles beside a loser stay where they are")
 	}
 
+	// Everything that can refuse the group is settled before its first write.
+	// The union is that write: sent first and the loser found unusable
+	// afterwards, it leaves the keeper carrying the metadata of a scene that
+	// never left.
+	plans, err := a.planLosers(ctx, fresh.losers)
+	if err != nil {
+		for _, p := range plans {
+			gr.Losers = append(gr.Losers, p.report)
+		}
+		gr.Errs = append(gr.Errs, err.Error())
+		return gr
+	}
+
 	if err := a.union(ctx, fresh.keeper, fresh.losers, &gr); err != nil {
 		gr.Errs = append(gr.Errs, err.Error())
 		return gr
 	}
 
-	for i := range fresh.losers {
-		lr, err := a.quarantine(ctx, &fresh.losers[i])
+	for _, p := range plans {
+		lr, err := a.quarantine(ctx, p)
 		gr.Losers = append(gr.Losers, lr)
 		gr.Bytes += lr.Bytes
 		if err != nil {
@@ -439,48 +452,76 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 	}, func() error { return a.client.UpdateScene(ctx, update) })
 }
 
-// quarantine is §4.4 step 3 for one loser: plan its sidecars, tag it, move
-// its file, then move the sidecars after Stash confirms.
+// loserPlan is one loser's quarantine, worked out in full before anything is
+// written: where its file goes and which companions follow it.
+type loserPlan struct {
+	sceneID  string
+	fileID   string
+	from     string
+	basename string
+	report   LoserReport
+	sidecars []sidecar.PlannedMove
+}
+
+// planLosers plans every loser of a group, before the group's first write.
 //
-// The plan comes first because it is also the check that this machine can see
-// the loser at all. A plan that fails for an ordinary reason is a note — a
-// subtitle is never worth losing the reclaim over. A loser that is not
-// visible, or a library backend that has gone away, is not ordinary
-// (sidecar.Watch): the loser is left exactly as it was, untagged and unmoved,
-// because moving it would strand subtitles nothing could then find.
-func (a *applier) quarantine(ctx context.Context, loser *stash.Scene) (LoserReport, error) {
-	pf := loser.PrimaryFile()
-	basename := a.quarantineName(pf.Basename, loser.ID)
-	lr := LoserReport{
-		SceneID: loser.ID, FileID: pf.ID, From: pf.Path, Bytes: pf.Size,
-		To: pathmap.Join(a.opts.QuarantineDir, basename),
-	}
+// The sidecar plan is also the check that this machine can see the loser at
+// all. A plan that fails for an ordinary reason is a note — a subtitle is
+// never worth losing the reclaim over. A loser that is not visible, or a
+// library backend that has gone away, is not ordinary (sidecar.Watch): moving
+// it would strand subtitles nothing could then find, so it holds the whole
+// group — keeper and the other losers included — exactly as it was. The plans
+// made so far come back with the error, for the report.
+func (a *applier) planLosers(ctx context.Context, losers []stash.Scene) ([]loserPlan, error) {
+	plans := make([]loserPlan, 0, len(losers))
+	for i := range losers {
+		loser := &losers[i]
+		pf := loser.PrimaryFile()
+		p := loserPlan{
+			sceneID: loser.ID, fileID: pf.ID, from: pf.Path,
+			basename: a.quarantineName(pf.Basename, loser.ID),
+		}
+		p.report = LoserReport{
+			SceneID: loser.ID, FileID: pf.ID, From: pf.Path, Bytes: pf.Size,
+			To: pathmap.Join(a.opts.QuarantineDir, p.basename),
+		}
 
-	// Planned BEFORE the video moves: afterwards the source directory no
-	// longer holds the context that tells competing videos apart.
-	planned, err := a.opts.Sidecars.Plan(ctx, pf.Path, lr.To)
-	if a.watch.Observe(err) {
-		return lr, fmt.Errorf("scene %s left where it is, untagged and unmoved: %w", loser.ID, err)
+		// Planned BEFORE the video moves: afterwards the source directory no
+		// longer holds the context that tells competing videos apart.
+		planned, err := a.opts.Sidecars.Plan(ctx, pf.Path, p.report.To)
+		if a.watch.Observe(err) {
+			plans = append(plans, p)
+			return plans, fmt.Errorf("nothing in this group was touched — scene %s left where it is, untagged and unmoved: %w", loser.ID, err)
+		}
+		if err != nil {
+			p.report.Notes = append(p.report.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
+		}
+		p.sidecars = planned
+		plans = append(plans, p)
 	}
-	if err != nil {
-		lr.Notes = append(lr.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
-	}
+	return plans, nil
+}
 
-	if err := a.tag(ctx, loser.ID); err != nil {
+// quarantine is §4.4 step 3 for one planned loser: tag it, move its file, then
+// move the sidecars after Stash confirms.
+func (a *applier) quarantine(ctx context.Context, p loserPlan) (LoserReport, error) {
+	lr := p.report
+
+	if err := a.tag(ctx, p.sceneID); err != nil {
 		return lr, err
 	}
 	lr.Tagged = true
 
 	if err := a.do(ctx, ledger.Mutation{
-		Kind: "move", Target: "file " + pf.ID, From: pf.Path, To: lr.To, Note: "moveFiles",
+		Kind: "move", Target: "file " + p.fileID, From: p.from, To: lr.To, Note: "moveFiles",
 	}, func() error {
-		return a.client.MoveFiles(ctx, []string{pf.ID},
-			stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: basename})
+		return a.client.MoveFiles(ctx, []string{p.fileID},
+			stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: p.basename})
 	}); err != nil {
 		return lr, err
 	}
 
-	lr.Sidecars = a.resolveSidecars(ctx, planned)
+	lr.Sidecars = a.resolveSidecars(ctx, p.sidecars)
 	return lr, nil
 }
 
@@ -773,6 +814,30 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	mr.Kept, mr.KeptPath = chosenFile.ID, chosenFile.Path
 
+	if a.opts.Sidecars == nil {
+		mr.Notes = append(mr.Notes,
+			"sidecars: no library access configured, so subtitles beside a moved file stay where they are")
+	}
+
+	// As for a group of scenes (planLosers): every file is looked at before
+	// the first write, which here is SetPrimaryFile.
+	var plans []filePlan
+	for i := range sc.Files {
+		f := sc.Files[i]
+		if f.ID == chosen {
+			continue
+		}
+		p, err := a.planFile(ctx, f)
+		plans = append(plans, p)
+		if err != nil {
+			for _, p := range plans {
+				mr.Moved = append(mr.Moved, p.report)
+			}
+			mr.Errs = append(mr.Errs, err.Error())
+			return mr
+		}
+	}
+
 	if primary := sc.PrimaryFile(); primary != nil && primary.ID != chosen {
 		if err := a.setPrimary(ctx, sceneID, primary.ID, chosen); err != nil {
 			mr.Errs = append(mr.Errs, err.Error())
@@ -781,17 +846,8 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 		mr.PrimarySet = true
 	}
 
-	if a.opts.Sidecars == nil {
-		mr.Notes = append(mr.Notes,
-			"sidecars: no library access configured, so subtitles beside a moved file stay where they are")
-	}
-
-	for i := range sc.Files {
-		f := sc.Files[i]
-		if f.ID == chosen {
-			continue
-		}
-		moved, err := a.quarantineFile(ctx, f)
+	for _, p := range plans {
+		moved, err := a.quarantineFile(ctx, p)
 		mr.Moved = append(mr.Moved, moved)
 		mr.Bytes += moved.Bytes
 		if err != nil {
@@ -820,34 +876,49 @@ func (a *applier) setPrimary(ctx context.Context, sceneID, from, to string) erro
 	}, func() error { return a.client.SetPrimaryFile(ctx, sceneID, to) })
 }
 
-// quarantineFile is the multifile shape's per-file quarantine move: the same
-// collision-avoiding basename and sidecar handling as a loser scene's
-// quarantine (quarantine), but keyed by file id rather than scene id —
-// several files share one scene here — and with no tag.
-func (a *applier) quarantineFile(ctx context.Context, f stash.File) (MovedFile, error) {
-	basename := a.quarantineName(f.Basename, f.ID)
-	mf := MovedFile{FileID: f.ID, From: f.Path, Bytes: f.Size, To: pathmap.Join(a.opts.QuarantineDir, basename)}
+// filePlan is the multifile shape's loserPlan: one file's move into
+// quarantine, worked out before anything is written.
+type filePlan struct {
+	file     stash.File
+	basename string
+	report   MovedFile
+	sidecars []sidecar.PlannedMove
+}
+
+// planFile plans one multifile file's quarantine: the same collision-avoiding
+// basename and sidecar handling as a loser scene's (planLosers), but keyed by
+// file id rather than scene id — several files share one scene here.
+func (a *applier) planFile(ctx context.Context, f stash.File) (filePlan, error) {
+	p := filePlan{file: f, basename: a.quarantineName(f.Basename, f.ID)}
+	p.report = MovedFile{FileID: f.ID, From: f.Path, Bytes: f.Size, To: pathmap.Join(a.opts.QuarantineDir, p.basename)}
 
 	// Planned BEFORE the video moves: afterwards the source directory no
 	// longer holds the context that tells competing videos apart.
-	planned, err := a.opts.Sidecars.Plan(ctx, f.Path, mf.To)
+	planned, err := a.opts.Sidecars.Plan(ctx, f.Path, p.report.To)
 	if a.watch.Observe(err) {
-		// As for a loser scene (quarantine): not a note to move past.
-		return mf, fmt.Errorf("file %s left where it is: %w", f.ID, err)
+		// As for a loser scene (planLosers): not a note to move past.
+		return p, fmt.Errorf("nothing in this scene was touched — file %s left where it is: %w", f.ID, err)
 	}
 	if err != nil {
-		mf.Notes = append(mf.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
+		p.report.Notes = append(p.report.Notes, fmt.Sprintf("could not inspect sidecars: %v", err))
 	}
+	p.sidecars = planned
+	return p, nil
+}
 
+// quarantineFile is the multifile shape's per-file quarantine move, with no
+// tag: the scene has nothing to distinguish it from any other.
+func (a *applier) quarantineFile(ctx context.Context, p filePlan) (MovedFile, error) {
+	mf := p.report
 	if err := a.do(ctx, ledger.Mutation{
-		Kind: "move", Target: "file " + f.ID, From: f.Path, To: mf.To, Note: "moveFiles",
+		Kind: "move", Target: "file " + p.file.ID, From: p.file.Path, To: mf.To, Note: "moveFiles",
 	}, func() error {
-		return a.client.MoveFiles(ctx, []string{f.ID}, stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: basename})
+		return a.client.MoveFiles(ctx, []string{p.file.ID}, stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: p.basename})
 	}); err != nil {
 		return mf, err
 	}
 
-	mf.Sidecars = a.resolveSidecars(ctx, planned)
+	mf.Sidecars = a.resolveSidecars(ctx, p.sidecars)
 	return mf, nil
 }
 

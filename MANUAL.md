@@ -1299,10 +1299,13 @@ and what they do about a failure depends on what it says:
 
 A stopped run exits with an error naming the reason. Everything it did before
 stopping is in the mutation log and the changes JSON as usual, so `undo` and
-`log` see it; nothing after the stop was touched. In `prune` one invisible
-loser holds its whole group — nothing is merged and nothing deleted — because
-the group's videos are deleted in a single call. Dry runs apply the same rules,
-so the place to find out is before `--commit`.
+`log` see it; nothing after the stop was touched. One invisible loser holds
+its whole group. In `apply` every loser is looked at before the group's first
+write, so the keeper does not take on the metadata of a scene that then stays
+where it was, and no other loser of that group is tagged or moved. In `prune`
+nothing is merged and nothing deleted, because the group's videos are deleted
+in a single call. Dry runs apply the same rules, so the place to find out is
+before `--commit`.
 
 Fix the mount, the connection or `path_map`, confirm with `custodian doctor`,
 and run the command again: it picks up where the stop left it.
