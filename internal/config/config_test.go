@@ -433,6 +433,134 @@ func TestDefaultStashTimeoutLeavesRoomForAScrape(t *testing.T) {
 	}
 }
 
+// The bug this closes: "path_maps:" instead of "path_map:" used to parse
+// clean and leave sidecars.path_map at its default (empty) — exactly the
+// unreachable-library situation, with no error anywhere to explain it.
+func TestLoadRejectsAnUnknownKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	userYAML := `
+stash:
+  url: http://example.test:9999
+sidecars:
+  path_maps:
+    - stash: /data
+      local: /mnt/lib
+`
+	if err := os.WriteFile(path, []byte(userYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected an error for the unknown key path_maps, got nil")
+	}
+	if !strings.Contains(err.Error(), "path_maps") {
+		t.Errorf("error should name the unknown key, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), `"path_map"`) {
+		t.Errorf("error should suggest the nearest valid key path_map, got: %v", err)
+	}
+}
+
+// A typo two levels down (inside sidecars.ssh) is caught the same way as a
+// top-level one — KnownFields recurses, and so must the suggestion.
+func TestLoadRejectsAnUnknownNestedKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	userYAML := `
+stash:
+  url: http://example.test:9999
+sidecars:
+  ssh:
+    hosts: nas.example.test
+`
+	if err := os.WriteFile(path, []byte(userYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected an error for the unknown key ssh.hosts, got nil")
+	}
+	if !strings.Contains(err.Error(), "hosts") || !strings.Contains(err.Error(), `"host"`) {
+		t.Errorf("error should name hosts and suggest host, got: %v", err)
+	}
+}
+
+// A retired top-level key must keep loading exactly as before strict mode —
+// Check (config validate) is where it gets explained, not Load's job to
+// refuse it outright.
+func TestLoadStillAcceptsARetiredKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	userYAML := `
+stash:
+  url: http://example.test:9999
+scoring:
+  path_priority:
+    - /sorted
+`
+	if err := os.WriteFile(path, []byte(userYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load with a retired top-level key: %v", err)
+	}
+	if cfg.Stash.URL != "http://example.test:9999" {
+		t.Errorf("Stash.URL = %q, want it to have loaded despite the retired key", cfg.Stash.URL)
+	}
+}
+
+// Every retired key's own (possibly quite different) shape must never leak
+// into the strict pass — this is the same file TestCheckReportsRetiredKeys...
+// uses, with three retired sections holding nested keys of their own.
+func TestLoadAcceptsEveryRetiredKeysOwnShape(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	userYAML := `
+stash:
+  url: http://example.test:9999
+scoring:
+  path_priority:
+    - /sorted
+apply:
+  scenes:
+    default_action: tag
+merge:
+  history:
+    play_history: true
+orphans:
+  enabled: true
+stash_box_fingerprints:
+  submit: true
+review_policy:
+  flag_metadata_quality_conflict: true
+`
+	if err := os.WriteFile(path, []byte(userYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load with every retired key populated: %v", err)
+	}
+}
+
+// The file `config init` writes, and every example the manual documents,
+// must still load under strict decoding — this is the regression a stray
+// undocumented field in default.yaml itself would trip.
+func TestLoadAcceptsTheEmbeddedDefaults(t *testing.T) {
+	if _, err := Load("/this/file/does/not/exist"); err != nil {
+		t.Fatalf("Load with embedded defaults only: %v", err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := WriteDefault(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load(config init's own file): %v", err)
+	}
+}
+
 func TestStashTimeoutIsConfigurable(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

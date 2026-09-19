@@ -905,7 +905,17 @@ and you do not want to pass `--endpoint` every time. `fss.db` and
 
 `scoring`, `review_policy`, `apply`, `merge`, `orphans` and
 `stash_box_fingerprints` no longer exist. `custodian config validate` names
-each one it finds and what took its place.
+each one it finds and what took its place, and every command still loads a
+config file that has one — that grace is only for these six names.
+
+### Unknown keys
+
+Any other key with no matching field is refused at load time: `sidecars:
+path_maps:` (the mapping typo'd) stops with `unknown key "path_maps" (did
+you mean "path_map"?)` rather than quietly leaving `sidecars.path_map` at
+its default and the library unreachable with nothing to say why. The
+suggestion is by edit distance against the keys valid at that point in the
+file, so a typo two or three characters off still gets named correctly.
 
 ## Safety model
 

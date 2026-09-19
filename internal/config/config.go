@@ -161,7 +161,7 @@ func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := yaml.Unmarshal(data, cfg); err != nil {
+		if err := decodeStrict(data, cfg); err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", path, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
