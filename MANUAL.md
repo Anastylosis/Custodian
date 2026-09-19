@@ -325,8 +325,8 @@ metadata onto the keeper first, so the richer copy loses nothing by losing.
 
 ```
 group 002fb8ae959b… (certain)
-  keeper: 73419 · 4K · 25.6 Mbps · 6.44 GiB · 2025-09-11_Shay.Sights-…_4k.mp4
-  loser:  77765 · 1080p · 12.3 Mbps · 3.10 GiB · 2025-09-11_Shay.Sights-…_1080p.mp4
+  keeper: 73419 · 4K · 25.6 Mbps · 6.44 GiB · 2025-09-11_Some.Performer-…_4k.mp4
+  loser:  77765 · 1080p · 12.3 Mbps · 3.10 GiB · 2025-09-11_Some.Performer-…_1080p.mp4
   tier: 4K vs 1080p → 73419 wins
   reclaimable: 3.10 GiB
 ```
@@ -952,6 +952,34 @@ tmp2/clip_1080p.es.srt   →  Some Performer/2024-01-01_Clip_4k.es.srt  (via cus
 Preserving `.en` / `.es` is what keeps multi-language captions working: a bare
 `<stem>.srt` is filed by Stash as language `00` (unknown), and two
 unknown-language tracks would collide on the same filename.
+
+### `access`
+
+`sidecars.access` says how Custodian reaches the library's files, and every
+command reads it the same way — the chain (`apply`, `prune`, `undo`, `file`),
+`captions` and `doctor`:
+
+| Value | Meaning |
+|---|---|
+| `auto` (or empty) | `ssh` when `sidecars.ssh.host` is set, otherwise `local` |
+| `local` | this machine's filesystem — a mount, a mapped drive, or the NAS itself |
+| `ssh` | SFTP to `sidecars.ssh.host`; a missing host or user is refused at startup |
+| `off` (or `none`) | Custodian does not touch the library's files |
+
+Case and surrounding spaces do not matter. Anything else — `lcoal`, `sftp` —
+is an error naming the value, in every command. A typo is never read as
+`local`: on a workstation that would look for the NAS's folders on the
+workstation's own disk and report a library with no subtitles.
+
+With `off`, videos move without their sidecars, and `captions` — whose whole
+job is moving subtitle files — refuses to run rather than fall back to the
+local disk.
+
+`file` and `captions` open the backend only once they know there is something
+to move, so a run with nothing to do needs no SSH connection. When there is
+work, the connection is made before the confirmation prompt, and a NAS that
+cannot be reached is one error up front. `apply`, `prune` and `undo` connect
+at startup, before the backup and the prompt.
 
 ### `path_map`
 
