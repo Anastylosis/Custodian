@@ -529,11 +529,14 @@ sits in quarantine may then be the last copy, and `prune` says so instead of
 deleting it.
 
 `prune` deletes by file id, so it holds every file to what `apply` logged and
-to what Stash says today. For a scene that held several copies of one file,
-each file it is about to delete must be one the applying run logged a move
-for, must still sit inside the quarantine directory, and must still carry the
-same fingerprints (md5 where Stash has one, oshash and size otherwise) as the
-copy the scene keeps. `apply` makes the same fingerprint comparison before it
+to what Stash says today. The tag is not the whole check: a loser's file must
+be the one the applying run logged a move for, and must still sit inside the
+quarantine directory. A loser that was put back in the library by hand, or
+that holds a different file now, is reported and its group left alone — undo
+the group, or un-tag the scene, to settle it. For a scene that held several
+copies of one file the same two checks apply to each copy, and each must also
+still carry the same fingerprints (md5 where Stash has one, oshash and size
+otherwise) as the copy the scene keeps. `apply` makes the same fingerprint comparison before it
 quarantines them. A file that fails holds its whole group, and the report says
 which file and why. If you ran `apply` with `--quarantine-dir`, pass the same
 value to `prune`.
@@ -570,6 +573,11 @@ apply invocation quarantined — by reading what it wrote to the mutation log.
    different file now occupies it, and move its subtitles with it.
 3. Restore the keeper's recorded pre-union field values, skipping any field
    someone has changed since the apply rather than overwriting it.
+
+A loser whose tag will not come off is left in quarantine, exactly as `apply`
+left it, rather than moved home still marked for deletion. While any loser of
+a group could not be restored the keeper keeps what the union gave it and the
+group stays `quarantined`; fix the cause and run the same `undo` again.
 
 `undo` never adds anything. Only a group still in the `quarantined` verdict
 can be undone; `prune` has already merged and deleted a `reclaimed` one.

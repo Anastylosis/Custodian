@@ -861,3 +861,27 @@ func TestInsideDir(t *testing.T) {
 		}
 	}
 }
+
+// The primary goes back to the file apply took it from only once that file is
+// home: handed back while it sits in quarantine, it is the scene's primary
+// that prune would be asked to delete.
+func TestMultifileUndoKeepsThePrimaryWhenAFileWillNotMoveBack(t *testing.T) {
+	f, c, l, _ := multifileApplied(t, twoFileScene(), "f10b")
+	before := f.writes()
+	f.mu.Lock()
+	f.failOn["moveFiles"] = "destination is not inside a library path"
+	f.mu.Unlock()
+
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
+	if err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	if after := f.writes()[len(before):]; slices.Contains(after, "sceneUpdate") {
+		t.Fatalf("undo writes = %v, want no SetPrimaryFile", after)
+	}
+	g := rep.Multifiles[0]
+	if g.Done || g.PrimaryRestored || !containsSubstring(g.Notes, "primary file was left as apply set it") {
+		t.Errorf("group = %+v, want the primary left alone and the reason noted", g)
+	}
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
+}

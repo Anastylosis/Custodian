@@ -32,6 +32,33 @@ func quarantinedGroup(t *testing.T, l *ledger.Ledger, signature, keeper string, 
 	if err := l.SetOutcome(ctx, signature, ledger.VerdictQuarantined, runID); err != nil {
 		t.Fatalf("SetOutcome: %v", err)
 	}
+	logQuarantine(t, l, runID, keeper, scenes)
+}
+
+// logQuarantine writes the rows apply logs for every loser it quarantines — the
+// tag, and the move of its primary file from the library to where the fixture
+// has it now. Prune deletes only what such a row names.
+func logQuarantine(t *testing.T, l *ledger.Ledger, runID int64, keeper string, scenes []stash.Scene) {
+	t.Helper()
+	ctx := t.Context()
+	for _, sc := range scenes {
+		if sc.ID == keeper {
+			continue
+		}
+		pf := sc.PrimaryFile()
+		for _, m := range []ledger.Mutation{
+			{RunID: runID, Kind: "tag", Target: "scene " + sc.ID, To: DefaultTag},
+			{RunID: runID, Kind: "move", Target: "file " + pf.ID, From: "/data/tmp/" + pf.Basename, To: pf.Path},
+		} {
+			id, err := l.AppendMutation(ctx, m)
+			if err != nil {
+				t.Fatalf("AppendMutation: %v", err)
+			}
+			if err := l.MarkMutation(ctx, id, true, ""); err != nil {
+				t.Fatalf("MarkMutation: %v", err)
+			}
+		}
+	}
 }
 
 // oldQuarantine is the shape every prune test starts from: a group
@@ -58,7 +85,8 @@ func TestPruneDryRunSendsNoMutations(t *testing.T) {
 	if got := f.writes(); len(got) != 0 {
 		t.Errorf("a dry run sent mutations: %v", got)
 	}
-	if kinds := mutationKinds(t, l); len(kinds) != 0 {
+	// The fixture's apply logged a tag and a move; the dry run adds nothing.
+	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"tag", "move"}) {
 		t.Errorf("a dry run wrote to the mutation log: %v", kinds)
 	}
 	if done, _, _, bytes := rep.Counts(); done != 1 || bytes != 2<<30 {
@@ -102,7 +130,7 @@ func TestPruneMergesThenDeletes(t *testing.T) {
 		t.Errorf("deleteFiles ids = %v", del["ids"])
 	}
 
-	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "merge", "delete"}) {
+	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"tag", "move", "backup", "merge", "delete"}) {
 		t.Errorf("mutation log = %v", kinds)
 	}
 	assertVerdict(t, l, sig1, ledger.VerdictReclaimed)
@@ -234,7 +262,7 @@ func TestPruneRecordsAFailedMerge(t *testing.T) {
 	if slices.Contains(f.writes(), "deleteFiles") {
 		t.Error("files were deleted after the merge failed")
 	}
-	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "merge"}) {
+	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"tag", "move", "backup", "merge"}) {
 		t.Errorf("mutation log = %v, want the merge attempt and no delete", kinds)
 	}
 	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
@@ -264,6 +292,8 @@ func TestPruneLimit(t *testing.T) {
 			t.Fatalf("SetOutcome: %v", err)
 		}
 	}
+	logQuarantine(t, l, runID, "10", scenes[:2])
+	logQuarantine(t, l, runID, "20", scenes[2:])
 
 	rep, err := Prune(ctx, c, l, PruneOptions{Limit: 1})
 	if err != nil {
@@ -407,5 +437,76 @@ func TestPruneWithoutASidecarMoverStillDeletes(t *testing.T) {
 	}
 	if g := rep.Groups[0]; len(g.SidecarsRescued) != 0 || len(g.SidecarsDeleted) != 0 {
 		t.Errorf("a nil Sidecars mover reported moves: %+v", g)
+	}
+}
+
+// REBUILD.md §4.4: prune "runs on nothing that was not first logged". The tag
+// alone used to be the whole check, and whatever file the loser held was
+// deleted — here one sitting in the library, at the path it was quarantined
+// from, which is where an undo that failed half way used to leave it.
+func TestPruneDeletesOnlyTheLoggedFileStillInQuarantine(t *testing.T) {
+	inQuarantine := func() stash.Scene {
+		return scene("11", "/data/_quarantine/worse.mp4", 2<<30, withTag(DefaultTag))
+	}
+	for _, tc := range []struct {
+		name   string
+		loser  func() stash.Scene
+		dir    string
+		reason string
+	}{
+		{"moved back to the library", func() stash.Scene {
+			sc := inQuarantine()
+			sc.Files[0].Path = "/data/tmp/worse.mp4"
+			return sc
+		}, "", "/data/tmp/worse.mp4 is not inside /data/_quarantine"},
+		{"a sibling directory that shares the prefix", func() stash.Scene {
+			sc := inQuarantine()
+			sc.Files[0].Path = "/data/_quarantine2/worse.mp4"
+			return sc
+		}, "", "is not inside /data/_quarantine"},
+		{"a different file is the primary now", func() stash.Scene {
+			sc := inQuarantine()
+			sc.Files[0].ID = "f99"
+			return sc
+		}, "", "file f99 is not one the applying run quarantined"},
+		{"another quarantine directory is configured", inQuarantine, "/data/_elsewhere", "is not inside /data/_elsewhere"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c, l := oldQuarantine(t)
+			f.mu.Lock()
+			f.scenes["11"] = tc.loser()
+			f.mu.Unlock()
+
+			rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), QuarantineDir: tc.dir})
+			if err != nil {
+				t.Fatalf("Prune: %v", err)
+			}
+			if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+				t.Fatalf("writes = %v, want the backup only — no merge, no delete", got)
+			}
+			if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, tc.reason) {
+				t.Errorf("group = %+v, want it skipped: %s", g, tc.reason)
+			}
+			assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
+		})
+	}
+}
+
+// A group with no applying run has no log to hold its files to.
+func TestPruneSkipsAGroupWithNoApplyingRun(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	if _, err := l.DB().Exec(`UPDATE mutation_log SET run_id = run_id + 100`); err != nil {
+		t.Fatalf("detaching the log: %v", err)
+	}
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Fatalf("writes = %v, want the backup only", got)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "is not one the applying run quarantined") {
+		t.Errorf("group = %+v", g)
 	}
 }

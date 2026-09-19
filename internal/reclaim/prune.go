@@ -353,10 +353,22 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	return pg
 }
 
-// collectLosers re-reads every loser and checks it still carries the tag. A
-// rescued one aborts the whole group: half a merge is not a state anybody
-// asked for.
+// collectLosers re-reads every loser and decides, for each, whether its file
+// is one prune may delete. A non-empty return holds the whole group: half a
+// merge is not a state anybody asked for.
+//
+// The tag is the operator's say — a loser someone un-tagged has been rescued.
+// It is not the whole check, because prune deletes by file id and the tag says
+// nothing about files: REBUILD.md §4.4 has prune run "on nothing that was not
+// first logged". So the file has to be the one the applying run logged a move
+// for, and has to still sit inside the quarantine directory. A loser put back
+// by hand, one that has taken on another primary file since, or one quarantined
+// under a different configuration is none of prune's business, and says so.
 func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGroup) string {
+	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
+	if err != nil {
+		return err.Error()
+	}
 	for _, id := range g.SceneIDs {
 		if id == g.Keeper {
 			continue
@@ -375,6 +387,14 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 		pf := sc.PrimaryFile()
 		if pf == nil {
 			return fmt.Sprintf("loser %s has no file left", id)
+		}
+		if _, logged := findRow(rows, "move", "file "+pf.ID); !logged {
+			return fmt.Sprintf("loser %s holds %s, and file %s is not one the applying run quarantined — prune deletes only what apply logged",
+				id, pf.Path, pf.ID)
+		}
+		if !insideDir(pf.Path, p.opts.QuarantineDir) {
+			return fmt.Sprintf("loser %s still carries %s but its file %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine (`custodian undo` reverses the group; un-tagging the scene in Stash rescues it)",
+				id, p.opts.Tag, pf.Path, p.opts.QuarantineDir)
 		}
 		pg.Losers = append(pg.Losers, PruneLoser{
 			SceneID: id, FileID: pf.ID, Path: pf.Path, Bytes: pf.Size,

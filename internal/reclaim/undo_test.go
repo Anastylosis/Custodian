@@ -421,3 +421,41 @@ func undoMutationRows(t *testing.T, l *ledger.Ledger) []ledger.Mutation {
 	}
 	return undoRows
 }
+
+// An untag that failed used to be noted and the file moved home regardless.
+// The group then stayed `quarantined` with its loser tagged and sitting in the
+// library — the state prune read as "delete this". Left where it is, the loser
+// is exactly as apply left it, and the undo can simply be run again.
+func TestUndoLeavesTheLoserInQuarantineWhenTheTagWillNotComeOff(t *testing.T) {
+	f, c, l, _ := appliedGroup(t)
+	before := f.writes()
+	f.mu.Lock()
+	f.failOn["bulkSceneUpdate"] = "database is locked"
+	f.mu.Unlock()
+
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
+	if err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	if after := f.writes()[len(before):]; slices.Contains(after, "moveFiles") || slices.Contains(after, "sceneUpdate") {
+		t.Fatalf("undo writes = %v, want neither the file moved nor the keeper restored", after)
+	}
+	lr := rep.Groups[0].Losers[0]
+	if lr.Untagged || lr.MovedBack || !containsSubstring(lr.Errs, "left in quarantine") {
+		t.Errorf("loser = %+v, want it reported and left in quarantine", lr)
+	}
+	loser, _ := f.scene("11")
+	if loser.Files[0].Path != "/data/_quarantine/worse.mp4" || len(loser.Tags) != 1 {
+		t.Errorf("loser = %+v, want it in quarantine and still tagged", loser)
+	}
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
+
+	// The same undo goes through once Stash answers.
+	f.mu.Lock()
+	delete(f.failOn, "bulkSceneUpdate")
+	f.mu.Unlock()
+	rep, err = Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
+	if err != nil || !rep.Groups[0].Done {
+		t.Fatalf("second Undo: %v, group = %+v", err, rep.Groups[0])
+	}
+}

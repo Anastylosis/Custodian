@@ -354,6 +354,15 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 		// still in quarantine.
 		return gr
 	}
+	if len(gr.Errs) > 0 {
+		// Nor around a loser that would not go home. The group stays
+		// `quarantined`, prune will one day merge that loser into the keeper,
+		// and sceneMerge carries no metadata: what the union put on the keeper
+		// is then the only copy of it. Undoing the group again restores it.
+		gr.KeeperNotes = append(gr.KeeperNotes,
+			"the keeper was left as the union left it, because a loser could not be restored — run the undo again once that is fixed")
+		return gr
+	}
 
 	if unionRow, ok := findRow(rows, "union", "scene "+g.Keeper); ok {
 		restored, notes, err := u.restoreKeeper(ctx, g.Keeper, unionRow)
@@ -432,11 +441,15 @@ func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID stri
 		return lr
 	}
 
+	// The tag comes off first, and the file goes nowhere until it has. Moved
+	// home with the tag still on, the loser would sit in the library marked as
+	// something to review and delete, under a group still `quarantined`; left
+	// here it is exactly as apply left it, and the undo can be run again.
 	if err := u.untag(ctx, sceneID, tagRow.To); err != nil {
-		lr.Errs = append(lr.Errs, err.Error())
-	} else {
-		lr.Untagged = true
+		lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", err))
+		return lr
 	}
+	lr.Untagged = true
 
 	if err := u.checkFree(ctx, move.From, sceneID); err != nil {
 		lr.Errs = append(lr.Errs, err.Error())
@@ -605,6 +618,13 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 	}
 	if len(gr.Moved) == 0 {
 		gr.Skipped, gr.Reason = true, "no move mutation logged for this group's files"
+		return gr
+	}
+	if len(gr.Errs) > 0 {
+		// As for a group of scenes: the primary is not handed back to a file
+		// that is still in quarantine, where prune will one day delete it.
+		gr.Notes = append(gr.Notes,
+			"the scene's primary file was left as apply set it, because a file could not be restored — run the undo again once that is fixed")
 		return gr
 	}
 
