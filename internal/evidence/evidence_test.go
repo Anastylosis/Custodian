@@ -543,3 +543,25 @@ func TestRunFailsWhenTheCanonicalsCannotBeRead(t *testing.T) {
 		t.Fatal("Run should fail when the canonical table cannot be read")
 	}
 }
+
+// scan shares the judgement, so it cannot call two scenes with different
+// canonical runtimes `certain` either.
+func TestRunDoesNotCallScenesWithDifferentCanonicalsCertain(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 600, 1_000_000, "h1", sid),
+		fixtureScene("2", 1200, 900_000, "h2", sid),
+	})
+	putCanonical(t, l, "1", "fss", "catalogue", 600)
+	putCanonical(t, l, "2", "fss", "catalogue", 1200)
+
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Certain != 0 || summary.Partial != 0 || summary.Mistag != 1 {
+		t.Errorf("summary = %+v, want one mistag", summary)
+	}
+}

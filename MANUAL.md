@@ -170,7 +170,7 @@ Verdicts:
 | `conflicted` | shared `stash_id`, runtimes disagree — held for review, or for `canon` |
 | `probable` | phash and duration close, metadata corroborating — review only |
 | `partial` | one copy matches the canonical runtime, the other is materially shorter: a clip, a trailer, or one part of a split |
-| `mistag` | neither copy matches canonical, or one is *longer* than canonical. The fix is metadata, not deletion |
+| `mistag` | neither copy matches canonical, one is *longer* than canonical, or the copies' canonical runtimes disagree with each other. The fix is metadata, not deletion |
 | `rejected` | evidence contradicts — different `stash_id`s from the same endpoint. Kept visible: it is a candidate stash-box mis-tag |
 | `dismissed` | you marked it not-a-duplicate |
 
@@ -315,6 +315,18 @@ a canonical runtime:
 - every scene matches canonical → `certain`
 - one matches and the rest are materially shorter → `partial`
 - any scene is *longer* than canonical, or sources disagree → `mistag`
+- the scenes' canonical runtimes disagree *with each other* → `mistag`
+
+That last rule comes first. Each scene is measured against its own canonical,
+and different scenes can have different ones — FSS answers per title, each
+stash-box endpoint has its own entry, a filename group shares no `stash_id` at
+all. A 600 s scene matching a 600 s entry beside a 1,200 s scene matching a
+1,200 s entry is two scenes, each catalogued correctly, not a `certain` pair;
+and one of them falling short of its own unrelated runtime does not make it
+the other's clip. Two canonicals count as one runtime told twice within
+`min(2%, 120s)` — the rule for two stash-box entries, not the trimmed
+threshold: a file can lose an intro, an authority's runtime cannot. The reason
+names both scenes and both runtimes.
 
 A copy within the *trimmed* threshold of canonical — a cut intro or outro —
 counts as the same scene and competes on quality. Beyond it, completeness wins

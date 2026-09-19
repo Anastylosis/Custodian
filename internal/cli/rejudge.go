@@ -26,6 +26,9 @@ an earlier judgement left — that now has a canonical duration for all of its
 scenes (fetched by "custodian canon"): all scenes matching moves a group to
 certain, one matching and the rest shorter moves it to partial, and any scene
 longer than canonical — or sources disagreeing on it — moves it to mistag.
+Before any of that the scenes' canonical runtimes must agree with each other,
+within min(2%, 120s): scenes whose authorities give them different runtimes
+are different scenes, and the group is a mistag naming both.
 
 "custodian scan" makes the same judgement with the canonicals it finds on
 file; rejudge is how runtimes fetched since, or a different threshold, reach

@@ -441,6 +441,8 @@ type sceneJudgement struct {
 //
 //   - a scene whose own canonical rows disagree with each other -> the
 //     whole group is `mistag`, reason "sources disagree";
+//   - two scenes whose canonicals disagree with each other -> `mistag`,
+//     reason naming both scenes and both runtimes (canonicalsDisagree);
 //   - all scenes match -> `certain` (quality decides from here);
 //   - at least one match and every other is shorter -> `partial`;
 //   - any scene longer than its canonical -> `mistag`, reason quoting the
@@ -456,6 +458,13 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 			SceneID: id, Actual: actual, Canon: value, Source: source,
 			Class: classify(actual, value, t),
 		})
+	}
+
+	if a, b, disagree := canonicalsDisagree(judgements); disagree {
+		return ledger.VerdictMistag,
+			fmt.Sprintf("authorities give these scenes different runtimes: scene %s %.0fs (%s) vs scene %s %.0fs (%s)",
+				a.SceneID, a.Canon, orUnknown(a.Source), b.SceneID, b.Canon, orUnknown(b.Source)),
+			judgements
 	}
 
 	anyMatch, anyLonger := false, false
@@ -483,6 +492,48 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 			fmt.Sprintf("scene %s: %.0fs vs canonical %.0fs", worst.SceneID, worst.Actual, worst.Canon),
 			judgements
 	}
+}
+
+// canonicalsDisagree reports the pair of scenes whose canonical runtimes are
+// furthest apart, when any pair is further apart than one scene's runtime
+// told twice could be.
+//
+// Classifying each scene against its own canonical answers "is this file a
+// full copy of what its metadata says it is?". It never asked whether the
+// scenes' metadata says they are the same thing — and different canonicals
+// per scene are normal: FSS answers per title, several stash-box endpoints
+// each have their own entry, and a filename or title_date group shares no
+// stash_id at all. A 600s scene matching a 600s entry beside a 1200s scene
+// matching a 1200s entry is two scenes, each correctly catalogued; called
+// `certain` it cost one of them. With one scene short of its own, unrelated,
+// canonical it came out `partial`, with that scene named the clip.
+//
+// The line is durationsAgree under DefaultTolerance, min(2%, 120s) — the
+// rule resolveConflict holds two stash-box entries to, not Trimmed. REBUILD.md
+// §0 defines the trimmed threshold for a *copy* against its canonical: a
+// file can lose an intro, an authority's runtime cannot, so a real gap
+// between two authorities is a different cut or a different scene. Sharing
+// resolveConflict's rule also means a conflict it settles is never bounced
+// here on the same two numbers. DefaultTolerance rather than the scan's own
+// --tolerance flags, as resolveRejection uses, so `scan` and `rejudge` cannot
+// draw the line differently.
+//
+// The verdict is `mistag` — ledger.VerdictMistag's own words, "the group's
+// canonicals disagree with each other": the fix is looking at the metadata,
+// and `apply` deletes nothing for it.
+func canonicalsDisagree(js []sceneJudgement) (a, b sceneJudgement, disagree bool) {
+	worst := -1.0
+	for i := 0; i < len(js); i++ {
+		for k := i + 1; k < len(js); k++ {
+			if durationsAgree(js[i].Canon, js[k].Canon, DefaultTolerance) {
+				continue
+			}
+			if gap := math.Abs(js[i].Canon - js[k].Canon); gap > worst {
+				worst, a, b, disagree = gap, js[i], js[k], true
+			}
+		}
+	}
+	return a, b, disagree
 }
 
 func allMatch(js []sceneJudgement) bool {

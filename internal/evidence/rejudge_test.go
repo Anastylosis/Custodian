@@ -769,3 +769,144 @@ func TestRejudgeFailsWhenADecisionCannotBeRead(t *testing.T) {
 		t.Fatal("Rejudge should fail when the decision table cannot be read")
 	}
 }
+
+// Each scene was only ever measured against its own canonical. Two scenes
+// that each match a different runtime are the strongest evidence there is
+// that they are different scenes — and they came out `certain`, "matches
+// canonical duration", with one of them headed for quarantine.
+func TestRejudgeDoesNotCallScenesWithDifferentCanonicalsDuplicates(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name           string
+		actualA        float64
+		actualB        float64
+		canonA, canonB float64
+		sourceB        string
+	}{
+		{"each matches its own runtime", 600, 1200, 600, 1200, "stash-box"},
+		{"one matches, the other is short of an unrelated runtime", 600, 300, 600, 1200, "fss"},
+		{"both short of different runtimes", 500, 900, 600, 1200, "stash-box"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTestLedger(t)
+			seedGroup(t, l, "sig-1", Conflicted,
+				fixtureScene("1", tc.actualA, 1_000_000, "h1"),
+				fixtureScene("2", tc.actualB, 900_000, "h2"))
+			putCanonical(t, l, "1", "stash-box", "https://sb", tc.canonA)
+			putCanonical(t, l, "2", tc.sourceB, "https://other", tc.canonB)
+
+			sum, err := Rejudge(ctx, l, DefaultTrimmed)
+			if err != nil {
+				t.Fatalf("Rejudge: %v", err)
+			}
+			if sum.ToCertain != 0 || sum.ToPartial != 0 || sum.ToMistag != 1 {
+				t.Fatalf("summary = %+v, want the group a mistag, never certain or partial", sum)
+			}
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil {
+				t.Fatalf("Groups: %v", err)
+			}
+			g := groups[0]
+			if g.Verdict != ledger.VerdictMistag {
+				t.Fatalf("Verdict = %q, want mistag", g.Verdict)
+			}
+			for _, want := range []string{"scene 1", "scene 2", "600s", "1200s"} {
+				if !strings.Contains(g.Reason, want) {
+					t.Errorf("Reason = %q, want it to name %q", g.Reason, want)
+				}
+			}
+		})
+	}
+}
+
+// One canonical, told twice — by two sources, or by two entries a second
+// apart — is still one canonical: trimmed and partial copies of it are
+// judged exactly as before.
+func TestRejudgeStillJudgesCopiesOfOneCanonicalToldTwice(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name             string
+		actualA, actualB float64
+		canonA, canonB   float64
+		want             string
+	}{
+		{"partial", 1000, 245, 1000, 1010, ledger.VerdictPartial},
+		{"trimmed copies compete on quality", 1000, 975, 1000, 1010, Certain},
+		{"longer than canonical is still a mistag of the old kind", 1000, 1400, 1000, 1010, ledger.VerdictMistag},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTestLedger(t)
+			seedGroup(t, l, "sig-1", Conflicted,
+				fixtureScene("1", tc.actualA, 1_000_000, "h1"),
+				fixtureScene("2", tc.actualB, 900_000, "h2"))
+			putCanonical(t, l, "1", "stash-box", "https://sb", tc.canonA)
+			putCanonical(t, l, "2", "fss", "catalogue", tc.canonB)
+
+			if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+				t.Fatalf("Rejudge: %v", err)
+			}
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil {
+				t.Fatalf("Groups: %v", err)
+			}
+			if groups[0].Verdict != tc.want {
+				t.Fatalf("Verdict = %q (%s), want %q", groups[0].Verdict, groups[0].Reason, tc.want)
+			}
+			if strings.Contains(groups[0].Reason, "different runtimes") {
+				t.Errorf("Reason = %q, want the canonicals treated as agreeing", groups[0].Reason)
+			}
+		})
+	}
+}
+
+// The line between "one canonical told twice" and "two scenes" is the one
+// resolveConflict draws between two stash-box entries: min(2%, 120s).
+func TestJudgeGroupCanonicalAgreementBoundary(t *testing.T) {
+	cases := []struct {
+		name           string
+		canonA, canonB float64
+		want           string
+	}{
+		{"exactly 2% apart agrees", 1000, 980, Certain},
+		{"just past 2% disagrees", 1000, 979, ledger.VerdictMistag},
+		{"the 120s cap binds on a long scene", 7000, 7121, ledger.VerdictMistag},
+		{"120s apart on a long scene agrees", 7000, 7120, Certain},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := ledger.Group{SceneIDs: []string{"1", "2"}}
+			files := map[string]ledger.PrimaryFile{"1": {Duration: tc.canonA}, "2": {Duration: tc.canonB}}
+			canons := map[string][]ledger.Canonical{
+				"1": {{SceneID: "1", Source: "stash-box", Duration: tc.canonA}},
+				"2": {{SceneID: "2", Source: "stash-box", Duration: tc.canonB}},
+			}
+			verdict, reason, _ := judgeGroup(g, files, canons, DefaultTrimmed)
+			if verdict != tc.want {
+				t.Errorf("verdict = %q (%s), want %q", verdict, reason, tc.want)
+			}
+		})
+	}
+}
+
+// With three scenes the reason quotes the pair furthest apart.
+func TestJudgeGroupNamesTheWorstDisagreeingCanonicals(t *testing.T) {
+	g := ledger.Group{SceneIDs: []string{"1", "2", "3"}}
+	files := map[string]ledger.PrimaryFile{"1": {Duration: 600}, "2": {Duration: 700}, "3": {Duration: 1800}}
+	canons := map[string][]ledger.Canonical{
+		"1": {{Source: "stash-box", Duration: 600}},
+		"2": {{Source: "fss", Duration: 700}},
+		"3": {{Source: "stash-box", Duration: 1800}},
+	}
+	verdict, reason, judgements := judgeGroup(g, files, canons, DefaultTrimmed)
+	if verdict != ledger.VerdictMistag {
+		t.Fatalf("verdict = %q, want mistag", verdict)
+	}
+	if !strings.Contains(reason, "scene 1") || !strings.Contains(reason, "scene 3") || strings.Contains(reason, "scene 2") {
+		t.Errorf("reason = %q, want scenes 1 and 3, the pair 1200s apart", reason)
+	}
+	if len(judgements) != 3 {
+		t.Errorf("judgements = %d, want every scene's canonical still recorded as evidence", len(judgements))
+	}
+}
