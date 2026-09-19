@@ -267,21 +267,31 @@ func (l *Ledger) TombstoneUnseen(ctx context.Context, runID int64) (scenes, file
 }
 
 // SceneFile is one live file attached to a scene — what the multifile
-// generator compares to pick which file survives.
+// generator compares, first to decide whether the scene's files are the same
+// bytes at all, then to pick which one survives.
 type SceneFile struct {
 	ID       string
 	Path     string
 	Basename string
 	Size     int64
+	// Oshash and MD5 are empty when Stash reported none for the file. md5 is
+	// only there when the server has calculateMD5 on.
+	Oshash string
+	MD5    string
 }
 
 // MultiFileScenes returns, for every live scene with more than one live
-// file, that scene's files — Stash attaches a re-detected file to an
-// existing scene by oshash/md5, so files sharing a scene are
-// byte-equivalent (REBUILD.md §1.5, "Known Stash behaviours").
+// file, that scene's files with the fingerprints the ledger holds for each.
+//
+// Sharing a scene does not make files byte-equivalent. Stash attaches a
+// re-detected file to an existing scene by oshash/md5 at scan time
+// (REBUILD.md §1.5, "Known Stash behaviours"), and those are copies; but
+// sceneMerge and sceneAssignFile put whatever files they are given on one
+// scene, and those are different encodes as often as not. The fingerprints
+// are here so the caller can tell the two apart.
 func (l *Ledger) MultiFileScenes(ctx context.Context) (map[string][]SceneFile, error) {
 	rows, err := l.db.QueryContext(ctx, `
-		SELECT scene_id, id, path, basename, size
+		SELECT scene_id, id, path, basename, size, oshash, md5
 		FROM file
 		WHERE gone_run IS NULL AND scene_id IN (
 			SELECT scene_id FROM file WHERE gone_run IS NULL GROUP BY scene_id HAVING COUNT(*) > 1
@@ -296,9 +306,11 @@ func (l *Ledger) MultiFileScenes(ctx context.Context) (map[string][]SceneFile, e
 	for rows.Next() {
 		var sceneID string
 		var f SceneFile
-		if err := rows.Scan(&sceneID, &f.ID, &f.Path, &f.Basename, &f.Size); err != nil {
+		var oshash, md5 sql.NullString
+		if err := rows.Scan(&sceneID, &f.ID, &f.Path, &f.Basename, &f.Size, &oshash, &md5); err != nil {
 			return nil, fmt.Errorf("ledger: scanning multi-file scene row: %w", err)
 		}
+		f.Oshash, f.MD5 = oshash.String, md5.String
 		out[sceneID] = append(out[sceneID], f)
 	}
 	return out, rows.Err()

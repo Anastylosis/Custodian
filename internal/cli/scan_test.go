@@ -135,3 +135,50 @@ func TestFormatSummaryReportsCanonicalVerdicts(t *testing.T) {
 		t.Errorf("formatSummary =\n%q\nwant\n%q", got, want)
 	}
 }
+
+func TestFormatSummaryReportsMultifileMismatches(t *testing.T) {
+	got := formatSummary(evidence.Summary{Conflicted: 3, MultifileMismatch: 2})
+	want := "scan\n" +
+		"  certain:     0 (0 B)\n" +
+		"  conflicted:  3 (0 B)\n" +
+		"    of which 2: one scene holding files that are not the same bytes — nothing will be chosen for you; look at them in Stash (`custodian groups --verdict conflicted`)\n" +
+		"  probable:    0 (0 B) — review only, plan does not choose a keeper yet\n" +
+		"  rejected:    0 (0 B)\n" +
+		"  dismissed:   0 (0 B)\n" +
+		"  duration:    0s\n"
+	if got != want {
+		t.Errorf("formatSummary =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The multifile generator ranks files by the configured rules, and the
+// configured quarantine directory is never a filed location.
+func TestBuildGeneratorsGivesMultifileTheConfiguredRules(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Quarantine.Dir = "/data/_quarantine"
+	cfg.Organize.BaseDir = "/data"
+	cfg.Organize.PathTemplate = "{performer}/{title}"
+
+	gens, notes := buildGenerators([]string{"multifile"}, cfg, nil)
+	if len(gens) != 1 || len(notes) != 0 {
+		t.Fatalf("gens = %d, notes = %v, want one generator", len(gens), notes)
+	}
+	mf, ok := gens[0].(evidence.MultifileGenerator)
+	if !ok {
+		t.Fatalf("gens[0] = %T, want evidence.MultifileGenerator", gens[0])
+	}
+	if mf.Rules.Filed == nil {
+		t.Error("Rules.Filed is nil, want organize.Filed from the configured template")
+	}
+	filed := mf.Rules.FiledPredicate()
+	for path, want := range map[string]bool{
+		"/data/Some Performer/clip.mp4": true,
+		"/data/_quarantine/clip.mp4":    false,
+		"/data/tmp3/clip.mp4":           false,
+		"/elsewhere/clip.mp4":           false,
+	} {
+		if got := filed(path); got != want {
+			t.Errorf("filed(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

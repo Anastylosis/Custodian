@@ -9,6 +9,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/evidence"
+	"github.com/Anastylosis/Custodian/internal/keeper"
 	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
 )
@@ -37,6 +38,11 @@ A group whose scenes all have a canonical runtime on file (from "custodian
 canon") is then judged against it exactly as "custodian rejudge" would —
 certain, partial or mistag, under the same trimmed threshold — so a rescan
 never hands a clip back to "plan" as a quality contest.
+
+The multifile generator calls a scene's files duplicates only when their
+fingerprints say they are the same bytes (md5 where Stash computed it, else
+oshash and size). A scene holding files that differ — what a merge leaves
+behind — is held as conflicted, counted on its own line, and never planned.
 
 Every generator but phash reads only what "custodian sync" already mirrored.
 phash calls Stash's own findDuplicateScenes live — read-only, but it needs a
@@ -93,7 +99,7 @@ func buildGenerators(names []string, cfg *config.Config, client *stash.Client) (
 		case "stash_id":
 			gens = append(gens, evidence.StashIDGenerator{})
 		case "multifile":
-			gens = append(gens, evidence.MultifileGenerator{})
+			gens = append(gens, evidence.MultifileGenerator{Rules: multifileRules(cfg)})
 		case "filename":
 			gens = append(gens, evidence.FilenameGenerator{})
 		case "title_date":
@@ -115,6 +121,18 @@ func buildGenerators(names []string, cfg *config.Config, client *stash.Client) (
 	return gens, notes
 }
 
+// multifileRules are the keeper rules the multifile generator ranks a
+// scene's files by: the ones `plan` runs with, plus the configured
+// quarantine directory, which lies inside the library root and would
+// otherwise pass organize.Filed's "is it under the base dir?" as filed.
+func multifileRules(cfg *config.Config) keeper.Rules {
+	rules := keeperRules(cfg)
+	if cfg != nil {
+		rules.QuarantineDir = cfg.Quarantine.Dir
+	}
+	return rules
+}
+
 // formatSummary renders an evidence.Summary as the plain-text lines `scan` prints.
 func formatSummary(s evidence.Summary) string {
 	out := "scan\n"
@@ -130,6 +148,9 @@ func formatSummary(s evidence.Summary) string {
 	}
 	out += fmt.Sprintf("  certain:     %d (%s)\n", s.Certain, confirm.HumanBytes(s.CertainBytes))
 	out += fmt.Sprintf("  conflicted:  %d (%s)\n", s.Conflicted, confirm.HumanBytes(s.ConflictedBytes))
+	if s.MultifileMismatch > 0 {
+		out += fmt.Sprintf("    of which %d: one scene holding files that are not the same bytes — nothing will be chosen for you; look at them in Stash (`custodian groups --verdict conflicted`)\n", s.MultifileMismatch)
+	}
 	if s.Partial > 0 {
 		out += fmt.Sprintf("  partial:     %d (%s) — by canonical runtime: one copy complete, the rest shorter\n", s.Partial, confirm.HumanBytes(s.PartialBytes))
 	}

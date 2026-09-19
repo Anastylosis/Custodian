@@ -116,7 +116,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		case canonUnmeasured:
 			sum.Unjudged++
 			continue
-		case canonMissing, canonUnresolved:
+		case canonMissing, canonUnresolved, canonSingleScene:
 			if !derivedVerdict(g.Verdict) {
 				continue
 			}
@@ -263,6 +263,13 @@ const (
 	// canonUnmeasured: a scene has no live primary file, or one with no
 	// duration — nothing to hold against the canonical.
 	canonUnmeasured
+	// canonSingleScene: the group is one scene — a multifile group. A
+	// canonical runtime can say one scene's metadata is off; it cannot say
+	// whether that scene's files are copies of each other, which is the only
+	// question such a group asks. Judged anyway, a scene matching its own
+	// runtime would make a `certain` of files the generator had just refused
+	// to call the same.
+	canonSingleScene
 )
 
 // canonicalJudgement is judgeAgainstCanonicals' answer. Verdict, Reason and
@@ -282,6 +289,9 @@ type canonicalJudgement struct {
 // every scene's primary file, and classify (judgeGroup). It reads the ledger
 // and writes nothing.
 func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Group, rejected bool, trimmed Trimmed) (canonicalJudgement, error) {
+	if len(g.SceneIDs) < 2 {
+		return canonicalJudgement{State: canonSingleScene}, nil
+	}
 	canons, err := l.Canonicals(ctx, g.SceneIDs)
 	if err != nil {
 		return canonicalJudgement{}, fmt.Errorf("evidence: rejudge: %w", err)

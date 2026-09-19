@@ -487,3 +487,40 @@ func TestReplaceGroupsToleratesARepeatedSceneID(t *testing.T) {
 		t.Errorf("sig-ok SceneIDs = %v, want both", g.SceneIDs)
 	}
 }
+
+// The multifile generator decides whether a scene's files are the same bytes
+// from these, so a fingerprint a file does not carry must read as absent —
+// never as one that happens to equal another file's absent one.
+func TestMultiFileScenesReturnsEachFilesFingerprints(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	runID, err := l.BeginRun(ctx, "full", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.UpsertScenes(ctx, runID, []stash.Scene{{
+		ID: "1", UpdatedAt: "2024-01-01 00:00:00",
+		Files: []stash.File{
+			{ID: "10", Path: "/lib/clip.mp4", Basename: "clip.mp4", Size: 100, Fingerprints: []stash.Fingerprint{
+				{Type: "oshash", Value: "os-a"}, {Type: "md5", Value: "md5-a"}, {Type: "phash", Value: "ph-a"}}},
+			{ID: "9", Path: "/lib/clip.copy.mp4", Basename: "clip.copy.mp4", Size: 100},
+		},
+	}}); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+
+	got, err := l.MultiFileScenes(ctx)
+	if err != nil {
+		t.Fatalf("MultiFileScenes: %v", err)
+	}
+	byID := map[string]SceneFile{}
+	for _, f := range got["1"] {
+		byID[f.ID] = f
+	}
+	if f := byID["10"]; f.Oshash != "os-a" || f.MD5 != "md5-a" || f.Size != 100 {
+		t.Errorf("file 10 = %+v, want oshash os-a, md5 md5-a, size 100", f)
+	}
+	if f := byID["9"]; f.Oshash != "" || f.MD5 != "" {
+		t.Errorf("file 9 = %+v, want no fingerprints", f)
+	}
+}

@@ -70,8 +70,11 @@ func (p Policy) trimmed() Trimmed {
 //
 //   - stash_id_conflict (scenes carry different stash_ids for the same
 //     endpoint) -> rejected, wins over everything else;
-//   - multifile (files within one scene, already byte-equivalent by Stash's
-//     own oshash/md5 attach rule) -> certain, no duration question;
+//   - multifile_mismatch (files within one scene that are not provably the
+//     same bytes) -> conflicted, whatever else the group carries: nothing
+//     about durations or stash_ids makes two different files copies;
+//   - multifile (files within one scene the generator has checked are
+//     byte-equivalent) -> certain, no duration question;
 //   - shared_stash_id -> certain/conflicted, from duration_spread agreement
 //     (phase 2's original rule);
 //   - else -> probable/conflicted from duration_spread agreement — a phash,
@@ -82,6 +85,11 @@ func (p Policy) trimmed() Trimmed {
 func (p Policy) Judge(g *Group) {
 	if reason, ok := stashIDConflictReason(g); ok {
 		g.Verdict = Rejected
+		g.Reason = reason
+		return
+	}
+	if reason, ok := evidenceDetail(g, "multifile_mismatch"); ok {
+		g.Verdict = Conflicted
 		g.Reason = reason
 		return
 	}
@@ -144,8 +152,13 @@ func hasEvidenceKind(g *Group, kind string) bool {
 // stashIDConflictReason returns the Detail of g's stash_id_conflict
 // evidence, if any.
 func stashIDConflictReason(g *Group) (string, bool) {
+	return evidenceDetail(g, "stash_id_conflict")
+}
+
+// evidenceDetail returns the Detail of g's first evidence of the given kind.
+func evidenceDetail(g *Group, kind string) (string, bool) {
 	for _, e := range g.Evidence {
-		if e.Kind == "stash_id_conflict" {
+		if e.Kind == kind {
 			return e.Detail, true
 		}
 	}
@@ -196,6 +209,11 @@ type Summary struct {
 	PartialBytes int64
 	Mistag       int
 	MistagBytes  int64
+
+	// MultifileMismatch counts, among Conflicted, the scenes holding several
+	// files that are not the same bytes — a merge's leftovers, which the
+	// operator has to look at in Stash because no rule here will pick one.
+	MultifileMismatch int
 
 	// Settled counts groups the generators found again that `apply` or
 	// `prune` has already acted on. They are left exactly as the acting run
@@ -393,6 +411,13 @@ func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) error {
 	case "not_duplicate", "dismiss":
 		g.Verdict = Dismissed
 	case "duplicate":
+		// `groups confirm` refuses a one-scene group, so this is a decision
+		// recorded against the signature when it meant something else — the
+		// primary file's oshash, before a merge put a second file beside it.
+		// Confirming two scenes are one says nothing about these two files.
+		if hasEvidenceKind(g, "multifile_mismatch") {
+			return nil
+		}
 		g.Verdict = Certain
 	default:
 		return nil
@@ -415,6 +440,9 @@ func summarize(groups []Group) Summary {
 		case Conflicted:
 			s.Conflicted++
 			s.ConflictedBytes += g.Reclaimable
+			if hasEvidenceKind(&g, "multifile_mismatch") {
+				s.MultifileMismatch++
+			}
 		case Dismissed:
 			s.Dismissed++
 			s.DismissedBytes += g.Reclaimable

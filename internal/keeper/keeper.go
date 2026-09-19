@@ -45,8 +45,12 @@ type Rules struct {
 	StagingPrefixes []string
 	// Filed reports whether path is already filed — the location tiebreak.
 	// Nil means "anywhere". Whatever it answers, a path under a
-	// StagingPrefixes prefix is never filed: see filedPredicate.
+	// StagingPrefixes prefix or inside QuarantineDir is never filed: see
+	// FiledPredicate.
 	Filed func(path string) bool
+	// QuarantineDir is the configured quarantine directory, in the server's
+	// path notation. A file inside it is never filed. Empty means none.
+	QuarantineDir string
 
 	// Eligible restricts Choose's keeper pool to these scene ids — the
 	// completeness rule for a `partial` group (REBUILD.md §4.3):
@@ -108,15 +112,21 @@ func DefaultRules() Rules {
 	}
 }
 
-// filedPredicate is the location rule's effective test: r.Filed, with any
-// path under a StagingPrefixes prefix disqualified whatever r.Filed says.
+// FiledPredicate is the location rule's effective test: r.Filed, with any
+// path under a StagingPrefixes prefix or inside QuarantineDir disqualified
+// whatever r.Filed says. Exported because the multifile generator ranks the
+// files of one scene by the same test Choose ranks scenes by.
 //
 // The composition is the point. A caller-supplied Filed — organize.Filed,
 // which asks only whether the path sits under the library root — calls
 // /data/tmp4/x.mp4 filed, because the staging directories live inside the
 // library too. That made the location rule a no-op for every file in the
-// library and pushed its groups down to the older-scene-id backstop.
-func (r Rules) filedPredicate() func(string) bool {
+// library and pushed its groups down to the older-scene-id backstop. The
+// quarantine directory lives inside the library root for the same reason
+// (moveFiles must be able to reach it, REBUILD.md §4.4), and a file parked
+// there is one custodian put aside to delete: the last copy a tiebreak
+// should prefer.
+func (r Rules) FiledPredicate() func(string) bool {
 	prefixes := r.StagingPrefixes
 	if prefixes == nil {
 		prefixes = DefaultRules().StagingPrefixes
@@ -125,9 +135,23 @@ func (r Rules) filedPredicate() func(string) bool {
 	if under == nil {
 		under = func(string) bool { return true }
 	}
+	quarantine := r.QuarantineDir
 	return func(path string) bool {
-		return under(path) && !hasStagingPrefix(path, prefixes)
+		return under(path) && !hasStagingPrefix(path, prefixes) && !insideDir(path, quarantine)
 	}
+}
+
+// insideDir reports whether p lies inside dir, at a path boundary — so
+// /data/_quarantine2/x is not inside /data/_quarantine. Both are strings in
+// the Stash server's notation, which may be Windows's, so either separator
+// ends a component and neither path/filepath nor path is asked.
+func insideDir(p, dir string) bool {
+	dir = strings.TrimRight(dir, `/\`)
+	if dir == "" || !strings.HasPrefix(p, dir) {
+		return false
+	}
+	rest := p[len(dir):]
+	return strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, `\`)
 }
 
 func filedFunc(stagingPrefixes []string) func(string) bool {
@@ -176,7 +200,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 			}}}
 		}
 	}
-	r.Filed = r.filedPredicate()
+	r.Filed = r.FiledPredicate()
 
 	pool := ids
 	var completeness *Step

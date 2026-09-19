@@ -416,7 +416,7 @@ func TestChooseBitrateStillOutranksCodec(t *testing.T) {
 func TestChooseStagingNeverCountsAsFiledUnderACustomFiled(t *testing.T) {
 	// organize.Filed's shape: everything under the library root is "filed".
 	// The staging directories live inside that root, so without the
-	// composition in filedPredicate this pair tied on location and fell
+	// composition in FiledPredicate this pair tied on location and fell
 	// through to the older-scene-id backstop.
 	underLibrary := func(p string) bool { return strings.HasPrefix(p, "/data/") }
 	files := map[string]ledger.PrimaryFile{
@@ -489,5 +489,56 @@ func TestChooseRefusesAGroupWithASceneMissingItsPrimaryFile(t *testing.T) {
 				t.Fatalf("Steps = %+v, want %+v", got.Steps, want)
 			}
 		})
+	}
+}
+
+// The quarantine directory sits inside the library root, so organize.Filed —
+// "is it under the base dir?" — calls a file parked there filed. It is the
+// one place a file is put to be deleted, and must never win a location
+// tiebreak against a copy in the library proper.
+func TestFiledPredicateNeverCallsTheQuarantineDirectoryFiled(t *testing.T) {
+	cases := []struct {
+		name       string
+		quarantine string
+		path       string
+		want       bool
+	}{
+		{"inside", "/data/_quarantine", "/data/_quarantine/clip.mp4", false},
+		{"nested inside", "/data/_quarantine", "/data/_quarantine/sub/clip.mp4", false},
+		{"trailing slash on the setting", "/data/_quarantine/", "/data/_quarantine/clip.mp4", false},
+		{"a sibling sharing the prefix", "/data/_quarantine", "/data/_quarantine2/clip.mp4", true},
+		{"the library proper", "/data/_quarantine", "/data/Some Performer/clip.mp4", true},
+		{"windows server notation", `D:\lib\_quarantine`, `D:\lib\_quarantine\clip.mp4`, false},
+		{"unset means nothing is quarantine", "", "/data/_quarantine/clip.mp4", true},
+		{"staging still is not filed", "/data/_quarantine", "/data/tmp3/clip.mp4", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := DefaultRules()
+			r.Filed = func(string) bool { return true } // organize.Filed's answer for anything in the library
+			r.QuarantineDir = tc.quarantine
+			if got := r.FiledPredicate()(tc.path); got != tc.want {
+				t.Errorf("FiledPredicate()(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChooseQuarantinedCopyLosesTheLocationTiebreak(t *testing.T) {
+	same := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "hevc", Size: 1_000_000}
+	parked, kept := same, same
+	parked.Path = "/data/_quarantine/clip.mp4"
+	kept.Path = "/data/Some Performer/clip.mp4"
+	files := map[string]ledger.PrimaryFile{"1": parked, "2": kept}
+
+	r := DefaultRules()
+	r.QuarantineDir = "/data/_quarantine"
+	got := Choose(group("1", "2"), files, r)
+	if got.Keeper != "2" {
+		t.Fatalf("Keeper = %q, want 2: scene 1's file is in quarantine, and only the older id favours it", got.Keeper)
+	}
+	last := got.Steps[len(got.Steps)-1]
+	if last.Rule != "location" || last.Detail != "not filed vs filed" {
+		t.Errorf("deciding step = %+v, want location: not filed vs filed", last)
 	}
 }

@@ -158,7 +158,7 @@ all of them, and a policy reads the whole picture.
 |---|---|
 | `stash_id` | two scenes point at the same stash-box entry — near-proof of identity |
 | `phash` | Stash's own `findDuplicateScenes`: perceptual distance plus duration delta |
-| `multifile` | one scene holding several files (Stash attaches those by hash, so they are byte-equivalent) |
+| `multifile` | one scene holding several files whose fingerprints say they are the same bytes |
 | `filename` | structured filenames agree after normalisation |
 | `title_date` | title, date and studio agree; duration corroborates but never decides alone |
 
@@ -175,6 +175,25 @@ Verdicts:
 | `dismissed` | you marked it not-a-duplicate |
 
 Only `certain` and `partial` groups are planned and applied by default.
+
+A scene's files are only called duplicates of each other when they are
+provably the same bytes: the same md5 where Stash computed one
+(`calculateMD5`), otherwise the same oshash and size, with every fingerprint
+the two files share agreeing and at least one shared. Stash's own scan
+attaches a re-detected file by hash, and those pass. A `sceneMerge` — in
+Stash's UI, or `prune`'s when its delete failed afterwards — and
+`sceneAssignFile` put any file on any scene, and those usually do not: they
+are another encode, another cut, or another scene. Such a group is
+`conflicted`, its reason names the two files and the fingerprints that
+differ, `scan` counts it on its own line under `conflicted`, and nothing is
+chosen: no rule here ranks different files of one scene, so neither `plan`
+nor `apply` will touch it. Sort it out in Stash — split the scene, or delete
+the file you do not want — and `sync`.
+
+Among files that *are* the same bytes, the one kept is the filed one (by the
+same test `plan`'s location rule uses — the organize template's base, never
+a staging prefix, never `quarantine.dir`), then the one with a structured
+basename, then the lowest file id.
 
 `partial` and `mistag` come from a canonical runtime, and `scan` reaches them
 itself for every group whose scenes all have one on file: the generators'
@@ -1147,8 +1166,10 @@ none of them are guesses.
 - `sceneMerge` does **not** union scene-level metadata. The caller passes
   `values`, which is why `apply` computes the union itself.
 - Stash attaches a re-scanned file to an existing scene by **oshash/md5
-  only**, never phash — so the several files inside one scene are always
-  byte-equivalent. That is the `multifile` signal.
+  only**, never phash — so files that reach one scene *that way* are
+  byte-equivalent. That is the `multifile` signal. `sceneMerge` and
+  `sceneAssignFile` put files on a scene with no such check, which is why
+  `scan` compares the fingerprints itself before believing it.
 - Cross-scene identical-hash groups cannot persist: Stash folds them into one
   scene at scan time. Only the within-scene case exists.
 - `findDuplicateScenes` is unpaginated. It has to be stream-decoded.
