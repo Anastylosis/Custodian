@@ -125,7 +125,9 @@ sidecars:
   #   auto  — ssh when sidecars.ssh.host is set, otherwise local (default)
   #   local — this machine's filesystem (a mount, a mapped drive, or the NAS itself)
   #   ssh   — over SFTP, for when the library is not mounted here
-  #   off   — disable sidecar handling
+  #   off   — do not touch the library's files: videos move without their
+  #           sidecars, and `captions` refuses to run
+  # Case does not matter. Any other value is an error, never a guess.
   access: auto
 
   # Stash reports paths as seen from inside its own process — usually

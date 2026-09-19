@@ -61,15 +61,26 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	const doctorHint = "%w\n\nRun `custodian doctor` to diagnose, or set sidecars.enabled: false"
+
+	// Lazy: whether there is anything to move is not known yet, and a run
+	// with nothing to move has no business needing the NAS. A setting that
+	// cannot be acted on is still refused here, before anything else.
+	mover, moverCleanup, err := sidecar.Build(ctx, cfg, sidecar.Lazy(), sidecar.WithStash(client))
 	if err != nil {
-		return fmt.Errorf("%w\n\nRun `custodian doctor` to diagnose, or set sidecars.enabled: false", err)
+		return fmt.Errorf(doctorHint, err)
 	}
 	defer moverCleanup()
 
 	plan := organize.BuildApplyPlan(result.Entries)
 	total := len(plan.Moves) + len(plan.Renames)
 	if total > 0 && mover != nil {
+		// Now there is work, so the backend has to be there — for the dry run
+		// too, which would otherwise preview a note per video in place of the
+		// one error that explains them all.
+		if err := mover.Connect(ctx); err != nil {
+			return fmt.Errorf(doctorHint, err)
+		}
 		n, notes := organize.PreviewSidecars(ctx, plan, mover)
 		fmt.Fprintf(out, "\nSidecars to move: %d  (via %s)\n", n, mover.Describe())
 		for _, note := range notes {
@@ -96,6 +107,13 @@ func runFile(cmd *cobra.Command, _ []string) error {
 
 	report, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true})
 	if err != nil {
+		// Execute returns a populated report even when it stops early — the
+		// per-file failures and the STOPPED EARLY line live there. Print it
+		// before the error, as reclaim.go and undo.go do, so a stopped run
+		// does not lose the only record of what did and did not move.
+		if report != nil {
+			_ = organize.PrintApplyReport(out, report)
+		}
 		return err
 	}
 	return organize.PrintApplyReport(out, report)

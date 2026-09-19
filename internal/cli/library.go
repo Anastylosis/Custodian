@@ -2,12 +2,17 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	stash "github.com/Anastylosis/stash-go"
+
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
 
@@ -37,43 +42,22 @@ func localDirCandidate(p string) (string, bool) {
 	return "", false
 }
 
-// openLibraryFS builds the filesystem backend from the sidecars config,
-// ignoring sidecars.enabled: reading the library is a report, and stays
-// available even when automatic sidecar moving is switched off.
-func openLibraryFS(ctx context.Context, cfg *config.Config) (vfs.FS, func(), error) {
-	mode := cfg.Sidecars.Access
-	if mode == "" || mode == "auto" {
-		if cfg.Sidecars.SSH.Host != "" {
-			mode = "ssh"
-		} else {
-			mode = "local"
-		}
+// openLibraryFS opens the library backend for a command that reads the
+// library itself rather than moving sidecars along with a video. It is
+// sidecar.OpenFS — the one reading of sidecars.access — so it ignores
+// sidecars.enabled: that switches off the automatic moving, and reading the
+// library stays available without it. The backend is opened on first use.
+//
+// sidecars.access: off is a refusal here, not a fallback. It says custodian is
+// not to touch the library's files, and a command whose whole job is to do so
+// has nothing it may do; reading this machine's disk instead would look for a
+// NAS's folders where they are not.
+func openLibraryFS(ctx context.Context, cfg *config.Config, client *stash.Client) (vfs.FS, func(), error) {
+	fs, cleanup, err := sidecar.OpenFS(ctx, cfg, sidecar.WithStash(client))
+	if errors.Is(err, sidecar.ErrAccessOff) {
+		return nil, cleanup, fmt.Errorf("%w, and this command has to reach the library's files — set it to auto, local or ssh", err)
 	}
-	switch mode {
-	case "ssh":
-		sc := cfg.Sidecars.SSH
-		conn, err := vfs.NewSSH(ctx, vfs.SSHConfig{
-			Host: sc.Host, Port: sc.Port, User: sc.User,
-			KeyFile:          sc.KeyFile,
-			Passphrase:       osGetenv(sc.PassphraseEnv),
-			Password:         osGetenv(sc.PasswordEnv),
-			KnownHostsFile:   sc.KnownHostsFile,
-			AcceptNewHostKey: sc.AcceptNewHostKey,
-		})
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return conn, func() { _ = conn.Close() }, nil
-	default:
-		return vfs.NewLocal(), func() {}, nil
-	}
-}
-
-func osGetenv(name string) string {
-	if name == "" {
-		return ""
-	}
-	return os.Getenv(name)
+	return fs, cleanup, err
 }
 
 // pathMapper builds the Stash-path → local-path translator from config.

@@ -6,6 +6,8 @@ import (
 	"os"
 	"time"
 
+	stash "github.com/Anastylosis/stash-go"
+
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -95,7 +97,7 @@ type captionsEnv struct {
 	dir   string
 }
 
-func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger) (
+func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client *stash.Client) (
 	env *captionsEnv, cleanup func(), err error,
 ) {
 	out := cmd.OutOrStdout()
@@ -106,7 +108,7 @@ func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 		return nil, cleanup, fmt.Errorf("sidecars.path_map: %w", err)
 	}
 
-	libFS, cleanup, err := openLibraryFS(ctx, cfg)
+	libFS, cleanup, err := openLibraryFS(ctx, cfg, client)
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -129,7 +131,7 @@ func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 	}
 
 	fmt.Fprintln(out, "fetching performer and studio names…")
-	names, err := subs.CreatorNames(ctx, newStashClient(cfg))
+	names, err := subs.CreatorNames(ctx, client)
 	if err != nil {
 		cleanup()
 		return nil, func() {}, err
@@ -200,7 +202,7 @@ func captionsCollectAndMatch(ctx context.Context, cmd *cobra.Command, env *capti
 }
 
 func runCaptionsScan(cmd *cobra.Command, _ []string) error {
-	cfg, l, _, cleanup, err := loadLedgerAndClient(flagCaptionsLedger)
+	cfg, l, client, cleanup, err := loadLedgerAndClient(flagCaptionsLedger)
 	if err != nil {
 		return err
 	}
@@ -209,7 +211,7 @@ func runCaptionsScan(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
-	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l)
+	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l, client)
 	if err != nil {
 		return err
 	}
@@ -244,7 +246,7 @@ func runCaptionsScan(cmd *cobra.Command, _ []string) error {
 }
 
 func runCaptionsApply(cmd *cobra.Command, _ []string) error {
-	cfg, l, _, cleanup, err := loadLedgerAndClient(flagCaptionsLedger)
+	cfg, l, client, cleanup, err := loadLedgerAndClient(flagCaptionsLedger)
 	if err != nil {
 		return err
 	}
@@ -253,7 +255,7 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
-	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l)
+	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l, client)
 	if err != nil {
 		return err
 	}
@@ -286,6 +288,13 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	if !flagCaptionsCommit {
 		fmt.Fprintln(out, "\nDry run. Re-run with --commit to move these.")
 		return nil
+	}
+
+	// The library backend is opened on first use, and reading a local folder
+	// of subtitles never used it. Open it now, so a NAS that cannot be reached
+	// is one error before the prompt rather than a FAIL line per subtitle.
+	if err := sidecar.Connect(ctx, env.libFS); err != nil {
+		return fmt.Errorf("%w\n\nRun `custodian doctor` to diagnose", err)
 	}
 
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{

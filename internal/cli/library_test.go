@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -62,16 +63,6 @@ func TestLocalDirCandidate_ExpandsTilde(t *testing.T) {
 	}
 }
 
-func TestOsGetenv(t *testing.T) {
-	if got := osGetenv(""); got != "" {
-		t.Errorf("osGetenv(\"\") = %q, want empty", got)
-	}
-	t.Setenv("CUSTODIAN_TEST_VAR", "value")
-	if got := osGetenv("CUSTODIAN_TEST_VAR"); got != "value" {
-		t.Errorf("osGetenv = %q, want %q", got, "value")
-	}
-}
-
 func TestPathMapper(t *testing.T) {
 	cfg := &config.Config{
 		Sidecars: config.SidecarsConfig{
@@ -108,7 +99,7 @@ func TestPathMapper_InvalidRuleErrors(t *testing.T) {
 
 func TestOpenLibraryFS_LocalByDefault(t *testing.T) {
 	cfg := &config.Config{}
-	fs, cleanup, err := openLibraryFS(context.Background(), cfg)
+	fs, cleanup, err := openLibraryFS(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("openLibraryFS: %v", err)
 	}
@@ -120,7 +111,7 @@ func TestOpenLibraryFS_LocalByDefault(t *testing.T) {
 
 func TestOpenLibraryFS_ExplicitLocal(t *testing.T) {
 	cfg := &config.Config{Sidecars: config.SidecarsConfig{Access: "local"}}
-	fs, cleanup, err := openLibraryFS(context.Background(), cfg)
+	fs, cleanup, err := openLibraryFS(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("openLibraryFS: %v", err)
 	}
@@ -130,16 +121,46 @@ func TestOpenLibraryFS_ExplicitLocal(t *testing.T) {
 	}
 }
 
-func TestOpenLibraryFS_AutoPicksSSHWhenHostConfigured(t *testing.T) {
-	cfg := &config.Config{Sidecars: config.SidecarsConfig{
-		SSH: config.SidecarSSHConfig{Host: "nas.invalid", User: "me"},
-	}}
-	// No live SSH: this only asserts that "auto" routes to the ssh backend
-	// and surfaces its connection error, rather than silently falling back
-	// to local (which would read the wrong filesystem).
-	_, _, err := openLibraryFS(context.Background(), cfg)
-	if err == nil {
-		t.Fatal("expected a connection error dialing an unreachable host")
+// captions and the chain must read sidecars.access the same way: a spelling
+// that means ssh (or nothing at all) to one may not mean "this machine's disk"
+// to the other. No case here dials — the backend is opened on first use — so
+// the ssh rows are told apart by what they describe.
+func TestOpenLibraryFS_ReadsAccessTheWayTheChainDoes(t *testing.T) {
+	ssh := config.SidecarSSHConfig{Host: "nas.invalid", User: "me"}
+	for _, tc := range []struct {
+		name     string
+		access   string
+		ssh      config.SidecarSSHConfig
+		describe string
+		wantErr  string
+	}{
+		{name: "auto picks ssh when a host is configured", access: "auto", ssh: ssh, describe: "ssh://me@nas.invalid:22"},
+		{name: "empty picks ssh when a host is configured", access: "", ssh: ssh, describe: "ssh://me@nas.invalid:22"},
+		{name: "mixed-case ssh", access: " SSH ", ssh: ssh, describe: "ssh://me@nas.invalid:22"},
+		{name: "mixed-case auto", access: "Auto", ssh: ssh, describe: "ssh://me@nas.invalid:22"},
+		{name: "mixed-case local", access: "Local", ssh: ssh, describe: "local filesystem"},
+		{name: "off is not local", access: "off", wantErr: "sidecars.access is off"},
+		{name: "none is not local", access: "None", wantErr: "sidecars.access is off"},
+		{name: "a typo is not local", access: "lcoal", wantErr: `unknown mode "lcoal"`},
+		{name: "a typo next to a host is not local", access: "shh", ssh: ssh, wantErr: `unknown mode "shh"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Sidecars: config.SidecarsConfig{Access: tc.access, SSH: tc.ssh}}
+			fs, cleanup, err := openLibraryFS(context.Background(), cfg, nil)
+			defer cleanup()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("openLibraryFS(access=%q) = (%v, %v), want an error containing %q", tc.access, fs, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("openLibraryFS(access=%q): %v", tc.access, err)
+			}
+			if got := fs.Describe(); got != tc.describe {
+				t.Errorf("Describe() = %q, want %q", got, tc.describe)
+			}
+		})
 	}
 }
 
