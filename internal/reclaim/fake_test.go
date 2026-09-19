@@ -45,6 +45,10 @@ type fakeStash struct {
 	// tag does not exist yet.
 	tagID     string
 	tagExists bool
+	// tagNames is what the fake knows its tag ids are called, learned from
+	// tagCreate and from a findTags it answered. A real Stash returns a scene's
+	// tags with their names; bulkSceneUpdate carries ids only.
+	tagNames map[string]string
 	// backup is the body served for the backup download: a 100-byte SQLite
 	// header with a zero page count, which VerifySQLite accepts.
 	backupServed bool
@@ -53,9 +57,10 @@ type fakeStash struct {
 func newFakeStash(t *testing.T, scenes ...stash.Scene) (*fakeStash, *stash.Client) {
 	t.Helper()
 	f := &fakeStash{
-		scenes: make(map[string]stash.Scene, len(scenes)),
-		failOn: map[string]string{},
-		tagID:  "tag-1",
+		scenes:   make(map[string]stash.Scene, len(scenes)),
+		failOn:   map[string]string{},
+		tagID:    "tag-1",
+		tagNames: map[string]string{},
 	}
 	for _, sc := range scenes {
 		f.scenes[sc.ID] = sc
@@ -174,10 +179,16 @@ func (f *fakeStash) answer(op string, vars map[string]any) string {
 		if !f.tagExists {
 			return `{"data":{"findTags":{"tags":[]}}}`
 		}
+		f.nameTag(vars["v"])
 		return fmt.Sprintf(`{"data":{"findTags":{"tags":[{"id":%q,"name":"t"}]}}}`, f.tagID)
 	case "findTagsByAlias":
 		return `{"data":{"findTags":{"tags":[]}}}`
 	case "tagCreate":
+		input, _ := vars["input"].(map[string]any)
+		f.nameTag(input["name"])
+		f.mu.Lock()
+		f.tagExists = true // a second run finds the tag the first one made
+		f.mu.Unlock()
 		return fmt.Sprintf(`{"data":{"tagCreate":{"id":%q}}}`, f.tagID)
 	case "sceneUpdate":
 		f.applySceneUpdate(vars)
@@ -206,6 +217,15 @@ func (f *fakeStash) answer(op string, vars map[string]any) string {
 		return `{"data":{"stats":{"scene_count":2}}}`
 	default:
 		return `{"data":{}}`
+	}
+}
+
+// nameTag records what the fake's one tag id is called.
+func (f *fakeStash) nameTag(name any) {
+	if s, ok := name.(string); ok && s != "" {
+		f.mu.Lock()
+		f.tagNames[f.tagID] = s
+		f.mu.Unlock()
 	}
 }
 
@@ -309,7 +329,7 @@ func (f *fakeStash) applyBulkSceneUpdate(vars map[string]any) {
 		case "ADD":
 			for _, tid := range tagIDs {
 				if !hasTagID(sc.Tags, tid) {
-					sc.Tags = append(sc.Tags, stash.Tag{ID: tid})
+					sc.Tags = append(sc.Tags, stash.Tag{ID: tid, Name: f.tagNames[tid]})
 				}
 			}
 		case "REMOVE":

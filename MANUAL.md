@@ -1053,6 +1053,15 @@ memory already are.
 
 Both tag names are configurable under `quarantine`.
 
+The two tags say where a scene stands with Custodian, not what it is, so the
+union never carries them: a loser that is already tagged — its group is being
+retried after a failed move, or it was quarantined under an earlier group —
+hands the keeper every tag but these. A keeper found carrying
+`_custodian_quarantine` has it removed before the union, and the report says
+so: a keeper is by definition not something to review and delete. (Found by
+name, or by id when the tag was renamed in Stash and kept its old name as an
+alias.)
+
 **To review a quarantine:** filter Stash by `_custodian_quarantine`, play what
 you are unsure of, and remove the tag from anything that should stay. `prune`
 skips any group with an un-tagged loser, so an un-tag is a veto — no further

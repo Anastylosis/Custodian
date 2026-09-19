@@ -146,7 +146,10 @@ type applier struct {
 	runID       int64
 	tagID       string
 	mistagTagID string
-	used        map[string]bool
+	// own is custodian's own two tags as Stash knows them, looked up once
+	// (ownTags) so the union can leave them behind.
+	own  *ownTags
+	used map[string]bool
 	// watch reads the sidecar plans' errors across the run: it is what tells
 	// one stale path from a library that is not reachable at all.
 	watch sidecar.Watch
@@ -454,7 +457,16 @@ func (a *applier) scene(ctx context.Context, id string, files map[string]ledger.
 // keeper's before/after values as JSON (REBUILD.md §4.4's Reversal
 // paragraph) — what `custodian undo` reads back to restore them.
 func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash.Scene, gr *GroupReport) error {
-	update, conflicts := stash.Union(*keeper, losers, stash.DefaultUnionPolicy())
+	own, err := a.ownTags(ctx)
+	if err != nil {
+		return err
+	}
+	keeper, err = a.untagKeeper(ctx, own, keeper, gr)
+	if err != nil {
+		return err
+	}
+
+	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
 	fields := unionFields(update)
 	step := &UnionStep{
 		Scene: keeper.ID, Fields: fields,
@@ -484,6 +496,107 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 		Kind: "union", Target: "scene " + keeper.ID,
 		From: string(fromJSON), To: string(toJSON), Note: "sceneUpdate",
 	}, func() error { return a.client.UpdateScene(ctx, update) })
+}
+
+// ownTags is custodian's own two tags as this Stash knows them. A scene's
+// tags are matched by id as well as by name, because EnsureTag settles for an
+// alias: a quarantine tag the operator renamed, keeping the old name as an
+// alias, is still the one apply puts on losers.
+type ownTags struct {
+	quarantineName, mistagName string
+	quarantineID, mistagID     string
+}
+
+// ownTags looks the two tags up once per run. Reads only — a dry run asks too,
+// and a tag that does not exist yet is simply one no scene can carry.
+func (a *applier) ownTags(ctx context.Context) (*ownTags, error) {
+	if a.own != nil {
+		return a.own, nil
+	}
+	own := &ownTags{quarantineName: a.opts.Tag, mistagName: a.opts.MistagTag}
+	for _, t := range []struct {
+		name string
+		id   *string
+	}{{a.opts.Tag, &own.quarantineID}, {a.opts.MistagTag, &own.mistagID}} {
+		id, found, err := a.client.FindTag(ctx, t.name)
+		if err == nil && !found {
+			id, _, err = a.client.FindTagByAlias(ctx, t.name)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reclaim: looking up tag %s: %w", t.name, err)
+		}
+		*t.id = id
+	}
+	a.own = own
+	return own, nil
+}
+
+func (o *ownTags) isQuarantine(t stash.Tag) bool {
+	return (o.quarantineID != "" && t.ID == o.quarantineID) || strings.EqualFold(t.Name, o.quarantineName)
+}
+
+func (o *ownTags) isMistag(t stash.Tag) bool {
+	return (o.mistagID != "" && t.ID == o.mistagID) || strings.EqualFold(t.Name, o.mistagName)
+}
+
+// strippedFrom returns the losers as the union should see them: without
+// custodian's own tags. Those say where a scene stands with custodian, not
+// what it is. A loser carries the quarantine tag whenever its group is tried
+// again — tag() runs before moveFiles, so a failed or timed-out move leaves it
+// tagged — or when a quarantined scene turns up in a new, larger group; and
+// Union's tag policy is Combine, so the keeper would take it: the tag the
+// operator searches Stash for to find what may be deleted.
+func (o *ownTags) strippedFrom(losers []stash.Scene) []stash.Scene {
+	out := make([]stash.Scene, len(losers))
+	for i, sc := range losers {
+		var tags []stash.Tag
+		for _, t := range sc.Tags {
+			if !o.isQuarantine(t) && !o.isMistag(t) {
+				tags = append(tags, t)
+			}
+		}
+		sc.Tags = tags
+		out[i] = sc
+	}
+	return out
+}
+
+// untagKeeper takes the quarantine tag off a keeper that carries it — an
+// earlier run leaked it there, or the scene is another group's loser — and
+// returns the keeper as it then stands, which is what the union's logged
+// before-state is read from: undo restores that state, and must not restore
+// the tag with it. A keeper is by definition not something to review and
+// delete. The mistag tag is left on: it asks for the keeper's metadata to be
+// looked at, which moving its duplicates out of the way does not answer.
+func (a *applier) untagKeeper(ctx context.Context, own *ownTags, keeper *stash.Scene, gr *GroupReport) (*stash.Scene, error) {
+	var remove []string
+	var kept []stash.Tag
+	for _, t := range keeper.Tags {
+		switch {
+		case own.isQuarantine(t):
+			remove = append(remove, t.ID)
+			continue
+		case own.isMistag(t):
+			gr.Notes = append(gr.Notes, fmt.Sprintf(
+				"keeper %s carries %s — left on it: its metadata is still to be reviewed", keeper.ID, a.opts.MistagTag))
+		}
+		kept = append(kept, t)
+	}
+	if len(remove) == 0 {
+		return keeper, nil
+	}
+	gr.Notes = append(gr.Notes, fmt.Sprintf(
+		"keeper %s carries %s, the tag that marks scenes to review and delete — %s from the keeper",
+		keeper.ID, a.opts.Tag, verb(!a.opts.Commit, "removed", "it would be removed")))
+
+	if err := a.do(ctx, ledger.Mutation{
+		Kind: "untag", Target: "scene " + keeper.ID, From: a.opts.Tag, Note: "bulkSceneUpdate REMOVE — the keeper is not quarantined",
+	}, func() error { return a.client.RemoveSceneTags(ctx, remove, keeper.ID) }); err != nil {
+		return nil, err
+	}
+	cleaned := *keeper
+	cleaned.Tags = kept
+	return &cleaned, nil
 }
 
 // loserPlan is one loser's quarantine, worked out in full before anything is

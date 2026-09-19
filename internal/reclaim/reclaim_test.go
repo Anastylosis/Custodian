@@ -901,3 +901,133 @@ func TestAPartialGroupKeepsOnlyACompleteCopy(t *testing.T) {
 		})
 	}
 }
+
+func tagIDsOn(sc stash.Scene) []string {
+	ids := make([]string, 0, len(sc.Tags))
+	for _, t := range sc.Tags {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
+
+// tag() runs before MoveFiles, so a group whose move failed is retried with
+// its loser already tagged — and the union used to carry every loser tag onto
+// the keeper, the quarantine tag included: the very tag searched for in Stash
+// to find what may be deleted.
+func TestARetriedGroupDoesNotTagItsKeeper(t *testing.T) {
+	keeper := scene("10", "/data/keep/best.mp4", 4<<30)
+	loser := scene("11", "/data/tmp/worse.mp4", 2<<30)
+	loser.Tags = []stash.Tag{{ID: "genre-1", Name: "Some Genre"}}
+	scenes := []stash.Scene{keeper, loser}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+
+	f.failOn["moveFiles"] = "destination is not inside a library path"
+	if _, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()}); err != nil {
+		t.Fatalf("first Apply: %v", err)
+	}
+	if stuck, _ := f.scene("11"); !slices.Contains(tagIDsOn(stuck), "tag-1") {
+		t.Fatalf("fixture: the loser should be tagged and unmoved after the failed move: %+v", stuck)
+	}
+	f.mu.Lock()
+	delete(f.failOn, "moveFiles")
+	f.mu.Unlock()
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("second Apply: %v", err)
+	}
+	if !rep.Groups[0].Done {
+		t.Fatalf("group = %+v, want the retry to go through", rep.Groups[0])
+	}
+	kept, _ := f.scene("10")
+	if got := tagIDsOn(kept); !slices.Equal(got, []string{"genre-1"}) {
+		t.Errorf("keeper tags = %v, want the loser's genre tag and never the quarantine tag", got)
+	}
+	if got := rep.Groups[0].Union.After.TagIDs; slices.Contains(got, "tag-1") {
+		t.Errorf("the union's logged after-state holds the quarantine tag: %v", got)
+	}
+}
+
+// Neither of custodian's own tags travels: a loser that sat in a `mistag`
+// group says nothing about the keeper's metadata.
+func TestTheUnionCarriesNeitherOfCustodiansTags(t *testing.T) {
+	keeper := scene("10", "/data/keep/best.mp4", 4<<30)
+	loser := scene("11", "/data/tmp/worse.mp4", 2<<30)
+	loser.Tags = []stash.Tag{
+		{ID: "q-1", Name: "_Custodian_Quarantine"}, // Stash tag names are case-insensitive
+		{ID: "m-1", Name: DefaultMistagTag},
+	}
+	scenes := []stash.Scene{keeper, loser}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if slices.Contains(f.writes(), "sceneUpdate") {
+		t.Errorf("writes = %v, want no union at all — the loser had nothing else to give", f.writes())
+	}
+	if kept, _ := f.scene("10"); len(kept.Tags) != 0 {
+		t.Errorf("keeper tags = %+v, want none", kept.Tags)
+	}
+	if !rep.Groups[0].Done {
+		t.Errorf("group = %+v", rep.Groups[0])
+	}
+}
+
+// A keeper that already carries the quarantine tag — an earlier run leaked it,
+// or the scene is a loser of another group — has it taken off, before the
+// union so the logged before-state does not hold it, and undo cannot put it
+// back.
+func TestAKeeperCarryingTheQuarantineTagHasItRemoved(t *testing.T) {
+	for _, commit := range []bool{true, false} {
+		keeper := scene("10", "/data/keep/best.mp4", 4<<30)
+		keeper.Tags = []stash.Tag{{ID: "genre-1", Name: "Some Genre"}, {ID: "tag-1", Name: DefaultTag}}
+		loser := scene("11", "/data/tmp/worse.mp4", 2<<30)
+		loser.Tags = []stash.Tag{{ID: "genre-2", Name: "Another Genre"}}
+		scenes := []stash.Scene{keeper, loser}
+		f, c := newFakeStash(t, scenes...)
+		l := newLedger(t)
+		seedGroups(t, l, planned{sig1, "10", scenes})
+
+		rep, err := Apply(t.Context(), c, l, Options{Commit: commit, BackupDir: t.TempDir()})
+		if err != nil {
+			t.Fatalf("commit=%v: Apply: %v", commit, err)
+		}
+		g := rep.Groups[0]
+		if !g.Done || !containsSubstring(g.Notes, "keeper 10 carries "+DefaultTag) {
+			t.Fatalf("commit=%v: group = %+v, want it done and the removal noted", commit, g)
+		}
+		if got := g.Union.Before.TagIDs; !slices.Equal(got, []string{"genre-1"}) {
+			t.Errorf("commit=%v: union before-state tags = %v, want the quarantine tag left out so undo never restores it", commit, got)
+		}
+		if !commit {
+			if len(f.writes()) != 0 {
+				t.Errorf("a dry run wrote: %v", f.writes())
+			}
+			continue
+		}
+		rm := f.input(t, "bulkSceneUpdate", 0)["input"].(map[string]any)
+		if ids := toStrings(rm["ids"]); !slices.Equal(ids, []string{"10"}) || rm["tag_ids"].(map[string]any)["mode"] != "REMOVE" {
+			t.Errorf("first bulkSceneUpdate = %v, want the tag REMOVEd from the keeper", rm)
+		}
+		kept, _ := f.scene("10")
+		if got := tagIDsOn(kept); !slices.Equal(got, []string{"genre-1", "genre-2"}) {
+			t.Errorf("keeper tags = %v, want its own and the loser's, without the quarantine tag", got)
+		}
+		if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "untag", "union", "tag", "move"}) {
+			t.Errorf("mutation log = %v", kinds)
+		}
+
+		if _, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true}); err != nil {
+			t.Fatalf("Undo: %v", err)
+		}
+		if kept, _ := f.scene("10"); !slices.Equal(tagIDsOn(kept), []string{"genre-1"}) {
+			t.Errorf("keeper tags after undo = %v, want its own genre tag only", tagIDsOn(kept))
+		}
+	}
+}

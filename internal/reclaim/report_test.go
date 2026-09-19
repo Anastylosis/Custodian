@@ -294,3 +294,22 @@ func TestFetchSkipsAGroupWhoseLosersAllVanished(t *testing.T) {
 		t.Errorf("group = %+v", rep.Groups[0])
 	}
 }
+
+// The union needs to know custodian's own tags to leave them behind. When
+// Stash cannot say, the group stops before its first write rather than union
+// blind.
+func TestTagLookupFailureStopsTheGroupBeforeTheUnion(t *testing.T) {
+	f, c, l := twoSceneGroup(t)
+	f.failOn["findTags"] = "database is locked"
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if g := rep.Groups[0]; g.Done || !containsSubstring(g.Errs, "looking up tag "+DefaultTag) {
+		t.Fatalf("group = %+v", g)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Errorf("writes = %v, want the backup alone", got)
+	}
+}
