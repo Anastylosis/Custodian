@@ -504,6 +504,16 @@ mutation log is untouched. Re-run with --commit to act on this plan.
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
 | `--limit N` | 0 | cap how many groups are acted on |
 
+The quarantine directory is flat, so a loser keeps its own filename there only
+while no other file in it has the same name **without the extension**,
+compared without case: `clip.mkv` arriving beside `clip.mp4` becomes
+`clip_<scene id>.mkv` (`_<file id>` for a copy within one scene, and `_2`,
+`_3`… after that if needed). Subtitles are matched to a video by that stem,
+and two videos sharing one would each read the other's captions as their own.
+Names are checked against everything the mutation log ever moved into
+quarantine and every file the ledger shows there, not only this run. The
+original path is in the log, and `undo` restores it exactly.
+
 A commit run also writes `<backup-name>.changes.json` beside its backup: per
 group, the keeper's pre-union field values, each loser's original path, the
 sidecars moved, and the tag added.

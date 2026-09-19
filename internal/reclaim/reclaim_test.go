@@ -1031,3 +1031,119 @@ func TestAKeeperCarryingTheQuarantineTagHasItRemoved(t *testing.T) {
 		}
 	}
 }
+
+// losersTo lists where every loser of a report was sent, in order.
+func losersTo(rep Report) []string {
+	var tos []string
+	for _, g := range rep.Groups {
+		for _, l := range g.Losers {
+			tos = append(tos, l.To)
+		}
+	}
+	return tos
+}
+
+// The quarantine directory is flat and sidecars are matched by stem, so
+// clip.mp4 and clip.mkv side by side would each read the other's captions as
+// its own. Unique per basename was not unique enough.
+func TestQuarantineNamesAreUniquePerStem(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/a/keep.mp4", 4<<30),
+		scene("11", "/data/a/clip.mp4", 2<<30),
+		scene("20", "/data/b/keep2.mp4", 4<<30),
+		scene("21", "/data/b/Clip.MKV", 1<<30),
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	want := []string{"/data/_quarantine/clip.mp4", "/data/_quarantine/Clip_21.MKV"}
+	if got := losersTo(rep); !slices.Equal(got, want) {
+		t.Errorf("quarantine paths = %v, want %v", got, want)
+	}
+}
+
+// What an earlier run put in quarantine is still there when the next one
+// names its files. The names it had claimed used to be forgotten with it.
+func TestQuarantineNamesAvoidWhatEarlierRunsUsed(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/a/keep.mp4", 4<<30),
+		scene("11", "/data/a/clip.mp4", 2<<30),
+		scene("20", "/data/b/keep2.mp4", 4<<30),
+		scene("21", "/data/b/clip.mkv", 1<<30),
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
+
+	first, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Limit: 1})
+	if err != nil {
+		t.Fatalf("first Apply: %v", err)
+	}
+	if got := losersTo(first); !slices.Equal(got, []string{"/data/_quarantine/clip.mp4"}) {
+		t.Fatalf("first run's quarantine paths = %v", got)
+	}
+
+	// A dry run has to give the same answer a commit would.
+	for _, commit := range []bool{false, true} {
+		second, err := Apply(t.Context(), c, l, Options{Commit: commit, BackupDir: t.TempDir()})
+		if err != nil {
+			t.Fatalf("second Apply (commit=%v): %v", commit, err)
+		}
+		if got := losersTo(second); !slices.Equal(got, []string{"/data/_quarantine/clip_21.mkv"}) {
+			t.Errorf("commit=%v: second run's quarantine paths = %v, want the stem the first run took avoided", commit, got)
+		}
+	}
+}
+
+// A file the ledger shows inside the quarantine directory is in the way too,
+// whoever put it there.
+func TestQuarantineNamesAvoidFilesTheLedgerShowsInQuarantine(t *testing.T) {
+	f, c, l := twoSceneGroup(t) // the loser is /data/tmp/worse.mp4
+	ctx := t.Context()
+	foreign := scene("30", "/data/_quarantine/WORSE.avi", 1<<20)
+	f.mu.Lock()
+	f.scenes["30"] = foreign
+	f.mu.Unlock()
+	runID, err := l.BeginRun(ctx, "incremental", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.UpsertScenes(ctx, runID, []stash.Scene{foreign}); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+
+	rep, err := Apply(ctx, c, l, Options{})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := losersTo(rep); !slices.Equal(got, []string{"/data/_quarantine/worse_11.mp4"}) {
+		t.Errorf("quarantine paths = %v", got)
+	}
+}
+
+func TestQuarantineNames(t *testing.T) {
+	n := newQuarantineNames()
+	n.claim("Taken.mp4")
+	n.claim("twice.mp4")
+	n.claim("twice_7.mp4")
+	for _, tc := range []struct{ basename, id, want string }{
+		{"free.mp4", "1", "free.mp4"},
+		{"free.mp4", "2", "free_2.mp4"},
+		{"FREE.mkv", "3", "FREE_3.mkv"},         // stems compare without case: SMB and macOS shares do
+		{"taken.srt.mp4", "4", "taken.srt.mp4"}, // a longer stem is another stem
+		{"taken.mkv", "5", "taken_5.mkv"},
+		{"twice.mkv", "7", "twice_7_2.mkv"}, // the suffixed name is taken as well
+		{"twice.avi", "7", "twice_7_3.avi"},
+		{"noext", "8", "noext"},
+		{"noext", "9", "noext_9"},
+	} {
+		if got := n.name(tc.basename, tc.id); got != tc.want {
+			t.Errorf("name(%q, %q) = %q, want %q", tc.basename, tc.id, got, tc.want)
+		}
+	}
+}

@@ -120,7 +120,12 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 		return rep, err
 	}
 
-	a := &applier{client: client, l: l, opts: opts, used: map[string]bool{}}
+	names, err := takenQuarantineNames(ctx, l, opts.QuarantineDir)
+	if err != nil {
+		return rep, err
+	}
+
+	a := &applier{client: client, l: l, opts: opts, names: names}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "apply", "")
 		if err != nil {
@@ -137,8 +142,8 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 }
 
 // applier carries the state one Apply run accumulates: the run it logs
-// under, the tags it ensured once, and the quarantine basenames it has
-// already claimed.
+// under, the tags it ensured once, and the quarantine names already claimed —
+// by this run and by every one before it.
 type applier struct {
 	client      *stash.Client
 	l           *ledger.Ledger
@@ -148,8 +153,8 @@ type applier struct {
 	mistagTagID string
 	// own is custodian's own two tags as Stash knows them, looked up once
 	// (ownTags) so the union can leave them behind.
-	own  *ownTags
-	used map[string]bool
+	own   *ownTags
+	names *quarantineNames
 	// watch reads the sidecar plans' errors across the run: it is what tells
 	// one stale path from a library that is not reachable at all.
 	watch sidecar.Watch
@@ -742,17 +747,92 @@ func (a *applier) ensureTag(ctx context.Context) (string, error) {
 }
 
 // quarantineName is the basename a loser's file takes in the quarantine
-// directory, suffixed with the scene id when this run has already claimed
-// that name — two performers' copies of one scene routinely share a
-// filename.
-func (a *applier) quarantineName(basename, sceneID string) string {
-	name := basename
-	if a.used[strings.ToLower(name)] {
-		ext := path.Ext(name)
-		name = strings.TrimSuffix(name, ext) + "_" + sceneID + ext
+// directory: its own, unless the stem is already taken there (quarantineNames).
+func (a *applier) quarantineName(basename, id string) string {
+	if a.names == nil {
+		a.names = newQuarantineNames()
 	}
-	a.used[strings.ToLower(name)] = true
-	return name
+	return a.names.name(basename, id)
+}
+
+// quarantineNames hands out basenames in the quarantine directory, which is
+// flat: every loser from every folder of the library lands in the one place,
+// and two performers' copies of one scene routinely share a filename.
+//
+// A name is unique by STEM, compared without case, not by basename. Sidecars
+// are matched to a video by its stem (internal/sidecar), so clip.mp4 and
+// clip.mkv side by side each read the other's captions as their own: sidecar
+// then treats them as co-owners and, rightly, moves and deletes neither's —
+// which in quarantine means a caption nothing ever settles.
+type quarantineNames struct {
+	stems map[string]bool
+}
+
+func newQuarantineNames() *quarantineNames {
+	return &quarantineNames{stems: map[string]bool{}}
+}
+
+// stemKey is what two names may not share: the basename without its final
+// extension — sidecar's own definition of a stem — lowercased, because SMB and
+// macOS shares compare names without case and sidecar matches that way too.
+func stemKey(basename string) string {
+	return strings.ToLower(strings.TrimSuffix(basename, path.Ext(basename)))
+}
+
+// claim marks a basename's stem as taken.
+func (n *quarantineNames) claim(basename string) {
+	n.stems[stemKey(basename)] = true
+}
+
+// name returns basename if its stem is free, else the first free of
+// <stem>_<id><ext>, <stem>_<id>_2<ext>, … — id being the scene's, or the
+// file's for a multifile group — and claims what it returns. The id alone is
+// not always enough: a scene undone and applied again finds both its plain and
+// its suffixed name in the log.
+func (n *quarantineNames) name(basename, id string) string {
+	ext := path.Ext(basename)
+	stem := strings.TrimSuffix(basename, ext)
+	candidate := basename
+	for i := 1; n.stems[stemKey(candidate)]; i++ {
+		candidate = stem + "_" + id + ext
+		if i > 1 {
+			candidate = fmt.Sprintf("%s_%s_%d%s", stem, id, i, ext)
+		}
+	}
+	n.claim(candidate)
+	return candidate
+}
+
+// takenQuarantineNames is every name the quarantine directory is known to
+// hold or to have held, before this run adds its own: the destination of every
+// move the mutation log records into it, by any run — undone, failed and
+// pruned ones too, since the captions that travelled with those videos may
+// still be there — and every live file the ledger shows inside it, which
+// covers what custodian did not put there. Read from the ledger alone, so a dry
+// run names files exactly as the commit will.
+func takenQuarantineNames(ctx context.Context, l *ledger.Ledger, dir string) (*quarantineNames, error) {
+	names := newQuarantineNames()
+
+	log, err := l.Mutations(ctx, 0)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim: reading the quarantine names earlier runs used: %w", err)
+	}
+	for _, m := range log {
+		if m.Kind == "move" && insideDir(m.To, dir) {
+			names.claim(pathmap.Base(m.To))
+		}
+	}
+
+	live, err := l.LiveFilePaths(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim: reading the files already in quarantine: %w", err)
+	}
+	for p := range live {
+		if insideDir(p, dir) {
+			names.claim(pathmap.Base(p))
+		}
+	}
+	return names, nil
 }
 
 // do sends one write, recording it in the mutation log before it goes and
