@@ -30,6 +30,10 @@ type PlannedMove struct {
 	SrcLocal string
 	DstLocal string
 	Suffix   string
+	// Shared carries Move.Shared through: the co-owning video's basename when
+	// one still shares this sidecar's stem, empty otherwise. Apply and Retire
+	// check it before touching anything.
+	Shared string
 }
 
 // Result records the outcome of applying a set of PlannedMoves.
@@ -164,6 +168,7 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 			SrcLocal: pathmap.Join(srcDirLocal, m.SrcBasename),
 			DstLocal: pathmap.Join(dstDirLocal, m.DstBasename),
 			Suffix:   m.Suffix,
+			Shared:   m.Shared,
 		})
 	}
 	return out, nil
@@ -198,6 +203,13 @@ func (mv *Mover) Apply(ctx context.Context, moves []PlannedMove) Result {
 		return res
 	}
 	for _, m := range moves {
+		if m.Shared != "" {
+			// video.mp4 and video.mkv both suffix-match this sidecar; the
+			// co-owner named here is still in the directory, so the file
+			// stays where it is for whichever of them does not move.
+			res.Skipped = append(res.Skipped, Skip{Move: m, Reason: fmt.Sprintf("shared with %s: stays with the copy that stays", m.Shared)})
+			continue
+		}
 		exists, err := mv.fs.Exists(ctx, m.DstLocal)
 		if err != nil {
 			res.Failed = append(res.Failed, Failure{Move: m, Err: err})
@@ -228,15 +240,22 @@ func (r Result) Total() int { return len(r.Moved) + len(r.Skipped) + len(r.Faile
 
 // Retirement is what Retire settled for one video's companions: the ones that
 // followed the survivor, the ones deleted alongside the video they belonged
-// to, and the ones neither could be done for.
+// to, the ones left alone because a live sibling video still owns them, and
+// the ones neither could be done for.
 type Retirement struct {
 	Rescued []PlannedMove
 	Deleted []PlannedMove
-	Failed  []Failure
+	// Shared holds a sidecar Retire refused to touch: Move.Shared named a
+	// co-owning video still in the directory, so this video being deleted is
+	// not grounds to move or delete a file another live video still needs.
+	Shared []PlannedMove
+	Failed []Failure
 }
 
 // Total returns how many sidecars the retirement accounts for.
-func (r Retirement) Total() int { return len(r.Rescued) + len(r.Deleted) + len(r.Failed) }
+func (r Retirement) Total() int {
+	return len(r.Rescued) + len(r.Deleted) + len(r.Shared) + len(r.Failed)
+}
 
 // DestinationExists reports whether the survivor already holds the caption a
 // planned move would place. It is what lets a dry run show the same split
@@ -262,6 +281,12 @@ func (mv *Mover) DestinationExists(ctx context.Context, m PlannedMove) (bool, er
 // given on Plan: afterwards the source directory no longer distinguishes
 // competing videos.
 //
+// A Shared move is never rescued or deleted here: the co-owning video Plan
+// found is still alive, and "the survivor already has this file" would
+// otherwise read as true for the trivial reason that the sidecar's source and
+// destination are the same physical file. Deleting it would settle this
+// video's departure by taking away the other one's caption.
+//
 // A nil Mover retires nothing and reports nothing.
 func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
 	var r Retirement
@@ -269,6 +294,10 @@ func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
 		return r
 	}
 	for _, m := range moves {
+		if m.Shared != "" {
+			r.Shared = append(r.Shared, m)
+			continue
+		}
 		exists, err := mv.fs.Exists(ctx, m.DstLocal)
 		if err != nil {
 			r.Failed = append(r.Failed, Failure{Move: m, Err: err})

@@ -24,6 +24,17 @@ import (
 // sidecars next to a video and expect them to travel with it.
 var DefaultExtensions = []string{"srt", "ass", "ssa", "vtt", "sub", "idx", "smi"}
 
+// videoExts tells a sibling that is genuinely another VIDEO sharing a stem —
+// a co-owner of the sidecar — from an unrelated companion file that happens
+// to share it too, such as poster art or an .nfo. None of these overlap the
+// sidecar extensions above, so a caption is never misread as a co-owning
+// video.
+var videoExts = map[string]bool{
+	"mp4": true, "mkv": true, "avi": true, "wmv": true, "mov": true, "m4v": true,
+	"webm": true, "flv": true, "mpg": true, "mpeg": true, "ts": true, "vob": true,
+	"m2ts": true, "rm": true, "divx": true,
+}
+
 // Move describes one sidecar that must follow its video.
 type Move struct {
 	// SrcBasename is the sidecar's current basename (no directory).
@@ -34,6 +45,13 @@ type Move struct {
 	// Preserving this is what keeps multi-language captions working: a
 	// video.en.srt must stay <newstem>.en.srt, not collapse to <newstem>.srt.
 	Suffix string
+	// Shared names the co-owning sibling video — same stem, case-insensitive,
+	// different extension — when one still sits in the directory. video.mp4
+	// and video.mkv both suffix-match video.en.srt equally; neither is more
+	// specific than the other, so the file belongs to whichever of them
+	// stays. A Move with Shared set must never be moved or deleted: only
+	// reported. Empty when the sidecar has a single, exclusive owner.
+	Shared string
 }
 
 // stemOf strips the final extension from a basename.
@@ -110,6 +128,13 @@ func IsSidecarOf(videoBasename, candidate string, exts []string) (string, bool) 
 // more specific stem. Without this check, moving Foo.mp4 would steal the other
 // video's subtitle. Sidecars whose best owner is a different video are skipped.
 //
+// A sibling VIDEO with the identical stem — Foo.mp4 beside Foo.mkv — is
+// neither longer nor shorter, so it is not a rival with a stronger claim: it
+// is a co-owner. Every sidecar Foo.mp4 would otherwise claim is equally
+// Foo.mkv's, so it is still returned (callers report it) but marked Shared
+// with the co-owner's name, which tells Apply and Retire never to move or
+// delete it — only the video that stays keeps the file.
+//
 // Results are sorted by source basename so output and tests are deterministic.
 func Plan(srcVideo, dstVideo string, siblings []string, exts []string) []Move {
 	srcStem := stemOf(srcVideo)
@@ -122,6 +147,7 @@ func Plan(srcVideo, dstVideo string, siblings []string, exts []string) []Move {
 	// sidecar. We only need stems longer than ours: a shorter stem can never
 	// be a more specific owner.
 	var rivals []string
+	var coOwner string
 	for _, s := range siblings {
 		if strings.EqualFold(s, srcVideo) {
 			continue
@@ -130,8 +156,13 @@ func Plan(srcVideo, dstVideo string, siblings []string, exts []string) []Move {
 			continue // it's a sidecar, not a rival video
 		}
 		st := stemOf(s)
-		if len(st) > len(srcStem) && strings.HasPrefix(strings.ToLower(st), strings.ToLower(srcStem)) {
+		switch {
+		case len(st) > len(srcStem) && strings.HasPrefix(strings.ToLower(st), strings.ToLower(srcStem)):
 			rivals = append(rivals, st)
+		case coOwner == "" && len(st) == len(srcStem) && strings.EqualFold(st, srcStem) && videoExts[normExt(path.Ext(s))]:
+			// The video extension check keeps an unrelated same-stem file —
+			// poster art, an .nfo — from being read as a co-owning video.
+			coOwner = s
 		}
 	}
 
@@ -148,6 +179,7 @@ func Plan(srcVideo, dstVideo string, siblings []string, exts []string) []Move {
 			SrcBasename: s,
 			DstBasename: dstStem + suffix,
 			Suffix:      suffix,
+			Shared:      coOwner,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SrcBasename < out[j].SrcBasename })

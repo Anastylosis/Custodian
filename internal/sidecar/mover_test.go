@@ -391,6 +391,76 @@ func TestMover_RetireIgnoresAVanishedSource(t *testing.T) {
 	}
 }
 
+// Apply must never move a sidecar two same-stem videos both claim: the copy
+// that stays needs it exactly where it is.
+func TestMover_ApplyNeverMovesASharedSidecar(t *testing.T) {
+	fs := vfs.NewMem(
+		"/mnt/lib/Performer/video.mp4",
+		"/mnt/lib/Performer/video.mkv",
+		"/mnt/lib/Performer/video.en.srt",
+	)
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	ctx := context.Background()
+
+	// video.mp4 is being quarantined; video.mkv (the keeper) stays right
+	// where it is, in the same directory, while Plan runs.
+	moves, err := mv.Plan(ctx, "/data/Performer/video.mp4", "/data/_quarantine/video.mp4")
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(moves) != 1 || moves[0].Shared != "video.mkv" {
+		t.Fatalf("Plan = %+v, want one move shared with video.mkv", moves)
+	}
+
+	res := mv.Apply(ctx, moves)
+	if len(res.Moved) != 0 || len(res.Skipped) != 1 {
+		t.Fatalf("Apply = moved:%d skipped:%d failed:%d, want 0 moved, 1 skipped",
+			len(res.Moved), len(res.Skipped), len(res.Failed))
+	}
+	if !fs.Files["/mnt/lib/Performer/video.en.srt"] {
+		t.Error("the shared caption was moved away from the video that stays")
+	}
+	if fs.Files["/mnt/lib/_quarantine/video.en.srt"] {
+		t.Error("the shared caption followed the quarantined video")
+	}
+}
+
+// The exact bug this fixes: prune settling a quarantined video's sidecars
+// must not delete a caption a live sibling video still needs, just because
+// checking "does the survivor already have this" is trivially true when the
+// source and destination are the same file.
+func TestMover_RetireNeverDeletesASharedSidecar(t *testing.T) {
+	fs := vfs.NewMem(
+		"/mnt/lib/Performer/video.mp4", // about to be deleted (prune)
+		"/mnt/lib/Performer/video.mkv", // the keeper, still right there
+		"/mnt/lib/Performer/video.en.srt",
+	)
+	mv := newTestMover(t, fs, []pathmap.Rule{{StashPrefix: "/data", LocalPrefix: "/mnt/lib"}})
+	ctx := context.Background()
+
+	// Plan while video.mp4 and its sidecar are still beside the keeper — the
+	// only moment the co-owner is visible, per Plan's own contract.
+	moves, err := mv.Plan(ctx, "/data/Performer/video.mp4", "/data/Performer/video.mkv")
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(moves) != 1 || moves[0].Shared != "video.mkv" {
+		t.Fatalf("Plan = %+v, want one move shared with video.mkv", moves)
+	}
+
+	r := mv.Retire(ctx, moves)
+	if len(r.Shared) != 1 || len(r.Rescued) != 0 || len(r.Deleted) != 0 || len(r.Failed) != 0 {
+		t.Fatalf("Retire = rescued:%d deleted:%d shared:%d failed:%d, want 1 shared and nothing else",
+			len(r.Rescued), len(r.Deleted), len(r.Shared), len(r.Failed))
+	}
+	if r.Total() != 1 {
+		t.Errorf("Total() = %d, want 1", r.Total())
+	}
+	if !fs.Files["/mnt/lib/Performer/video.en.srt"] {
+		t.Fatal("the caption was deleted, orphaning the video that stays")
+	}
+}
+
 // countingFS wraps Mem and counts Exists calls, so a test can pin that the
 // visibility check costs nothing when the listing already shows the video.
 type countingFS struct {
