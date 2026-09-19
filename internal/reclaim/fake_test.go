@@ -41,6 +41,13 @@ type fakeStash struct {
 	calls  []call
 	// failOn makes the named operation answer with a GraphQL error.
 	failOn map[string]string
+	// failNth fails only the nth call (from 1) to the named operation: what a
+	// group that breaks part-way through needs, where failOn breaks it whole.
+	failNth map[string]int
+	seen    map[string]int
+	// onCall runs before the nth call (from 1) to an operation is answered,
+	// outside the lock — a test's moment to cancel the context mid-write.
+	onCall func(op string, n int)
 	// tagID is what findTags/tagCreate answer with; empty findTags means the
 	// tag does not exist yet.
 	tagID     string
@@ -59,6 +66,8 @@ func newFakeStash(t *testing.T, scenes ...stash.Scene) (*fakeStash, *stash.Clien
 	f := &fakeStash{
 		scenes:   make(map[string]stash.Scene, len(scenes)),
 		failOn:   map[string]string{},
+		failNth:  map[string]int{},
+		seen:     map[string]int{},
 		tagID:    "tag-1",
 		tagNames: map[string]string{},
 	}
@@ -133,8 +142,17 @@ func (f *fakeStash) serve(w http.ResponseWriter, r *http.Request) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, call{Op: op, Input: req.Variables})
+	f.seen[op]++
+	n := f.seen[op]
 	msg, fail := f.failOn[op]
+	if nth, ok := f.failNth[op]; ok && nth == n {
+		msg, fail = fmt.Sprintf("call %d to %s failed", n, op), true
+	}
+	hook := f.onCall
 	f.mu.Unlock()
+	if hook != nil {
+		hook(op, n)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if fail {

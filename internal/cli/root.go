@@ -2,9 +2,14 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -129,4 +134,57 @@ func setupLogger(w io.Writer, verbose int) {
 		Level: level,
 	})
 	slog.SetDefault(slog.New(handler))
+}
+
+// notifyContext is signal.NotifyContext, held in a variable so a test can
+// deliver the "signal" itself.
+var notifyContext = signal.NotifyContext
+
+// interruptible returns the context a command that writes to Stash runs under:
+// cancelled by the first SIGINT or SIGTERM, which the run observes BETWEEN
+// writes — the one in flight finishes and is logged, nothing is sent after it,
+// and the command prints its report of what was done. A killed apply is
+// otherwise a group half moved and a mutation row that says neither way.
+//
+// It is called by the command, around the run and after its YES prompt, rather
+// than installed once for the whole process: a handler swallows the signal, so
+// on a command that does not watch its context — or one still waiting at the
+// prompt — Ctrl-C would stop doing anything at all. For the same reason the
+// handler is released as soon as it has fired: a second Ctrl-C kills custodian
+// the ordinary way, and the write then in flight shows as PENDING in the log.
+//
+// The returned func releases the handler; defer it.
+func interruptible(cmd *cobra.Command) (context.Context, context.CancelFunc) {
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, stop := notifyContext(parent, os.Interrupt, syscall.SIGTERM)
+
+	finished := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			// release closes finished before it cancels, so a context that is
+			// done for that reason is told from one a signal cancelled.
+			select {
+			case <-finished:
+				return
+			default:
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(),
+				"\ninterrupted — finishing the write in flight, then stopping and reporting what was done."+
+					"\nPress Ctrl-C again to kill custodian outright; that write would then show as PENDING in `custodian log`.")
+			stop()
+		case <-finished:
+		}
+	}()
+
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			close(finished)
+			stop()
+		})
+	}
 }

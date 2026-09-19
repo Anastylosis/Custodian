@@ -25,26 +25,41 @@ type UndoOptions struct {
 	RunID int64
 	// Commit sends the mutations. Without it nothing is written anywhere.
 	Commit bool
+	// QuarantineDir is the directory apply moved the files into, in the
+	// server's path notation. Undo restores nothing INTO it, and it is how a
+	// quarantine move is told from any other in the mutation log.
+	QuarantineDir string
 	// Sidecars moves subtitles back beside a restored video; nil skips them
 	// and says so per loser.
 	Sidecars *sidecar.Mover
 }
 
+func (o UndoOptions) withDefaults() UndoOptions {
+	if o.QuarantineDir == "" {
+		o.QuarantineDir = DefaultQuarantineDir
+	}
+	return o
+}
+
 // UndoReport is what one Undo run did, or would have done.
 type UndoReport struct {
-	DryRun     bool
-	RunID      int64
-	Groups     []UndoGroupReport
-	Multifiles []MultifileUndoReport
+	DryRun        bool
+	RunID         int64
+	QuarantineDir string
+	Groups        []UndoGroupReport
+	Multifiles    []MultifileUndoReport
 }
 
 // UndoGroupReport is one group's reversal: the keeper fields restored, each
 // loser untagged and moved back, and the verdict it returned to.
 type UndoGroupReport struct {
-	Signature       string
-	Keeper          string
-	Skipped         bool
-	Reason          string
+	Signature string
+	Keeper    string
+	Skipped   bool
+	Reason    string
+	// Notes are about the group as a whole — that it was never on record as
+	// quarantined, say.
+	Notes           []string
 	KeeperFields    []string
 	KeeperNotes     []string
 	Losers          []UndoLoserReport
@@ -130,7 +145,8 @@ func (r UndoReport) Summary() string {
 // String renders the report as the plain text `custodian undo` prints.
 func (r UndoReport) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "=== custodian undo (%s) ===\n\n", mode(r.DryRun))
+	fmt.Fprintf(&b, "=== custodian undo (%s) ===\n", mode(r.DryRun))
+	fmt.Fprintf(&b, "quarantine: %s\n\n", r.QuarantineDir)
 
 	for _, g := range r.Groups {
 		writeUndoGroup(&b, g, r.DryRun)
@@ -160,10 +176,17 @@ func writeUndoGroup(b *strings.Builder, g UndoGroupReport, dryRun bool) {
 		fmt.Fprintf(b, "  SKIPPED: %s\n\n", g.Reason)
 		return
 	}
+	for _, n := range g.Notes {
+		fmt.Fprintf(b, "  note:    %s\n", n)
+	}
 	for _, l := range g.Losers {
 		fmt.Fprintf(b, "  loser %s\n", l.SceneID)
-		fmt.Fprintf(b, "    untag:   %s\n", verb(dryRun, "removed", "would remove"))
-		fmt.Fprintf(b, "    move:    %s → %s\n", l.From, l.To)
+		if l.Untagged {
+			fmt.Fprintf(b, "    untag:   %s\n", verb(dryRun, "removed", "would remove"))
+		}
+		if l.To != "" {
+			fmt.Fprintf(b, "    move:    %s → %s\n", l.From, l.To)
+		}
 		for _, s := range l.Sidecars {
 			note := s.Note
 			if note == "" && !s.Done {
@@ -203,7 +226,9 @@ func writeMultifileUndo(b *strings.Builder, g MultifileUndoReport, dryRun bool) 
 	}
 	for _, m := range g.Moved {
 		fmt.Fprintf(b, "  file %s\n", m.FileID)
-		fmt.Fprintf(b, "    move:    %s → %s\n", m.From, m.To)
+		if m.To != "" {
+			fmt.Fprintf(b, "    move:    %s → %s\n", m.From, m.To)
+		}
 		for _, s := range m.Sidecars {
 			note := s.Note
 			if note == "" && !s.Done {
@@ -237,10 +262,12 @@ func writeMultifileUndo(b *strings.Builder, g MultifileUndoReport, dryRun bool) 
 	b.WriteString("\n")
 }
 
-// Undo reverses a live `quarantined` group's apply: untags each loser, moves
-// its file and sidecars back, and restores the keeper's recorded pre-union
-// values — read from the mutation log the applying run wrote, never from
-// Stash's current state. Dry-run default.
+// Undo reverses what apply did to a group: untags each loser, moves its file
+// and sidecars back, and restores the keeper's recorded pre-union values —
+// read from the mutation log, never from Stash's current state, and from the
+// rows the log actually holds rather than the ones a finished apply would have
+// left: a group apply broke off part-way is undone as far as it was done.
+// Dry-run default.
 func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts UndoOptions) (UndoReport, error) {
 	if client == nil || l == nil {
 		return UndoReport{}, errors.New("reclaim: a Stash client and a ledger are both required")
@@ -248,8 +275,9 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 	if (opts.Signature == "") == (opts.RunID == 0) {
 		return UndoReport{}, errors.New("reclaim: Undo needs exactly one of Signature or RunID")
 	}
+	opts = opts.withDefaults()
 
-	rep := UndoReport{DryRun: !opts.Commit}
+	rep := UndoReport{DryRun: !opts.Commit, QuarantineDir: opts.QuarantineDir}
 
 	groups, err := undoGroups(ctx, l, opts)
 	if err != nil {
@@ -260,6 +288,9 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 	}
 
 	u := &undoer{client: client, l: l, opts: opts}
+	if u.log, err = mutationHistory(ctx, l); err != nil {
+		return rep, err
+	}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "undo", "")
 		if err != nil {
@@ -270,8 +301,9 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 
 	for _, g := range groups {
 		// Asked before every group: once the library backend is gone, or
-		// plainly not there, the next video must not move.
-		if u.watch.Stopped() != nil {
+		// plainly not there, the next video must not move. Nor is a group
+		// started once the run has been interrupted.
+		if u.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		if IsMultifileGroup(g) {
@@ -281,12 +313,12 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 		rep.Groups = append(rep.Groups, u.group(ctx, g))
 	}
 	if u.runID != 0 {
-		_ = l.FinishRun(ctx, u.runID, ledger.RunSummary{Notes: rep.Summary()})
+		_ = l.FinishRun(context.WithoutCancel(ctx), u.runID, ledger.RunSummary{Notes: rep.Summary()})
 	}
 	if stop := u.watch.Stopped(); stop != nil {
 		return rep, fmt.Errorf("reclaim: undo stopped early: %w", stop)
 	}
-	return rep, nil
+	return rep, interruptedRun(ctx, "undo")
 }
 
 func undoGroups(ctx context.Context, l *ledger.Ledger, opts UndoOptions) ([]ledger.Group, error) {
@@ -307,6 +339,16 @@ func undoTarget(opts UndoOptions) string {
 	return fmt.Sprintf("run %d", opts.RunID)
 }
 
+// mutationHistory is the whole mutation log, oldest first.
+func mutationHistory(ctx context.Context, l *ledger.Ledger) ([]ledger.Mutation, error) {
+	log, err := l.Mutations(ctx, 0)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim: reading the mutation log: %w", err)
+	}
+	slices.Reverse(log)
+	return log, nil
+}
+
 // undoer carries the state one Undo run accumulates: the run it logs under
 // and the quarantine tag id it has already resolved.
 type undoer struct {
@@ -315,9 +357,97 @@ type undoer struct {
 	opts   UndoOptions
 	runID  int64
 	tagID  string
+	// log is the whole mutation log, oldest first. Undo used to read only the
+	// rows of a group's applying run, which is the last run to have finished
+	// the group and not always the one that moved its files: a ledger from
+	// before apply recorded part-way groups can hold a second apply's move,
+	// which starts inside quarantine, as the only one in that run.
+	log []ledger.Mutation
 	// watch reads the sidecar plans' errors across the run, as Apply's does.
 	watch sidecar.Watch
 }
+
+// pending returns the rows of kind logged against target that nothing has
+// reversed yet: those after the target's last "undo:<kind>" row that succeeded.
+// A scene quarantined, undone, re-filed and quarantined again has two lives in
+// the log, and only the current one says where its file belongs.
+func (u *undoer) pending(kind, target string) []ledger.Mutation {
+	var out []ledger.Mutation
+	for _, m := range u.log {
+		if m.Target != target {
+			continue
+		}
+		switch m.Kind {
+		case kind:
+			out = append(out, m)
+		case "undo:" + kind:
+			if m.OK != nil && *m.OK {
+				out = nil
+			}
+		}
+	}
+	return out
+}
+
+// quarantineMoves is pending("move") narrowed to moves INTO quarantine.
+// `custodian file` logs the same kind against the same target for an ordinary
+// rename, so the destination is what tells them apart — except in the group's
+// own applying run, which logs nothing else and may have run under another
+// --quarantine-dir than this undo was given.
+func (u *undoer) quarantineMoves(g ledger.Group, fileID string) []ledger.Mutation {
+	var out []ledger.Mutation
+	for _, m := range u.pending("move", "file "+fileID) {
+		if (g.AppliedRun != 0 && m.RunID == g.AppliedRun) || insideDir(m.To, u.opts.QuarantineDir) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// origin is where a file was before apply first moved it: the From of the
+// EARLIEST pending quarantine move that does not itself start inside
+// quarantine. A later row's From is only where an earlier one left the file.
+// No such row means the log does not know where the file belongs, and the
+// caller refuses — a restore never lands inside the quarantine directory.
+func (u *undoer) origin(moves []ledger.Mutation) (string, bool) {
+	for _, m := range moves {
+		if m.From != "" && !insideDir(m.From, u.opts.QuarantineDir) {
+			return m.From, true
+		}
+	}
+	return "", false
+}
+
+// neverMoved reports that the file is not in quarantine and no pending move
+// for it is known to have succeeded: the move apply logged failed, and there is
+// nothing to bring back.
+func (u *undoer) neverMoved(filePath string, moves []ledger.Mutation) bool {
+	if insideDir(filePath, u.opts.QuarantineDir) {
+		return false
+	}
+	for _, m := range moves {
+		if m.OK != nil && *m.OK {
+			return false
+		}
+	}
+	return true
+}
+
+// rowsIn returns the rows of kind against target logged under any of runs,
+// NEWEST first — the order to reverse them in.
+func (u *undoer) rowsIn(runs map[int64]bool, kind, target string) []ledger.Mutation {
+	var out []ledger.Mutation
+	for i := len(u.log) - 1; i >= 0; i-- {
+		if m := u.log[i]; m.Kind == kind && m.Target == target && runs[m.RunID] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// notRecordedNote is said of a group undo reverses although the ledger never
+// put it on record as quarantined.
+const notRecordedNote = "this group was never put on record as quarantined — an apply was broken off part-way through it; undoing what the mutation log shows it did"
 
 // group reverses one candidate group, in the order REBUILD.md §4.4's
 // Reversal paragraph lists: untag, move, sidecars — then, last, the keeper's
@@ -325,26 +455,30 @@ type undoer struct {
 func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 	gr := UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper}
 
-	if g.Verdict != ledger.VerdictQuarantined {
+	stranded := u.strandedScenes(g)
+	switch {
+	case stranded:
+		gr.Notes = append(gr.Notes, notRecordedNote)
+	case g.Verdict != ledger.VerdictQuarantined:
 		gr.Skipped, gr.Reason = true, fmt.Sprintf("verdict is %q, not quarantined — refusing to undo", g.Verdict)
 		return gr
-	}
-	if g.AppliedRun == 0 {
+	case g.AppliedRun == 0:
 		gr.Skipped, gr.Reason = true, "no applying run is recorded for this group"
 		return gr
 	}
 
-	rows, err := u.l.MutationsByRun(ctx, g.AppliedRun)
-	if err != nil {
-		gr.Errs = append(gr.Errs, err.Error())
-		return gr
+	// The runs that wrote to this group: the one on record, and any other a
+	// loser's pending rows turn out to belong to.
+	runs := map[int64]bool{}
+	if g.AppliedRun != 0 {
+		runs[g.AppliedRun] = true
 	}
 
 	for _, id := range loserIDsOf(g) {
-		if u.watch.Stopped() != nil {
+		if u.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		gr.Losers = append(gr.Losers, u.loser(ctx, rows, id))
+		gr.Losers = append(gr.Losers, u.loser(ctx, g, id, runs))
 	}
 	for _, lr := range gr.Losers {
 		gr.Errs = append(gr.Errs, lr.Errs...)
@@ -352,6 +486,10 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 	if u.watch.Stopped() != nil {
 		// The run is over; the keeper is not restored around losers that are
 		// still in quarantine.
+		return gr
+	}
+	if ctx.Err() != nil {
+		gr.Errs = append(gr.Errs, "interrupted before the keeper was restored — the group is still on record; run the undo again to finish it")
 		return gr
 	}
 	if len(gr.Errs) > 0 {
@@ -364,14 +502,18 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 		return gr
 	}
 
-	if unionRow, ok := findRow(rows, "union", "scene "+g.Keeper); ok {
+	unions := u.rowsIn(runs, "union", "scene "+g.Keeper)
+	if len(unions) == 0 {
+		gr.KeeperNotes = append(gr.KeeperNotes, "no union mutation was logged — the keeper needed nothing restored")
+	}
+	for _, unionRow := range unions {
 		restored, notes, err := u.restoreKeeper(ctx, g.Keeper, unionRow)
-		gr.KeeperFields, gr.KeeperNotes = restored, notes
+		gr.KeeperFields = append(gr.KeeperFields, restored...)
+		gr.KeeperNotes = append(gr.KeeperNotes, notes...)
 		if err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
+			break
 		}
-	} else {
-		gr.KeeperNotes = append(gr.KeeperNotes, "no union mutation was logged — the keeper needed nothing restored")
 	}
 
 	if len(gr.Errs) > 0 {
@@ -379,8 +521,12 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 	}
 
 	gr.RestoredVerdict = restoredVerdict(g.Steps)
+	if stranded {
+		// It never left the verdict it was planned under.
+		gr.RestoredVerdict = g.Verdict
+	}
 	if u.opts.Commit {
-		if err := u.l.SetOutcome(ctx, g.Signature, gr.RestoredVerdict, 0); err != nil {
+		if err := u.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, gr.RestoredVerdict, 0); err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
 			return gr
 		}
@@ -389,18 +535,37 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 	return gr
 }
 
-// loser reverses one loser scene: remove its tag, move its file back to the
-// path the apply run's move mutation recorded, and move its sidecars with
-// it. The move mutation is found by the loser's current file id, which
-// moveFiles never changes — only its path and basename do.
-func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID string) UndoLoserReport {
-	lr := UndoLoserReport{SceneID: sceneID}
-
-	tagRow, ok := findRow(rows, "tag", "scene "+sceneID)
-	if !ok {
-		lr.Errs = append(lr.Errs, "no tag mutation logged for this loser in that run")
-		return lr
+// strandedScenes reports the state an older custodian could leave behind: a
+// group still `certain` or `partial`, with no applying run, one of whose losers
+// the log shows tagged for quarantine and never untagged. Apply refuses such a
+// group (its file is already in quarantine) and prune never sees it, so undo —
+// asked for it by signature — is the way out, and works from the log as it does
+// for any other group.
+func (u *undoer) strandedScenes(g ledger.Group) bool {
+	if !plannedVerdict(g) {
+		return false
 	}
+	for _, id := range loserIDsOf(g) {
+		if len(u.pending("tag", "scene "+id)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// plannedVerdict reports a group apply could have been working on when it was
+// broken off without a record: planned, never applied as far as the ledger says.
+func plannedVerdict(g ledger.Group) bool {
+	return g.AppliedRun == 0 && (g.Verdict == ledger.VerdictCertain || g.Verdict == ledger.VerdictPartial)
+}
+
+// loser reverses one loser scene as far as the log shows apply got with it:
+// remove its tag if one was logged, move its file back to where the log says it
+// came from if a move was, and move its sidecars with it. The move is found by
+// file id, which moveFiles never changes — only path and basename do. runs
+// collects the runs whose rows were used, for the keeper's union.
+func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs map[int64]bool) UndoLoserReport {
+	lr := UndoLoserReport{SceneID: sceneID}
 
 	sc, found, err := u.client.FindScene(ctx, sceneID)
 	switch {
@@ -416,42 +581,96 @@ func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID stri
 		lr.Errs = append(lr.Errs, "scene has no file")
 		return lr
 	}
+
+	// Apply moves a loser's primary file. If that is no longer the file the
+	// log knows, another file of the scene may be.
+	moves := u.quarantineMoves(g, pf.ID)
+	for i := 0; len(moves) == 0 && i < len(sc.Files); i++ {
+		if other := u.quarantineMoves(g, sc.Files[i].ID); len(other) > 0 {
+			pf, moves = &sc.Files[i], other
+		}
+	}
 	lr.FileID = pf.ID
-
-	move, ok := findRow(rows, "move", "file "+pf.ID)
-	if !ok {
-		lr.Errs = append(lr.Errs, "no move mutation logged for this loser's current file")
-		return lr
-	}
-	lr.From, lr.To = pf.Path, move.From
-	if pf.Path != move.To {
-		lr.Notes = append(lr.Notes, fmt.Sprintf(
-			"file sits at %s, not where quarantine left it (%s) — restoring it anyway", pf.Path, move.To))
+	tags := u.pending("tag", "scene "+sceneID)
+	for _, m := range append(append([]ledger.Mutation(nil), tags...), moves...) {
+		runs[m.RunID] = true
 	}
 
-	// Planned BEFORE the video moves back, mirroring Apply: afterwards the
-	// quarantine directory no longer holds the context to tell competing
-	// videos' sidecars apart. And before the tag comes off, because the plan
-	// is also the check that this machine can see the loser: one it cannot
-	// see stays in quarantine as it was, rather than going home without the
-	// subtitles that were quarantined with it.
-	planned, planErr := u.opts.Sidecars.Plan(ctx, pf.Path, move.From)
-	if u.watch.Observe(planErr) {
-		lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", planErr))
+	inQuarantine := insideDir(pf.Path, u.opts.QuarantineDir)
+	switch {
+	case len(moves) == 0 && inQuarantine && len(tags) == 0:
+		lr.Errs = append(lr.Errs, fmt.Sprintf(
+			"no tag mutation and no move mutation is logged for this loser, yet its file %s is inside %s — left where it is", pf.Path, u.opts.QuarantineDir))
 		return lr
+	case len(moves) == 0 && inQuarantine:
+		lr.Errs = append(lr.Errs, fmt.Sprintf(
+			"no move mutation logged for this loser's current file %s, which is inside %s — the log does not say where it belongs, so it is left there, still tagged", pf.Path, u.opts.QuarantineDir))
+		return lr
+	case len(moves) == 0 && len(tags) == 0:
+		lr.Notes = append(lr.Notes, "nothing is logged that is still to undo — apply never reached this loser, or an earlier undo already brought it home")
+		return lr
+	}
+
+	// Where the file goes is settled before the first write, the tag included:
+	// a restore that has to be refused leaves the loser exactly as it was.
+	target, move := "", false
+	if len(moves) > 0 {
+		origin, ok := u.origin(moves)
+		switch {
+		case !ok:
+			lr.Errs = append(lr.Errs, fmt.Sprintf(
+				"refusing to restore file %s: every origin the log holds for it is inside %s, and a restore never lands in quarantine — left where it is, still tagged",
+				pf.ID, u.opts.QuarantineDir))
+			return lr
+		case pf.Path == origin:
+			lr.Notes = append(lr.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", origin))
+		case u.neverMoved(pf.Path, moves):
+			lr.Notes = append(lr.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", pf.Path))
+		default:
+			target, move = origin, true
+		}
+	} else {
+		lr.Notes = append(lr.Notes, "apply tagged this loser and never moved its file — only the tag comes off")
+	}
+
+	var planned []sidecar.PlannedMove
+	var planErr error
+	if move {
+		lr.From, lr.To = pf.Path, target
+		if last := moves[len(moves)-1]; pf.Path != last.To {
+			lr.Notes = append(lr.Notes, fmt.Sprintf(
+				"file sits at %s, not where quarantine left it (%s) — restoring it anyway", pf.Path, last.To))
+		}
+
+		// Planned BEFORE the video moves back, mirroring Apply: afterwards the
+		// quarantine directory no longer holds the context to tell competing
+		// videos' sidecars apart. And before the tag comes off, because the plan
+		// is also the check that this machine can see the loser: one it cannot
+		// see stays in quarantine as it was, rather than going home without the
+		// subtitles that were quarantined with it.
+		planned, planErr = u.opts.Sidecars.Plan(ctx, pf.Path, target)
+		if u.watch.Observe(planErr) {
+			lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", planErr))
+			return lr
+		}
 	}
 
 	// The tag comes off first, and the file goes nowhere until it has. Moved
 	// home with the tag still on, the loser would sit in the library marked as
 	// something to review and delete, under a group still `quarantined`; left
 	// here it is exactly as apply left it, and the undo can be run again.
-	if err := u.untag(ctx, sceneID, tagRow.To); err != nil {
-		lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", err))
+	if len(tags) > 0 {
+		if err := u.untag(ctx, sceneID, tags[len(tags)-1].To); err != nil {
+			lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", err))
+			return lr
+		}
+		lr.Untagged = true
+	}
+	if !move {
 		return lr
 	}
-	lr.Untagged = true
 
-	if err := u.checkFree(ctx, move.From, sceneID); err != nil {
+	if err := u.checkFree(ctx, target, sceneID); err != nil {
 		lr.Errs = append(lr.Errs, err.Error())
 		return lr
 	}
@@ -464,10 +683,10 @@ func (u *undoer) loser(ctx context.Context, rows []ledger.Mutation, sceneID stri
 	}
 
 	if err := u.do(ctx, ledger.Mutation{
-		Kind: "undo:move", Target: "file " + pf.ID, From: pf.Path, To: move.From, Note: "moveFiles",
-	}, func() error {
+		Kind: "undo:move", Target: "file " + pf.ID, From: pf.Path, To: target, Note: "moveFiles",
+	}, func(ctx context.Context) error {
 		return u.client.MoveFiles(ctx, []string{pf.ID},
-			stash.MoveTarget{Folder: pathmap.Dir(move.From), Basename: pathmap.Base(move.From)})
+			stash.MoveTarget{Folder: pathmap.Dir(target), Basename: pathmap.Base(target)})
 	}); err != nil {
 		lr.Errs = append(lr.Errs, err.Error())
 		return lr
@@ -503,7 +722,7 @@ func (u *undoer) checkFree(ctx context.Context, originalPath, sceneID string) er
 func (u *undoer) untag(ctx context.Context, sceneID, tagName string) error {
 	return u.do(ctx, ledger.Mutation{
 		Kind: "undo:tag", Target: "scene " + sceneID, From: tagName, Note: "bulkSceneUpdate REMOVE",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		tagID, err := u.ensureTag(ctx, tagName)
 		if err != nil {
 			return err
@@ -536,6 +755,8 @@ func (u *undoer) resolveSidecars(ctx context.Context, planned []sidecar.PlannedM
 	if !u.opts.Commit || len(planned) == 0 {
 		return out
 	}
+	// As in apply: a video and its subtitles are one step to an interrupt.
+	ctx = context.WithoutCancel(ctx)
 
 	res := u.opts.Sidecars.Apply(ctx, planned)
 	outcome := make(map[string]SidecarMove, len(planned))
@@ -573,18 +794,16 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 	sceneID := g.SceneIDs[0]
 	gr.SceneID = sceneID
 
-	if g.Verdict != ledger.VerdictQuarantined {
-		gr.Skipped, gr.Reason = true, fmt.Sprintf("verdict is %q, not quarantined — refusing to undo", g.Verdict)
+	notQuarantined := fmt.Sprintf("verdict is %q, not quarantined — refusing to undo", g.Verdict)
+	switch {
+	case plannedVerdict(g):
+		// Possibly the stranded state (strandedScenes); only the scene's files
+		// can say, since the multifile shape logs no tag.
+	case g.Verdict != ledger.VerdictQuarantined:
+		gr.Skipped, gr.Reason = true, notQuarantined
 		return gr
-	}
-	if g.AppliedRun == 0 {
+	case g.AppliedRun == 0:
 		gr.Skipped, gr.Reason = true, "no applying run is recorded for this group"
-		return gr
-	}
-
-	rows, err := u.l.MutationsByRun(ctx, g.AppliedRun)
-	if err != nil {
-		gr.Errs = append(gr.Errs, err.Error())
 		return gr
 	}
 
@@ -598,15 +817,36 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 		return gr
 	}
 
+	runs := map[int64]bool{}
+	if g.AppliedRun != 0 {
+		runs[g.AppliedRun] = true
+	}
+	moves := make(map[string][]ledger.Mutation, len(sc.Files))
 	for _, f := range sc.Files {
-		move, ok := findRow(rows, "move", "file "+f.ID)
-		if !ok {
+		if m := u.quarantineMoves(g, f.ID); len(m) > 0 {
+			moves[f.ID] = m
+			for _, row := range m {
+				runs[row.RunID] = true
+			}
+		}
+	}
+	stranded := g.Verdict != ledger.VerdictQuarantined
+	if stranded {
+		if len(moves) == 0 {
+			gr.Skipped, gr.Reason = true, notQuarantined
+			return gr
+		}
+		gr.Notes = append(gr.Notes, notRecordedNote)
+	}
+
+	for _, f := range sc.Files {
+		if len(moves[f.ID]) == 0 {
 			continue // the file this group kept as primary — never moved
 		}
-		if u.watch.Stopped() != nil {
+		if u.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		gr.Moved = append(gr.Moved, u.movedFileBack(ctx, sceneID, f, move))
+		gr.Moved = append(gr.Moved, u.movedFileBack(ctx, sceneID, f, moves[f.ID]))
 	}
 	for _, m := range gr.Moved {
 		gr.Errs = append(gr.Errs, m.Errs...)
@@ -616,7 +856,14 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 		// still in quarantine.
 		return gr
 	}
-	if len(gr.Moved) == 0 {
+	if ctx.Err() != nil {
+		gr.Errs = append(gr.Errs, "interrupted before the scene's primary file was restored — the group is still on record; run the undo again to finish it")
+		return gr
+	}
+	// A group apply broke off right after switching the primary has no move to
+	// show and still has that to put back.
+	primaries := u.rowsIn(runs, "primary", "scene "+sceneID)
+	if len(gr.Moved) == 0 && len(primaries) == 0 {
 		gr.Skipped, gr.Reason = true, "no move mutation logged for this group's files"
 		return gr
 	}
@@ -628,14 +875,15 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 		return gr
 	}
 
-	if primaryRow, ok := findRow(rows, "primary", "scene "+sceneID); ok {
+	if len(primaries) == 0 {
+		gr.Notes = append(gr.Notes, "no primary mutation was logged — the scene's primary file needed no restoring")
+	}
+	for _, primaryRow := range primaries {
 		if err := u.restorePrimary(ctx, sceneID, primaryRow.To, primaryRow.From); err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
-		} else {
-			gr.PrimaryRestored = true
+			break
 		}
-	} else {
-		gr.Notes = append(gr.Notes, "no primary mutation was logged — the scene's primary file needed no restoring")
+		gr.PrimaryRestored = true
 	}
 
 	if len(gr.Errs) > 0 {
@@ -643,8 +891,11 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 	}
 
 	gr.RestoredVerdict = restoredVerdict(g.Steps)
+	if stranded {
+		gr.RestoredVerdict = g.Verdict
+	}
 	if u.opts.Commit {
-		if err := u.l.SetOutcome(ctx, g.Signature, gr.RestoredVerdict, 0); err != nil {
+		if err := u.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, gr.RestoredVerdict, 0); err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
 			return gr
 		}
@@ -656,14 +907,32 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 // movedFileBack reverses one multifile file's quarantine move: no tag to
 // remove — multifile never tags — just the file and its sidecars back to
 // where the move mutation recorded them.
-func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File, move ledger.Mutation) UndoMovedFile {
-	mv := UndoMovedFile{FileID: f.ID, From: f.Path, To: move.From}
-	if f.Path != move.To {
+func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File, moves []ledger.Mutation) UndoMovedFile {
+	mv := UndoMovedFile{FileID: f.ID}
+
+	// As for a loser scene (loser): where the file goes is the earliest origin
+	// the log holds outside quarantine, and a file that never got there is left.
+	target, ok := u.origin(moves)
+	switch {
+	case !ok:
+		mv.Errs = append(mv.Errs, fmt.Sprintf(
+			"refusing to restore file %s: every origin the log holds for it is inside %s, and a restore never lands in quarantine — left where it is",
+			f.ID, u.opts.QuarantineDir))
+		return mv
+	case f.Path == target:
+		mv.Notes = append(mv.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", target))
+		return mv
+	case u.neverMoved(f.Path, moves):
+		mv.Notes = append(mv.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", f.Path))
+		return mv
+	}
+	mv.From, mv.To = f.Path, target
+	if last := moves[len(moves)-1]; f.Path != last.To {
 		mv.Notes = append(mv.Notes, fmt.Sprintf(
-			"file sits at %s, not where quarantine left it (%s) — restoring it anyway", f.Path, move.To))
+			"file sits at %s, not where quarantine left it (%s) — restoring it anyway", f.Path, last.To))
 	}
 
-	if err := u.checkFree(ctx, move.From, sceneID); err != nil {
+	if err := u.checkFree(ctx, target, sceneID); err != nil {
 		mv.Errs = append(mv.Errs, err.Error())
 		return mv
 	}
@@ -671,7 +940,7 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 	// Planned BEFORE the video moves back, mirroring Apply: afterwards the
 	// quarantine directory no longer holds the context to tell competing
 	// videos' sidecars apart.
-	planned, planErr := u.opts.Sidecars.Plan(ctx, f.Path, move.From)
+	planned, planErr := u.opts.Sidecars.Plan(ctx, f.Path, target)
 	if u.watch.Observe(planErr) {
 		mv.Errs = append(mv.Errs, fmt.Sprintf("left in quarantine: %v", planErr))
 		return mv
@@ -684,10 +953,10 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 	}
 
 	if err := u.do(ctx, ledger.Mutation{
-		Kind: "undo:move", Target: "file " + f.ID, From: f.Path, To: move.From, Note: "moveFiles",
-	}, func() error {
+		Kind: "undo:move", Target: "file " + f.ID, From: f.Path, To: target, Note: "moveFiles",
+	}, func(ctx context.Context) error {
 		return u.client.MoveFiles(ctx, []string{f.ID},
-			stash.MoveTarget{Folder: pathmap.Dir(move.From), Basename: pathmap.Base(move.From)})
+			stash.MoveTarget{Folder: pathmap.Dir(target), Basename: pathmap.Base(target)})
 	}); err != nil {
 		mv.Errs = append(mv.Errs, err.Error())
 		return mv
@@ -709,10 +978,11 @@ func (u *undoer) restorePrimary(ctx context.Context, sceneID, current, previous 
 	}
 	return u.do(ctx, ledger.Mutation{
 		Kind: "undo:primary", Target: "scene " + sceneID, From: current, To: previous, Note: "SetPrimaryFile",
-	}, func() error { return u.client.SetPrimaryFile(ctx, sceneID, previous) })
+	}, func(ctx context.Context) error { return u.client.SetPrimaryFile(ctx, sceneID, previous) })
 }
 
 func (u *undoer) logSidecar(ctx context.Context, m SidecarMove) {
+	ctx = context.WithoutCancel(ctx)
 	id, err := u.l.AppendMutation(ctx, ledger.Mutation{
 		RunID: u.runID, Kind: "undo:sidecar", Target: pathmap.Base(m.From), From: m.From, To: m.To,
 	})
@@ -750,7 +1020,7 @@ func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow le
 		if err := u.do(ctx, ledger.Mutation{
 			Kind: "undo:union", Target: "scene " + keeperID,
 			To: strings.Join(restored, ", "), Note: "sceneUpdate",
-		}, func() error { return u.client.UpdateScene(ctx, update) }); err != nil {
+		}, func(ctx context.Context) error { return u.client.UpdateScene(ctx, update) }); err != nil {
 			return restored, notes, err
 		}
 	}
@@ -758,7 +1028,7 @@ func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow le
 		if err := u.do(ctx, ledger.Mutation{
 			Kind: "undo:union", Target: "scene " + keeperID,
 			To: strings.Join(clearFields, ", "), Note: "clearSceneFields",
-		}, func() error { return u.client.ClearSceneFields(ctx, keeperID, clearFields...) }); err != nil {
+		}, func(ctx context.Context) error { return u.client.ClearSceneFields(ctx, keeperID, clearFields...) }); err != nil {
 			return restored, notes, err
 		}
 	}
@@ -925,20 +1195,15 @@ func restoredVerdict(steps []ledger.Step) string {
 	return ledger.VerdictCertain
 }
 
-// do sends one write, recording it in the mutation log before it goes and
-// stamping the outcome after. A dry run sends nothing and logs nothing.
-func (u *undoer) do(ctx context.Context, m ledger.Mutation, send func() error) error {
+// do sends one write (sendLogged), unless the run was interrupted before it.
+// A dry run sends nothing and logs nothing.
+func (u *undoer) do(ctx context.Context, m ledger.Mutation, send func(context.Context) error) error {
 	if !u.opts.Commit {
 		return nil
 	}
+	if err := interruptedBefore(ctx, m); err != nil {
+		return err
+	}
 	m.RunID = u.runID
-	id, err := u.l.AppendMutation(ctx, m)
-	if err != nil {
-		return err
-	}
-	if err := send(); err != nil {
-		_ = u.l.MarkMutation(ctx, id, false, err.Error())
-		return err
-	}
-	return u.l.MarkMutation(ctx, id, true, "")
+	return sendLogged(ctx, u.l, m, send)
 }

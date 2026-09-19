@@ -27,6 +27,9 @@ type ChangeEntry struct {
 	Files   []FileChange `json:"files,omitempty"`
 	Merged  []string     `json:"merged,omitempty"`
 	Deleted []string     `json:"deleted,omitempty"`
+	// Incomplete marks an apply entry for a group the run left part-way: the
+	// losers and files listed are the ones it got to, not the whole group.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // FileChange is one multifile file's move into or out of quarantine.
@@ -103,21 +106,31 @@ func unionChanges(u *UnionStep) map[string]FieldChange {
 	return out
 }
 
-// changeEntriesFromReport builds one ChangeEntry per fully-applied group in
-// rep — skipped and failed groups changed nothing lasting and have nothing
-// to reverse.
+// changeEntriesFromReport builds one ChangeEntry per group in rep that apply
+// wrote to — the finished ones and, marked Incomplete, the ones it left
+// part-way, which are exactly the ones somebody will want to reverse. Skipped
+// groups, and those refused before their first write, changed nothing.
+//
+// An Incomplete entry lists only the losers apply tagged, with an empty To for
+// one whose file never moved, and only the files that did move.
 func changeEntriesFromReport(rep Report, at string) []ChangeEntry {
 	var out []ChangeEntry
 	for _, g := range rep.Groups {
-		if !g.Done {
+		if !g.Done && !g.Recorded {
 			continue
 		}
 		ce := ChangeEntry{
 			Signature: g.Signature, RunID: rep.RunID, At: at, Keeper: g.Keeper,
-			Union: unionChanges(g.Union),
+			Union: unionChanges(g.Union), Incomplete: !g.Done,
 		}
 		for _, l := range g.Losers {
+			if ce.Incomplete && !l.Tagged {
+				continue
+			}
 			lc := LoserChange{SceneID: l.SceneID, FileID: l.FileID, From: l.From, To: l.To, Tag: rep.Tag}
+			if ce.Incomplete && !l.Moved {
+				lc.To = ""
+			}
 			for _, s := range l.Sidecars {
 				lc.Sidecars = append(lc.Sidecars, SidecarChange{From: s.From, To: s.To})
 			}
@@ -126,11 +139,14 @@ func changeEntriesFromReport(rep Report, at string) []ChangeEntry {
 		out = append(out, ce)
 	}
 	for _, g := range rep.Multifiles {
-		if !g.Done {
+		if !g.Done && !g.Recorded {
 			continue
 		}
-		ce := ChangeEntry{Signature: g.Signature, RunID: rep.RunID, At: at, Keeper: g.SceneID}
+		ce := ChangeEntry{Signature: g.Signature, RunID: rep.RunID, At: at, Keeper: g.SceneID, Incomplete: !g.Done}
 		for _, m := range g.Moved {
+			if ce.Incomplete && !m.Moved {
+				continue
+			}
 			ce.Files = append(ce.Files, FileChange{ID: m.FileID, From: m.From, To: m.To})
 		}
 		out = append(out, ce)

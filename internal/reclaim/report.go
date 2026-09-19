@@ -60,6 +60,10 @@ type GroupReport struct {
 	Errs      []string
 	Bytes     int64
 	Done      bool
+	// Recorded says the group went on record as quarantined under this run —
+	// which happens before its first write, not after its last. A group that is
+	// Recorded and not Done was left part-way, and `custodian undo` finds it.
+	Recorded bool
 }
 
 // UnionStep is the metadata carried onto the keeper before its losers are
@@ -78,11 +82,15 @@ type UnionStep struct {
 // LoserReport is one loser scene: the tag it took and the move its primary
 // file made into quarantine.
 type LoserReport struct {
-	SceneID  string
-	FileID   string
-	From     string
-	To       string
-	Tagged   bool
+	SceneID string
+	FileID  string
+	From    string
+	To      string
+	Tagged  bool
+	// Moved is true once moveFiles answered for the file — in a group left
+	// part-way, what tells the loser that reached quarantine from the one that
+	// did not. A dry run moves nothing and leaves it false.
+	Moved    bool
 	Bytes    int64
 	Sidecars []SidecarMove
 	Notes    []string
@@ -117,13 +125,17 @@ type MultifileReport struct {
 	Errs       []string
 	Bytes      int64
 	Done       bool
+	// Recorded is GroupReport.Recorded for the multifile shape.
+	Recorded bool
 }
 
 // MovedFile is one multifile file's move into quarantine.
 type MovedFile struct {
-	FileID   string
-	From     string
-	To       string
+	FileID string
+	From   string
+	To     string
+	// Moved is LoserReport.Moved for a multifile file.
+	Moved    bool
 	Bytes    int64
 	Sidecars []SidecarMove
 	Notes    []string

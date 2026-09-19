@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	flagUndoCommit    bool
-	flagUndoYes       bool
-	flagUndoRun       int64
-	flagUndoBackupDir string
-	flagUndoLedger    string
+	flagUndoCommit     bool
+	flagUndoYes        bool
+	flagUndoRun        int64
+	flagUndoQuarantine string
+	flagUndoBackupDir  string
+	flagUndoLedger     string
 )
 
 func newUndoCmd() *cobra.Command {
@@ -33,15 +34,25 @@ mutation log (REBUILD.md §4.4's Reversal paragraph):
   3. restore the keeper's recorded pre-union field values, skipping any
      field someone changed since apply rather than overwriting it
 
-Only a group still in the "quarantined" verdict can be undone; "custodian
-prune" has already merged and deleted a reclaimed one, and its verified
-backup is the only way back. Dry run by default.`,
+It works from the rows the log holds, so a group apply broke off part-way is
+reversed as far as it was done: a loser apply never reached is left alone,
+one it tagged and could not move is only untagged. A file goes back to the
+earliest place the log shows it came from, and never into the quarantine
+directory; if the log knows no other origin the restore is refused.
+
+Only a group in the "quarantined" verdict can be undone — or, named by
+signature, a planned group the log shows an older custodian left part-way
+without recording it. "custodian prune" has already merged and deleted a
+reclaimed one, and its verified backup is the only way back. Ctrl-C stops the
+run between writes; running the same undo again finishes it. Dry run by
+default.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: runUndo,
 	}
 	cmd.Flags().BoolVar(&flagUndoCommit, "commit", false, "actually reverse the quarantine")
 	cmd.Flags().BoolVar(&flagUndoYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
 	cmd.Flags().Int64Var(&flagUndoRun, "run", 0, "undo every group quarantined by this apply run, instead of naming a signature")
+	cmd.Flags().StringVar(&flagUndoQuarantine, "quarantine-dir", "", "the directory apply quarantined into, in the server's path notation; nothing is restored into it")
 	cmd.Flags().StringVar(&flagUndoBackupDir, "backup-dir", "",
 		"accepted for symmetry with apply/prune; undo takes no backup of its own — it only reverses already-logged, already-backed-up writes")
 	cmd.Flags().StringVar(&flagUndoLedger, "ledger", "", ledgerFlagUsage)
@@ -64,7 +75,10 @@ func runUndo(cmd *cobra.Command, args []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	opts := reclaim.UndoOptions{Signature: signature, RunID: flagUndoRun, Commit: flagUndoCommit}
+	opts := reclaim.UndoOptions{
+		Signature: signature, RunID: flagUndoRun, Commit: flagUndoCommit,
+		QuarantineDir: pick(flagUndoQuarantine, cfg.Quarantine.Dir),
+	}
 
 	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
 	if err != nil {
@@ -83,7 +97,9 @@ func runUndo(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	report, err := reclaim.Undo(ctx, client, l, opts)
+	runCtx, release := interruptible(cmd)
+	defer release()
+	report, err := reclaim.Undo(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err
 }

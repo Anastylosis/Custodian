@@ -237,7 +237,7 @@ func Prune(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Pru
 
 	err = p.run(ctx, &rep, groups)
 	if p.runID != 0 {
-		_ = l.FinishRun(ctx, p.runID, ledger.RunSummary{Notes: rep.Summary()})
+		_ = l.FinishRun(context.WithoutCancel(ctx), p.runID, ledger.RunSummary{Notes: rep.Summary()})
 	}
 	return rep, err
 }
@@ -258,8 +258,9 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 	}
 	for _, g := range groups {
 		// Asked before every group: once the library backend is gone, or
-		// plainly not there, the next video must not be deleted.
-		if p.watch.Stopped() != nil {
+		// plainly not there, the next video must not be deleted. Nor is a group
+		// started once the run has been interrupted.
+		if p.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		if IsMultifileGroup(g) {
@@ -272,7 +273,7 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 	if stop := p.watch.Stopped(); stop != nil {
 		return fmt.Errorf("reclaim: prune stopped early: %w", stop)
 	}
-	return nil
+	return interruptedRun(ctx, "prune")
 }
 
 // writeChanges appends this run's entries to <backup file>.changes.json, the
@@ -344,7 +345,9 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	}
 
 	if p.opts.Commit {
-		if err := p.l.SetOutcome(ctx, g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
+		// Detached: the files are gone, and the ledger has to say so whatever
+		// became of the run.
+		if err := p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
 			return pg
 		}
@@ -369,6 +372,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 	if err != nil {
 		return err.Error()
 	}
+	var unfinished []string
 	for _, id := range g.SceneIDs {
 		if id == g.Keeper {
 			continue
@@ -381,6 +385,13 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 			continue // already reclaimed, or deleted by hand
 		}
 		if !hasTag(sc, p.opts.Tag) {
+			// Un-tagged by someone, or never tagged at all: apply puts a group
+			// on record with its first write, so one that broke or was
+			// interrupted part-way is here too, and says so in the log.
+			if row, logged := findRow(rows, "tag", "scene "+id); !logged || row.OK == nil || !*row.OK {
+				unfinished = append(unfinished, id)
+				continue
+			}
 			pg.Rescued = append(pg.Rescued, id)
 			continue
 		}
@@ -388,9 +399,15 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 		if pf == nil {
 			return fmt.Sprintf("loser %s has no file left", id)
 		}
-		if _, logged := findRow(rows, "move", "file "+pf.ID); !logged {
+		move, logged := findRow(rows, "move", "file "+pf.ID)
+		if !logged {
 			return fmt.Sprintf("loser %s holds %s, and file %s is not one the applying run quarantined — prune deletes only what apply logged",
 				id, pf.Path, pf.ID)
+		}
+		if !insideDir(pf.Path, p.opts.QuarantineDir) && (move.OK == nil || !*move.OK) {
+			// Tagged, and the move that should have followed failed.
+			unfinished = append(unfinished, id)
+			continue
 		}
 		if !insideDir(pf.Path, p.opts.QuarantineDir) {
 			return fmt.Sprintf("loser %s still carries %s but its file %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine (`custodian undo` reverses the group; un-tagging the scene in Stash rescues it)",
@@ -400,6 +417,10 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 			SceneID: id, FileID: pf.ID, Path: pf.Path, Bytes: pf.Size,
 		})
 		pg.Bytes += pf.Size
+	}
+	if len(unfinished) > 0 {
+		return fmt.Sprintf("apply did not finish this group — scene(s) %s never reached quarantine; `custodian undo %s` reverses what it did, after which the group can be applied whole",
+			strings.Join(unfinished, ", "), g.Signature)
 	}
 	if len(pg.Rescued) > 0 {
 		return fmt.Sprintf("rescued: scene(s) %s no longer carry %s",
@@ -433,17 +454,21 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "merge", Target: "scene " + keeperID,
 		From: strings.Join(sceneIDs, ", "), To: keeperID, Note: "sceneMerge, play+o history",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		return p.client.MergeScenes(ctx, keeperID, sceneIDs, nil,
 			stash.MergeOptions{PlayHistory: true, OHistory: true})
 	}); err != nil {
 		return err
 	}
 
+	// The merge cannot be taken back, so an interrupt no longer stops anything
+	// in this group: a merge with no delete after it leaves the losers' files
+	// hanging off the keeper inside quarantine.
+	ctx = context.WithoutCancel(ctx)
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
 		From: pathsOf(pg.Losers), Note: "deleteFiles — removes the videos from disk",
-	}, func() error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
+	}, func(ctx context.Context) error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
 		return err
 	}
 
@@ -588,15 +613,18 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
 		From: pathsOf(pg.Losers), Note: "deleteFiles — removes the videos from disk",
-	}, func() error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
+	}, func(ctx context.Context) error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
 		pg.Errs = append(pg.Errs, err.Error())
 		return pg
 	}
 
-	p.retireSidecars(ctx, planned, &pg)
+	// The videos are gone; their subtitles are settled whatever became of the run.
+	p.retireSidecars(context.WithoutCancel(ctx), planned, &pg)
 
 	if p.opts.Commit {
-		if err := p.l.SetOutcome(ctx, g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
+		// Detached: the files are gone, and the ledger has to say so whatever
+		// became of the run.
+		if err := p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
 			return pg
 		}

@@ -262,17 +262,27 @@ func TestUndoTargetFormatsSignatureOrRun(t *testing.T) {
 }
 
 func TestUndoerLoserReportsAMissingTagOrMoveRow(t *testing.T) {
-	scenes := []stash.Scene{scene("11", "/data/_quarantine/worse.mp4", 1<<20)}
+	scenes := []stash.Scene{
+		scene("11", "/data/_quarantine/worse.mp4", 1<<20),
+		scene("12", "/data/tmp/other.mp4", 1<<20),
+	}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	u := &undoer{client: c, l: l, opts: UndoOptions{}}
+	u := &undoer{client: c, l: l, opts: UndoOptions{}.withDefaults()}
+	g := ledger.Group{Signature: "scene:10+scene:11+scene:12", Keeper: "10", AppliedRun: 1}
 
-	if lr := u.loser(t.Context(), nil, "11"); !containsSubstring(lr.Errs, "no tag mutation") {
+	// In quarantine with nothing logged: not undo's to move, and not a loser
+	// to call undone either.
+	if lr := u.loser(t.Context(), g, "11", map[int64]bool{}); !containsSubstring(lr.Errs, "no tag mutation") {
 		t.Errorf("Errs = %v, want a missing-tag-row error", lr.Errs)
 	}
+	// At home with nothing logged: apply never reached it.
+	if lr := u.loser(t.Context(), g, "12", map[int64]bool{}); len(lr.Errs) != 0 || !containsSubstring(lr.Notes, "never reached") {
+		t.Errorf("loser 12 = %+v, want a note and no error", lr)
+	}
 
-	rows := []ledger.Mutation{{Kind: "tag", Target: "scene 11", To: DefaultTag}}
-	if lr := u.loser(t.Context(), rows, "11"); !containsSubstring(lr.Errs, "no move mutation") {
+	u.log = []ledger.Mutation{{RunID: 1, Kind: "tag", Target: "scene 11", To: DefaultTag}}
+	if lr := u.loser(t.Context(), g, "11", map[int64]bool{}); !containsSubstring(lr.Errs, "no move mutation") {
 		t.Errorf("Errs = %v, want a missing-move-row error", lr.Errs)
 	}
 }
@@ -282,16 +292,17 @@ func TestUndoerLoserReportsAGoneOrFilelessScene(t *testing.T) {
 	empty.Files = nil
 	_, c := newFakeStash(t, empty)
 	l := newLedger(t)
-	u := &undoer{client: c, l: l, opts: UndoOptions{}}
-	rows := []ledger.Mutation{
-		{Kind: "tag", Target: "scene 11", To: DefaultTag},
-		{Kind: "tag", Target: "scene 99", To: DefaultTag},
+	u := &undoer{client: c, l: l, opts: UndoOptions{}.withDefaults()}
+	g := ledger.Group{Signature: "scene:10+scene:11+scene:99", Keeper: "10", AppliedRun: 1}
+	u.log = []ledger.Mutation{
+		{RunID: 1, Kind: "tag", Target: "scene 11", To: DefaultTag},
+		{RunID: 1, Kind: "tag", Target: "scene 99", To: DefaultTag},
 	}
 
-	if lr := u.loser(t.Context(), rows, "11"); !containsSubstring(lr.Errs, "has no file") {
+	if lr := u.loser(t.Context(), g, "11", map[int64]bool{}); !containsSubstring(lr.Errs, "has no file") {
 		t.Errorf("Errs = %v, want a no-file error", lr.Errs)
 	}
-	if lr := u.loser(t.Context(), rows, "99"); !containsSubstring(lr.Errs, "gone from Stash") {
+	if lr := u.loser(t.Context(), g, "99", map[int64]bool{}); !containsSubstring(lr.Errs, "gone from Stash") {
 		t.Errorf("Errs = %v, want a gone-scene error", lr.Errs)
 	}
 }

@@ -333,7 +333,9 @@ func TestAMidGroupErrorStopsThatGroupAndContinues(t *testing.T) {
 	if failures != 2 {
 		t.Errorf("failed move rows = %d, want 2", failures)
 	}
-	assertVerdict(t, l, sigA, ledger.VerdictCertain)
+	// Tagged, and so written to: both groups are on record for undo to find.
+	assertVerdict(t, l, sigA, ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigB, ledger.VerdictQuarantined)
 }
 
 func TestBackupFailureAbortsBeforeAnyMutation(t *testing.T) {
@@ -933,6 +935,12 @@ func TestARetriedGroupDoesNotTagItsKeeper(t *testing.T) {
 	f.mu.Lock()
 	delete(f.failOn, "moveFiles")
 	f.mu.Unlock()
+	// Apply now puts such a group on record, and it is retried after an undo,
+	// which takes the tag off. A ledger written before that still holds it as
+	// `certain`, tag and all, which is the state this test is about.
+	if err := l.SetOutcome(t.Context(), sig1, ledger.VerdictCertain, 0); err != nil {
+		t.Fatalf("SetOutcome: %v", err)
+	}
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {

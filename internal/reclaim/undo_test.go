@@ -361,13 +361,15 @@ func TestUndoMovesSidecarsBack(t *testing.T) {
 
 func TestUndoReportStringCommitAndDryRun(t *testing.T) {
 	rep := UndoReport{
-		DryRun: true,
+		DryRun: true, QuarantineDir: DefaultQuarantineDir,
 		Groups: []UndoGroupReport{
 			{Signature: "sig-skip", Skipped: true, Reason: "verdict is \"reclaimed\", not quarantined — refusing to undo"},
 			{
 				Signature: sig1, Keeper: "10",
+				Notes: []string{"this group was never put on record"},
 				Losers: []UndoLoserReport{{
-					SceneID: "11", From: "/data/_quarantine/worse.mp4", To: "/data/tmp/worse.mp4",
+					// A dry run reports the tag as coming off, as Undo itself does.
+					SceneID: "11", Untagged: true, From: "/data/_quarantine/worse.mp4", To: "/data/tmp/worse.mp4",
 					Sidecars: []SidecarMove{{From: "/data/_quarantine/worse.en.srt", To: "/data/tmp/worse.en.srt"}},
 					Notes:    []string{"file sits somewhere unexpected"},
 				}},
@@ -379,8 +381,8 @@ func TestUndoReportStringCommitAndDryRun(t *testing.T) {
 	}
 	out := rep.String()
 	for _, want := range []string{
-		"DRY RUN", "SKIPPED", "refusing to undo",
-		"loser 11", "would remove", "/data/_quarantine/worse.mp4 → /data/tmp/worse.mp4",
+		"DRY RUN", "quarantine: /data/_quarantine", "SKIPPED", "refusing to undo",
+		"never put on record", "loser 11", "would remove", "/data/_quarantine/worse.mp4 → /data/tmp/worse.mp4",
 		"sidecar:", "note:", "would restore title", "director: edited since apply",
 		"would restore to certain", "Re-run with --commit",
 	} {

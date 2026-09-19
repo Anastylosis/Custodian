@@ -136,7 +136,9 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 
 	err = a.run(ctx, &rep, groups, files, mistags, multifiles)
 	if a.runID != 0 {
-		_ = l.FinishRun(ctx, a.runID, ledger.RunSummary{Notes: rep.Summary()})
+		// Detached: an interrupted run is still a run that finished, with a
+		// summary of what it got done.
+		_ = l.FinishRun(context.WithoutCancel(ctx), a.runID, ledger.RunSummary{Notes: rep.Summary()})
 	}
 	return rep, err
 }
@@ -158,6 +160,46 @@ type applier struct {
 	// watch reads the sidecar plans' errors across the run: it is what tells
 	// one stale path from a library that is not reachable at all.
 	watch sidecar.Watch
+	// current is the group being written to, so that its first write can put
+	// it on record (record).
+	current *claim
+}
+
+// claim is one group's entry in the ledger as something apply has written to.
+type claim struct {
+	signature string
+	recorded  bool
+}
+
+// record puts the current group on record as quarantined under this run, once,
+// BEFORE its first write is logged or sent. It used to happen after the last:
+// a group that broke or was interrupted part-way then stayed `certain` with no
+// applying run, where undo refused it, `undo --run` did not find it and prune
+// did not look — its moved losers stranded — and the next apply took it again,
+// from inside quarantine. Recorded first, the worst a crash can leave is a
+// group on record with nothing done to it, which undo hands back untouched.
+//
+// `quarantined` is the verdict for it, part-way or not: it is the one a scan
+// and a rejudge leave alone (ledger.terminalVerdictList), so the keeper and the
+// steps undo needs cannot be cleared from under it, and prune holds any group
+// in it whose losers are not all tagged and inside quarantine.
+func (a *applier) record(ctx context.Context) error {
+	c := a.current
+	if c == nil || c.recorded {
+		return nil
+	}
+	if err := a.l.SetOutcome(context.WithoutCancel(ctx), c.signature, ledger.VerdictQuarantined, a.runID); err != nil {
+		return fmt.Errorf("nothing was sent — the group could not be put on record first: %w", err)
+	}
+	c.recorded = true
+	return nil
+}
+
+// partWayNote is what a group left part-way tells the operator.
+func partWayNote(signature string, runID int64) string {
+	return fmt.Sprintf("apply did not finish this group. It is on record as quarantined under run %d so that what was done can be found: "+
+		"`custodian undo %s --commit` reverses it, after which `custodian apply` takes the group again. "+
+		"Until then `prune` holds it while any loser is untagged or outside quarantine", runID, signature)
 }
 
 func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, files map[string]ledger.PrimaryFile, mistags, multifiles []ledger.Group) error {
@@ -166,20 +208,21 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 	}
 	// The watch is asked before every group, not after: once the library
 	// backend is gone, or plainly not there, the next video must not move.
+	// So is the context: an interrupted run starts nothing new.
 	for _, g := range groups {
-		if a.watch.Stopped() != nil {
+		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		rep.Groups = append(rep.Groups, a.group(ctx, g, files))
 	}
 	for _, g := range multifiles {
-		if a.watch.Stopped() != nil {
+		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		rep.Multifiles = append(rep.Multifiles, a.multifileGroup(ctx, g))
 	}
 	for _, g := range mistags {
-		if a.watch.Stopped() != nil {
+		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		rep.Mistags = append(rep.Mistags, a.mistag(ctx, g))
@@ -190,7 +233,7 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 	if stop := a.watch.Stopped(); stop != nil {
 		return fmt.Errorf("reclaim: apply stopped early: %w", stop)
 	}
-	return nil
+	return interruptedRun(ctx, "apply")
 }
 
 // writeChanges appends this run's entries to <backup file>.changes.json
@@ -221,7 +264,10 @@ func (a *applier) backup(ctx context.Context, rep *Report) error {
 	if err := os.MkdirAll(a.opts.BackupDir, 0o755); err != nil {
 		return fmt.Errorf("reclaim: creating the backup directory %s: %w", a.opts.BackupDir, err)
 	}
-	id, err := a.l.AppendMutation(ctx, ledger.Mutation{
+	// The rows are detached from cancellation like every other (sendLogged);
+	// the download is not — it writes nothing, and may be abandoned.
+	logCtx := context.WithoutCancel(ctx)
+	id, err := a.l.AppendMutation(logCtx, ledger.Mutation{
 		RunID: a.runID, Kind: "backup", Target: a.opts.BackupDir, Note: "DownloadVerifiedBackup",
 	})
 	if err != nil {
@@ -230,7 +276,7 @@ func (a *applier) backup(ctx context.Context, rep *Report) error {
 	// Never IncludeBlobs: with blobs on disk the server answers with a zip, which cannot be verified.
 	m, err := a.client.DownloadVerifiedBackup(ctx, stash.BackupOptions{}, a.opts.BackupDir)
 	if err != nil {
-		_ = a.l.MarkMutation(ctx, id, false, err.Error())
+		_ = a.l.MarkMutation(logCtx, id, false, err.Error())
 		rep.Backup.Err = err.Error()
 		return fmt.Errorf("reclaim: no verified backup, so nothing was written: %w", err)
 	}
@@ -238,11 +284,13 @@ func (a *applier) backup(ctx context.Context, rep *Report) error {
 	rep.Backup.File = filepath.Join(a.opts.BackupDir, m.File)
 	rep.Backup.Manifest = rep.Backup.File + stash.ManifestSuffix
 	rep.Backup.Bytes = m.Bytes
-	return a.l.MarkMutation(ctx, id, true, rep.Backup.Manifest)
+	return a.l.MarkMutation(logCtx, id, true, rep.Backup.Manifest)
 }
 
 // group runs §4.4 steps 2–5 over one candidate group. An error mid-group
-// stops that group and is reported; the caller moves on to the next.
+// stops that group and is reported; the caller moves on to the next. A group
+// stopped after its first write is on record all the same (record), so that
+// undo can reverse the part that was done.
 func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]ledger.PrimaryFile) GroupReport {
 	gr := GroupReport{Signature: g.Signature, Keeper: g.Keeper}
 
@@ -274,19 +322,19 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 		return gr
 	}
 
-	if err := a.union(ctx, fresh.keeper, fresh.losers, &gr); err != nil {
+	// From here on the group is written to, and its first write puts it on
+	// record (record) — so however the writing ends, undo can find it.
+	c := &claim{signature: g.Signature}
+	a.current = c
+	err = a.write(ctx, fresh, plans, &gr)
+	a.current = nil
+	gr.Recorded = c.recorded
+	if err != nil {
 		gr.Errs = append(gr.Errs, err.Error())
-		return gr
-	}
-
-	for _, p := range plans {
-		lr, err := a.quarantine(ctx, p)
-		gr.Losers = append(gr.Losers, lr)
-		gr.Bytes += lr.Bytes
-		if err != nil {
-			gr.Errs = append(gr.Errs, err.Error())
-			return gr
+		if c.recorded {
+			gr.Notes = append(gr.Notes, partWayNote(g.Signature, a.runID))
 		}
+		return gr
 	}
 
 	// §4.4 step 4. Losers stay separate scenes in this design, so the keeper
@@ -297,14 +345,25 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 			fresh.keeper.ID, n))
 	}
 
-	if a.opts.Commit {
-		if err := a.l.SetOutcome(ctx, g.Signature, ledger.VerdictQuarantined, a.runID); err != nil {
-			gr.Errs = append(gr.Errs, err.Error())
-			return gr
-		}
-	}
 	gr.Done = true
 	return gr
+}
+
+// write is a group's writes, in §4.4's order: the union, then each loser's tag,
+// move and sidecars. It stops at the first that fails or is interrupted.
+func (a *applier) write(ctx context.Context, fresh freshGroup, plans []loserPlan, gr *GroupReport) error {
+	if err := a.union(ctx, fresh.keeper, fresh.losers, gr); err != nil {
+		return err
+	}
+	for _, p := range plans {
+		lr, err := a.quarantine(ctx, p)
+		gr.Losers = append(gr.Losers, lr)
+		gr.Bytes += lr.Bytes
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // freshGroup is one group as Stash reports it right now, not as the ledger
@@ -341,6 +400,9 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		if err != nil || reason != "" {
 			return freshGroup{}, reason, err
 		}
+		if pf := loser.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
+			return freshGroup{}, alreadyQuarantinedReason("scene "+id, pf.Path, a.opts.QuarantineDir, g.Signature), nil
+		}
 		out.losers = append(out.losers, *loser)
 	}
 	if len(out.losers) == 0 {
@@ -350,6 +412,17 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		return freshGroup{}, staleSignatureReason, nil
 	}
 	return out, "", nil
+}
+
+// alreadyQuarantinedReason is why a group holding a file that already sits in
+// quarantine is left alone. Apply never logs or sends a move that starts there:
+// the row's From is what undo restores a file to, and a second move would make
+// that the quarantine directory itself. A file gets there without its group
+// being on record when an older custodian was interrupted part-way through it.
+func alreadyQuarantinedReason(what, filePath, dir, signature string) string {
+	return fmt.Sprintf("%s's file %s is already inside %s — an earlier apply left it there, and moving it again would record quarantine as where it came from; "+
+		"`custodian undo %s` reverses that apply, after which the group can be applied whole",
+		what, filePath, dir, signature)
 }
 
 // staleSignatureReason is why a group whose files changed is skipped. It
@@ -500,7 +573,7 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 	return a.do(ctx, ledger.Mutation{
 		Kind: "union", Target: "scene " + keeper.ID,
 		From: string(fromJSON), To: string(toJSON), Note: "sceneUpdate",
-	}, func() error { return a.client.UpdateScene(ctx, update) })
+	}, func(ctx context.Context) error { return a.client.UpdateScene(ctx, update) })
 }
 
 // ownTags is custodian's own two tags as this Stash knows them. A scene's
@@ -596,7 +669,7 @@ func (a *applier) untagKeeper(ctx context.Context, own *ownTags, keeper *stash.S
 
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "untag", Target: "scene " + keeper.ID, From: a.opts.Tag, Note: "bulkSceneUpdate REMOVE — the keeper is not quarantined",
-	}, func() error { return a.client.RemoveSceneTags(ctx, remove, keeper.ID) }); err != nil {
+	}, func(ctx context.Context) error { return a.client.RemoveSceneTags(ctx, remove, keeper.ID) }); err != nil {
 		return nil, err
 	}
 	cleaned := *keeper
@@ -666,12 +739,13 @@ func (a *applier) quarantine(ctx context.Context, p loserPlan) (LoserReport, err
 
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + p.fileID, From: p.from, To: lr.To, Note: "moveFiles",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		return a.client.MoveFiles(ctx, []string{p.fileID},
 			stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: p.basename})
 	}); err != nil {
 		return lr, err
 	}
+	lr.Moved = true
 
 	lr.Sidecars = a.resolveSidecars(ctx, p.sidecars)
 	return lr, nil
@@ -689,6 +763,9 @@ func (a *applier) resolveSidecars(ctx context.Context, planned []sidecar.Planned
 	if !a.opts.Commit || len(planned) == 0 {
 		return out
 	}
+	// A video and its subtitles are one step as far as an interrupt goes: the
+	// video has moved, and captions left behind are what nothing matches again.
+	ctx = context.WithoutCancel(ctx)
 
 	res := a.opts.Sidecars.Apply(ctx, planned)
 	outcome := make(map[string]SidecarMove, len(planned))
@@ -712,6 +789,7 @@ func (a *applier) resolveSidecars(ctx context.Context, planned []sidecar.Planned
 }
 
 func (a *applier) logSidecar(ctx context.Context, m SidecarMove) {
+	ctx = context.WithoutCancel(ctx)
 	id, err := a.l.AppendMutation(ctx, ledger.Mutation{
 		RunID: a.runID, Kind: "sidecar", Target: pathmap.Base(m.From), From: m.From, To: m.To,
 	})
@@ -725,7 +803,7 @@ func (a *applier) logSidecar(ctx context.Context, m SidecarMove) {
 func (a *applier) tag(ctx context.Context, sceneID string) error {
 	return a.do(ctx, ledger.Mutation{
 		Kind: "tag", Target: "scene " + sceneID, To: a.opts.Tag, Note: "bulkSceneUpdate ADD",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		tagID, err := a.ensureTag(ctx)
 		if err != nil {
 			return err
@@ -835,23 +913,21 @@ func takenQuarantineNames(ctx context.Context, l *ledger.Ledger, dir string) (*q
 	return names, nil
 }
 
-// do sends one write, recording it in the mutation log before it goes and
-// stamping the outcome after. A dry run sends nothing and logs nothing: the
-// report it builds is the whole of its output.
-func (a *applier) do(ctx context.Context, m ledger.Mutation, send func() error) error {
+// do sends one write (sendLogged), unless the run was interrupted before it,
+// and puts the group it belongs to on record first (record). A dry run sends
+// nothing and logs nothing: the report it builds is the whole of its output.
+func (a *applier) do(ctx context.Context, m ledger.Mutation, send func(context.Context) error) error {
 	if !a.opts.Commit {
 		return nil
 	}
+	if err := interruptedBefore(ctx, m); err != nil {
+		return err
+	}
+	if err := a.record(ctx); err != nil {
+		return err
+	}
 	m.RunID = a.runID
-	id, err := a.l.AppendMutation(ctx, m)
-	if err != nil {
-		return err
-	}
-	if err := send(); err != nil {
-		_ = a.l.MarkMutation(ctx, id, false, err.Error())
-		return err
-	}
-	return a.l.MarkMutation(ctx, id, true, "")
+	return sendLogged(ctx, a.l, m, send)
 }
 
 // plannedGroups returns the live `certain` and `partial` groups `plan` has
@@ -905,7 +981,7 @@ func (a *applier) mistag(ctx context.Context, g ledger.Group) MistagReport {
 		Kind:   "tag",
 		Target: fmt.Sprintf("group %s (%d scenes)", g.Signature, len(g.SceneIDs)),
 		To:     a.opts.MistagTag, Note: "bulkSceneUpdate ADD",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		tagID, err := a.ensureMistagTag(ctx)
 		if err != nil {
 			return err
@@ -1049,6 +1125,11 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 		if sc.Files[i].ID == chosen {
 			continue
 		}
+		if insideDir(sc.Files[i].Path, a.opts.QuarantineDir) {
+			mr.Skipped, mr.Reason = true, alreadyQuarantinedReason(
+				"file "+sc.Files[i].ID, sc.Files[i].Path, a.opts.QuarantineDir, g.Signature)
+			return mr
+		}
 		if diff := notSameBytes(chosenFile, &sc.Files[i]); diff != "" {
 			mr.Skipped, mr.Reason = true, fmt.Sprintf(
 				"file %s and the kept file %s are not known to be the same bytes — %s — so nothing was touched; run `custodian sync` and `custodian scan`",
@@ -1081,32 +1162,41 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 		}
 	}
 
+	// As for a group of scenes: on record with its first write (record).
+	c := &claim{signature: g.Signature}
+	a.current = c
+	err = a.writeFiles(ctx, sc, chosen, plans, &mr)
+	a.current = nil
+	mr.Recorded = c.recorded
+	if err != nil {
+		mr.Errs = append(mr.Errs, err.Error())
+		if c.recorded {
+			mr.Notes = append(mr.Notes, partWayNote(g.Signature, a.runID))
+		}
+		return mr
+	}
+	mr.Done = true
+	return mr
+}
+
+// writeFiles is a multifile group's writes: the primary, then each other
+// file's move and sidecars. It stops at the first that fails or is interrupted.
+func (a *applier) writeFiles(ctx context.Context, sc *stash.Scene, chosen string, plans []filePlan, mr *MultifileReport) error {
 	if primary := sc.PrimaryFile(); primary != nil && primary.ID != chosen {
-		if err := a.setPrimary(ctx, sceneID, primary.ID, chosen); err != nil {
-			mr.Errs = append(mr.Errs, err.Error())
-			return mr
+		if err := a.setPrimary(ctx, sc.ID, primary.ID, chosen); err != nil {
+			return err
 		}
 		mr.PrimarySet = true
 	}
-
 	for _, p := range plans {
 		moved, err := a.quarantineFile(ctx, p)
 		mr.Moved = append(mr.Moved, moved)
 		mr.Bytes += moved.Bytes
 		if err != nil {
-			mr.Errs = append(mr.Errs, err.Error())
-			return mr
+			return err
 		}
 	}
-
-	if a.opts.Commit {
-		if err := a.l.SetOutcome(ctx, g.Signature, ledger.VerdictQuarantined, a.runID); err != nil {
-			mr.Errs = append(mr.Errs, err.Error())
-			return mr
-		}
-	}
-	mr.Done = true
-	return mr
+	return nil
 }
 
 // notSameBytes returns what says a and b are not the same bytes, or "" when
@@ -1148,7 +1238,7 @@ func notSameBytes(a, b *stash.File) string {
 func (a *applier) setPrimary(ctx context.Context, sceneID, from, to string) error {
 	return a.do(ctx, ledger.Mutation{
 		Kind: "primary", Target: "scene " + sceneID, From: from, To: to, Note: "SetPrimaryFile",
-	}, func() error { return a.client.SetPrimaryFile(ctx, sceneID, to) })
+	}, func(ctx context.Context) error { return a.client.SetPrimaryFile(ctx, sceneID, to) })
 }
 
 // filePlan is the multifile shape's loserPlan: one file's move into
@@ -1187,11 +1277,12 @@ func (a *applier) quarantineFile(ctx context.Context, p filePlan) (MovedFile, er
 	mf := p.report
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + p.file.ID, From: p.file.Path, To: mf.To, Note: "moveFiles",
-	}, func() error {
+	}, func(ctx context.Context) error {
 		return a.client.MoveFiles(ctx, []string{p.file.ID}, stash.MoveTarget{Folder: a.opts.QuarantineDir, Basename: p.basename})
 	}); err != nil {
 		return mf, err
 	}
+	mf.Moved = true
 
 	mf.Sidecars = a.resolveSidecars(ctx, p.sidecars)
 	return mf, nil

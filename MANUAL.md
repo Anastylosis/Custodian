@@ -472,8 +472,27 @@ something it did not judge:
   group — is not one of the copies whose runtime matches the canonical one.
   Everything that is not the keeper is quarantined, so `apply` does not take
   the keeper on trust: run `plan` again.
+- a loser's file is already inside the quarantine directory. `apply` never
+  moves a file a second time — the move it logs is where `undo` takes the
+  file back to — so run `custodian undo <signature>` first.
 
 A skipped group says what to re-run (`sync`, then `scan`).
+
+**A group that stops part-way.** A group goes on record as `quarantined`,
+under the run that is working on it, with its **first** write rather than its
+last. If a later write fails — the second loser's `moveFiles` is refused,
+Stash goes away — the report marks the group failed and says so, and the group
+is still one `custodian undo <signature>` (or `undo --run N`) finds: it
+reverses as much as was done, after which `apply` takes the group again,
+whole. Until then `prune` leaves it alone and says that `apply` did not finish
+it. `<backup-name>.changes.json` lists such a group with `"incomplete": true`.
+
+**Ctrl-C** (or a `SIGTERM`) stops `apply`, `prune` and `undo` *between*
+writes: the write in flight finishes and is logged, a video that has moved
+still gets its subtitles, nothing is sent after that, and the report of what
+was done is printed as usual. An interrupted group is a group that stopped
+part-way, as above. A second Ctrl-C kills custodian outright; the write then
+in flight shows as `PENDING` in `custodian log`.
 
 ```
 === custodian apply (DRY RUN) ===
@@ -533,7 +552,9 @@ carry the quarantine tag:
    keeper already has is deleted with the video it belonged to.
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
-left alone. So is a group whose keeper no longer has a file in Stash — or, for
+left alone. So is a group `apply` did not finish (a loser was never tagged, or
+its move failed) — undo it and apply it again — and a group whose keeper no
+longer has a file in Stash — or, for
 a scene that held several copies of one file, whose kept copy is gone: what
 sits in quarantine may then be the last copy, and `prune` says so instead of
 deleting it.
@@ -570,6 +591,9 @@ anything is removed.
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
 | `--limit N` | 0 | cap how many groups are acted on |
 
+An interrupt (Ctrl-C) stops `prune` between groups, never between a group's
+merge and its delete.
+
 `prune` is not undoable. Its verified backup is its reversal.
 
 ### `custodian undo`
@@ -589,8 +613,31 @@ left it, rather than moved home still marked for deletion. While any loser of
 a group could not be restored the keeper keeps what the union gave it and the
 group stays `quarantined`; fix the cause and run the same `undo` again.
 
-`undo` never adds anything. Only a group still in the `quarantined` verdict
-can be undone; `prune` has already merged and deleted a `reclaimed` one.
+`undo` works from the rows the log actually holds, so a group `apply` stopped
+part-way through is reversed as far as it was done: a loser `apply` never
+reached is left alone, one it tagged and could not move is only un-tagged, and
+the keeper's fields are restored from whatever union was logged.
+
+A file goes back to the **earliest** place the log shows it came from, across
+every run that moved it into quarantine since it was last undone, and never
+into the quarantine directory itself: if the log knows no origin outside it,
+the restore is refused, before the tag comes off, and the group stays
+`quarantined`. If you ran `apply` with `--quarantine-dir`, pass the same value
+to `undo`.
+
+`undo` never adds anything. Only a group in the `quarantined` verdict can be
+undone; `prune` has already merged and deleted a `reclaimed` one. The one
+exception is for ledgers written by an older custodian, which did not record
+a group that stopped part-way: a `certain` or `partial` group with no applying
+run, whose losers the log shows tagged and never un-tagged, can be undone **by
+signature**, and keeps its verdict.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--run N` | — | undo every group apply run `N` put on record, instead of naming a signature |
+| `--commit` | off | actually reverse the quarantine |
+| `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
+| `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing is restored into it |
 
 ```sh
 custodian undo 009feb303cf8            # one group, by signature
@@ -1038,8 +1085,9 @@ file, so a typo two or three characters off still gets named correctly.
    moved, and the tag added.
 7. **`undo` reverses an apply** from that log, and only ever removes what
    Custodian added. It refuses to move a file back onto a path something else
-   now occupies, and skips restoring any keeper field someone has changed
-   since.
+   now occupies, or into the quarantine directory, and skips restoring any
+   keeper field someone has changed since. A group is on record from its first
+   write, so one that failed or was interrupted part-way can still be undone.
 8. **`prune` is the only irreversible step**, it runs only on what was
    quarantined and logged, it skips anything that was un-tagged, and its
    verified backup is its reversal.

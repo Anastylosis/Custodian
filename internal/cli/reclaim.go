@@ -38,6 +38,13 @@ Nothing is deleted. The loser scene stays in Stash carrying the quarantine
 tag, so it can be reviewed and rescued from Stash's own UI; "custodian prune"
 is what merges and deletes, 30 days later.
 
+A group is put on record as quarantined with its first write, not its last.
+One that breaks part-way, or is interrupted, is therefore still found by
+"custodian undo", which reverses as much as was done; apply takes it again
+after that. A file already inside the quarantine directory is never moved a
+second time. Ctrl-C stops the run between writes: the one in flight finishes
+and is logged, and the report says what was done.
+
 Dry run by default: the plan above is computed in full — including the exact
 mutations that would be sent — and nothing is written anywhere.`,
 		RunE: runApply,
@@ -85,7 +92,9 @@ func runApply(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	report, err := reclaim.Apply(ctx, client, l, opts)
+	runCtx, release := interruptible(cmd)
+	defer release()
+	report, err := reclaim.Apply(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err
 }
@@ -154,9 +163,10 @@ than --age ago, whose losers still carry the quarantine tag:
   3. deleteFiles their videos from disk
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
-left alone. So is a group holding a file that is not the one apply logged, or
-that no longer sits inside the quarantine directory: prune deletes nothing
-else. Dry run by default.`,
+left alone. So is a group apply did not finish, and one holding a file that
+is not the one apply logged or that no longer sits inside the quarantine
+directory: prune deletes nothing else. Ctrl-C stops the run between groups,
+never between a merge and its delete. Dry run by default.`,
 		RunE: runPrune,
 	}
 	cmd.Flags().StringVar(&flagPruneAge, "age", "30d", "how long a quarantine must have sat before it is pruned")
@@ -215,7 +225,9 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	report, err := reclaim.Prune(ctx, client, l, opts)
+	runCtx, release := interruptible(cmd)
+	defer release()
+	report, err := reclaim.Prune(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err
 }
