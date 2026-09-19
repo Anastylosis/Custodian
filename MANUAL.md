@@ -468,6 +468,10 @@ something it did not judge:
 - the primary files' oshashes are no longer the ones the group's signature
   was built from — a file replaced in place keeps its path and is a
   different video.
+- the stored keeper is not one of the group's scenes, or — in a `partial`
+  group — is not one of the copies whose runtime matches the canonical one.
+  Everything that is not the keeper is quarantined, so `apply` does not take
+  the keeper on trust: run `plan` again.
 
 A skipped group says what to re-run (`sync`, then `scan`).
 

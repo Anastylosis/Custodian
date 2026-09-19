@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
@@ -314,6 +315,9 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if g.Keeper == "" {
 		return out, "no keeper stored — run `custodian plan` first", nil
 	}
+	if reason := keeperRefusal(g); reason != "" {
+		return out, reason, nil
+	}
 
 	keeper, reason, err := a.scene(ctx, g.Keeper, files)
 	if err != nil || reason != "" {
@@ -386,6 +390,36 @@ func signatureToken(sc *stash.Scene) string {
 		}
 	}
 	return "scene:" + sc.ID
+}
+
+// keeperRefusal holds the stored keeper to the group it is stored on, and
+// returns why it cannot be kept, or "". Everything that is not the keeper is
+// quarantined, so a wrong keeper is the costliest thing a group can carry, and
+// the ledger clearing a stale one (on a verdict change, or when it leaves the
+// group) is not a reason for apply to take it on trust.
+//
+// A keeper from outside the group would make every member a loser. And in a
+// `partial` group only a copy that matches the canonical runtime may be kept
+// (REBUILD.md §4.3: completeness sits above every quality rule): plan
+// restricts its choice to evidence.CompleteSceneIDs, and a keeper outside that
+// set is a clip about to outlive the full scene.
+func keeperRefusal(g ledger.Group) string {
+	if !slices.Contains(g.SceneIDs, g.Keeper) {
+		return fmt.Sprintf("keeper %s is not one of this group's scenes (%s) — run `custodian plan` again",
+			g.Keeper, strings.Join(g.SceneIDs, ", "))
+	}
+	if g.Verdict != ledger.VerdictPartial {
+		return ""
+	}
+	complete := evidence.CompleteSceneIDs(g)
+	switch {
+	case len(complete) == 0:
+		return "the group is `partial` and no scene in it is recorded as a complete copy — run `custodian rejudge`, then `custodian plan`"
+	case !slices.Contains(complete, g.Keeper):
+		return fmt.Sprintf("keeper %s is not a complete copy: the group is `partial` and only scene(s) %s match the canonical runtime — run `custodian plan` again",
+			g.Keeper, strings.Join(complete, ", "))
+	}
+	return ""
 }
 
 // scene fetches one scene and checks it against what the ledger recorded.

@@ -702,7 +702,9 @@ func TestPlannedGroupsIncludesPartialAlongsideCertain(t *testing.T) {
 	}
 	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
 		{Signature: sig1, SceneIDs: []string{"10", "11"}, Verdict: ledger.VerdictCertain, Reason: "x"},
-		{Signature: sigPartial, SceneIDs: []string{"30", "31"}, Verdict: ledger.VerdictPartial, Reason: "x"},
+		{Signature: sigPartial, SceneIDs: []string{"30", "31"}, Verdict: ledger.VerdictPartial, Reason: "x",
+			Evidence: []ledger.Evidence{{Generator: "canonical_duration", Kind: "canonical_duration",
+				Detail: "30: stash-box: 1800s actual vs 1800s canonical (match)"}}},
 	}); err != nil {
 		t.Fatalf("ReplaceGroups: %v", err)
 	}
@@ -780,5 +782,122 @@ func TestFreshSignature(t *testing.T) {
 		if got := signatureMatches(tc.stored, tc.scenes); got != tc.want {
 			t.Errorf("%s: signatureMatches(%q) = %v, want %v", tc.name, tc.stored, got, tc.want)
 		}
+	}
+}
+
+// A stored keeper that is not one of the group's scenes makes every member a
+// loser. When that scene is known to the ledger through another group, the
+// fetch passes — and the group's own best copy is quarantined with the rest.
+func TestAKeeperFromOutsideTheGroupIsRefused(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/a/keep.mp4", 4<<30),
+		scene("11", "/data/a/clip.mp4", 2<<30),
+		scene("20", "/data/b/keep2.mp4", 4<<30),
+		scene("21", "/data/b/other.mp4", 1<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
+	if err := l.SetChoice(t.Context(), sigB, "10", []string{"20", "21"}, nil); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(rep.Groups) != 2 || !rep.Groups[0].Done {
+		t.Fatalf("groups = %+v, want the sound group applied", rep.Groups)
+	}
+	if g := rep.Groups[1]; !g.Skipped || !strings.Contains(g.Reason, "keeper 10 is not one of this group's scenes") {
+		t.Fatalf("group = %+v, want it refused for its foreign keeper", g)
+	}
+	for _, id := range []string{"20", "21"} {
+		if sc, _ := f.scene(id); strings.HasPrefix(sc.Files[0].Path, DefaultQuarantineDir) || len(sc.Tags) != 0 {
+			t.Errorf("scene %s was touched: %+v", id, sc)
+		}
+	}
+	assertVerdict(t, l, sigB, ledger.VerdictCertain)
+}
+
+// seedPartialGroup writes a `partial` group the way rejudge leaves one: a
+// canonical_duration row per scene, ending in the class it was given.
+func seedPartialGroup(t *testing.T, l *ledger.Ledger, keeper string, scenes []stash.Scene, details ...string) {
+	t.Helper()
+	ctx := t.Context()
+	runID, err := l.BeginRun(ctx, "full", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.UpsertScenes(ctx, runID, scenes); err != nil {
+		t.Fatalf("UpsertScenes: %v", err)
+	}
+	g := ledger.Group{Signature: sigPartial, Verdict: ledger.VerdictPartial, Reason: "one copy is shorter than canonical"}
+	for _, sc := range scenes {
+		g.SceneIDs = append(g.SceneIDs, sc.ID)
+	}
+	for _, d := range details {
+		g.Evidence = append(g.Evidence, ledger.Evidence{Generator: "canonical_duration", Kind: "canonical_duration", Detail: d})
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{g}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	var losers []string
+	for _, id := range g.SceneIDs {
+		if id != keeper {
+			losers = append(losers, id)
+		}
+	}
+	if err := l.SetChoice(ctx, sigPartial, keeper, losers, nil); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+}
+
+// In a `partial` group only a copy that matches the canonical runtime may be
+// kept. Plan restricts its choice to those; apply does not take its word.
+func TestAPartialGroupKeepsOnlyACompleteCopy(t *testing.T) {
+	details := []string{
+		"30: stash-box: 1800s actual vs 1800s canonical (match)",
+		"31: stash-box: 600s actual vs 1800s canonical (shorter)",
+	}
+	for _, tc := range []struct {
+		name    string
+		keeper  string
+		details []string
+		reason  string
+	}{
+		{"the complete copy", "30", details, ""},
+		{"the clip", "31", details, "keeper 31 is not a complete copy"},
+		{"no complete copy recorded", "30", nil, "no scene in it is recorded as a complete copy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The clip is the bigger file: quality rules alone would keep it.
+			scenes := []stash.Scene{
+				scene("30", "/data/keep/complete.mp4", 1<<30),
+				scene("31", "/data/tmp/clip.mp4", 3<<30),
+			}
+			f, c := newFakeStash(t, scenes...)
+			l := newLedger(t)
+			seedPartialGroup(t, l, tc.keeper, scenes, tc.details...)
+
+			rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			g := rep.Groups[0]
+			if tc.reason == "" {
+				if !g.Done {
+					t.Fatalf("group = %+v, want it applied", g)
+				}
+				return
+			}
+			if !g.Skipped || !strings.Contains(g.Reason, tc.reason) {
+				t.Fatalf("group = %+v, want it refused: %s", g, tc.reason)
+			}
+			if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+				t.Errorf("writes = %v, want the backup alone", got)
+			}
+			assertVerdict(t, l, sigPartial, ledger.VerdictPartial)
+		})
 	}
 }
