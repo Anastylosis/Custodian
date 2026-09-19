@@ -171,6 +171,10 @@ func pruneChangeEntries(rep PruneReport, at string) []ChangeEntry {
 			}
 			ce.Deleted = append(ce.Deleted, l.FileID)
 		}
+		// Merged by an earlier run; only the delete is this one's.
+		for _, l := range g.Leftovers {
+			ce.Deleted = append(ce.Deleted, l.FileID)
+		}
 		out = append(out, ce)
 	}
 	return out

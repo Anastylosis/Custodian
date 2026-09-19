@@ -220,8 +220,10 @@ func (f *fakeStash) answer(op string, vars map[string]any) string {
 	case "findScenes":
 		return f.findScenes(vars)
 	case "sceneMerge":
+		f.applySceneMerge(vars)
 		return `{"data":{"sceneMerge":{"id":"1"}}}`
 	case "deleteFiles":
+		f.applyDeleteFiles(vars)
 		return `{"data":{"deleteFiles":true}}`
 	case "backupDatabase":
 		return `{"data":{"backupDatabase":"/downloadBackup?t=1&filename=local.sqlite.85.20260101"}}`
@@ -384,6 +386,48 @@ func (f *fakeStash) applyMoveFiles(vars map[string]any) {
 		if changed {
 			f.scenes[sceneID] = sc
 		}
+	}
+}
+
+// applySceneMerge does what Stash's sceneMerge does to files and scenes: the
+// sources' files are re-parented onto the destination, after its own, and the
+// source scenes cease to exist. That is the state a failed deleteFiles leaves.
+func (f *fakeStash) applySceneMerge(vars map[string]any) {
+	input, _ := vars["input"].(map[string]any)
+	dest, _ := input["destination"].(string)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	keeper, ok := f.scenes[dest]
+	if !ok {
+		return
+	}
+	for _, id := range toStrings(input["source"]) {
+		src, ok := f.scenes[id]
+		if !ok {
+			continue
+		}
+		keeper.Files = append(keeper.Files, src.Files...)
+		delete(f.scenes, id)
+	}
+	f.scenes[dest] = keeper
+}
+
+// applyDeleteFiles removes the named files from whichever scene holds them.
+func (f *fakeStash) applyDeleteFiles(vars map[string]any) {
+	ids := toStrings(vars["ids"])
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for sceneID, sc := range f.scenes {
+		kept := sc.Files[:0:0]
+		for _, file := range sc.Files {
+			if !slices.Contains(ids, file.ID) {
+				kept = append(kept, file)
+			}
+		}
+		sc.Files = kept
+		f.scenes[sceneID] = sc
 	}
 }
 

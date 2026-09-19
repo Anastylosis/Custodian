@@ -594,6 +594,17 @@ anything is removed.
 An interrupt (Ctrl-C) stops `prune` between groups, never between a group's
 merge and its delete.
 
+`sceneMerge` cannot be taken back, so every check and the look at the library
+for subtitles happen before it, and nothing but `deleteFiles` comes after. If
+that delete fails all the same — a timeout, Stash refusing — the loser scenes
+are gone and their files hang off the keeper, still inside quarantine; the
+report says so and the group stays `quarantined`. The next `prune` finishes
+the job without a second merge: it deletes a file the keeper holds only when
+`apply` logged that file id for this group, the file is inside the quarantine
+directory, the keeper's own file is not, and the log holds Custodian's own
+merge of the vanished loser into this keeper. A loser merged or deleted by
+hand carries no such record, and its file is reported, not deleted.
+
 `prune` is not undoable. Its verified backup is its reversal.
 
 ### `custodian undo`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,6 +78,10 @@ type PruneGroup struct {
 	Reason    string
 	Rescued   []string
 	Losers    []PruneLoser
+	// Leftovers are files an earlier prune's sceneMerge left on the keeper when
+	// the deleteFiles after it failed: their loser scenes no longer exist, so
+	// they are deleted without a merge (collectLeftovers). SceneID is empty.
+	Leftovers []PruneLoser
 	// SidecarsRescued and SidecarsDeleted are the companions of the deleted
 	// videos that followed the keeper, and those deleted with their video
 	// because the keeper already had that caption.
@@ -181,12 +186,18 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 		ids = append(ids, l.SceneID)
 		fmt.Fprintf(b, "  delete:  %s (%s)\n", l.Path, confirm.HumanBytes(l.Bytes))
 	}
+	for _, l := range g.Leftovers {
+		fmt.Fprintf(b, "  delete:  %s (%s) — left on the keeper by an earlier prune, whose merge went through and whose delete did not\n",
+			l.Path, confirm.HumanBytes(l.Bytes))
+	}
 	switch {
 	case g.Multifile && len(g.Losers) > 0:
 		fmt.Fprintf(b, "  %s — same scene, no merge needed\n", verb(dryRun, "deleteFiles", "would deleteFiles"))
 	case len(ids) > 0:
 		fmt.Fprintf(b, "  merge:   %s %s → %s\n",
 			verb(dryRun, "sceneMerge", "would sceneMerge"), strings.Join(ids, ", "), g.Keeper)
+	case len(g.Leftovers) > 0:
+		fmt.Fprintf(b, "  %s — the merge was already made\n", verb(dryRun, "deleteFiles", "would deleteFiles"))
 	}
 	for _, m := range g.SidecarsRescued {
 		fmt.Fprintf(b, "  sidecar: %s → %s (%s — the keeper had none)\n",
@@ -330,11 +341,20 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	}
 	keeperPath := kf.Path
 
-	if reason := p.collectLosers(ctx, g, &pg); reason != "" {
+	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
+	if err != nil {
+		pg.Skipped, pg.Reason = true, err.Error()
+		return pg
+	}
+	gone, reason := p.collectLosers(ctx, g, rows, &pg)
+	if reason == "" {
+		reason = p.collectLeftovers(ctx, g, keeper, gone, rows, &pg)
+	}
+	if reason != "" {
 		pg.Skipped, pg.Reason = true, reason
 		return pg
 	}
-	if len(pg.Losers) == 0 {
+	if len(pg.Losers)+len(pg.Leftovers) == 0 {
 		pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
 		return pg
 	}
@@ -367,11 +387,10 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 // for, and has to still sit inside the quarantine directory. A loser put back
 // by hand, one that has taken on another primary file since, or one quarantined
 // under a different configuration is none of prune's business, and says so.
-func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGroup) string {
-	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
-	if err != nil {
-		return err.Error()
-	}
+//
+// rows is the applying run's log. The loser scenes Stash no longer has come
+// back as gone, for collectLeftovers to account for.
+func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledger.Mutation, pg *PruneGroup) (gone []string, reason string) {
 	var unfinished []string
 	for _, id := range g.SceneIDs {
 		if id == g.Keeper {
@@ -379,10 +398,11 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 		}
 		sc, found, err := p.client.FindScene(ctx, id)
 		if err != nil {
-			return err.Error()
+			return nil, err.Error()
 		}
 		if !found {
-			continue // already reclaimed, or deleted by hand
+			gone = append(gone, id) // merged by an earlier prune, or deleted by hand
+			continue
 		}
 		if !hasTag(sc, p.opts.Tag) {
 			// Un-tagged by someone, or never tagged at all: apply puts a group
@@ -397,11 +417,11 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 		}
 		pf := sc.PrimaryFile()
 		if pf == nil {
-			return fmt.Sprintf("loser %s has no file left", id)
+			return nil, fmt.Sprintf("loser %s has no file left", id)
 		}
 		move, logged := findRow(rows, "move", "file "+pf.ID)
 		if !logged {
-			return fmt.Sprintf("loser %s holds %s, and file %s is not one the applying run quarantined — prune deletes only what apply logged",
+			return nil, fmt.Sprintf("loser %s holds %s, and file %s is not one the applying run quarantined — prune deletes only what apply logged",
 				id, pf.Path, pf.ID)
 		}
 		if !insideDir(pf.Path, p.opts.QuarantineDir) && (move.OK == nil || !*move.OK) {
@@ -410,7 +430,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 			continue
 		}
 		if !insideDir(pf.Path, p.opts.QuarantineDir) {
-			return fmt.Sprintf("loser %s still carries %s but its file %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine (`custodian undo` reverses the group; un-tagging the scene in Stash rescues it)",
+			return nil, fmt.Sprintf("loser %s still carries %s but its file %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine (`custodian undo` reverses the group; un-tagging the scene in Stash rescues it)",
 				id, p.opts.Tag, pf.Path, p.opts.QuarantineDir)
 		}
 		pg.Losers = append(pg.Losers, PruneLoser{
@@ -419,24 +439,115 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, pg *PruneGro
 		pg.Bytes += pf.Size
 	}
 	if len(unfinished) > 0 {
-		return fmt.Sprintf("apply did not finish this group — scene(s) %s never reached quarantine; `custodian undo %s` reverses what it did, after which the group can be applied whole",
+		return nil, fmt.Sprintf("apply did not finish this group — scene(s) %s never reached quarantine; `custodian undo %s` reverses what it did, after which the group can be applied whole",
 			strings.Join(unfinished, ", "), g.Signature)
 	}
 	if len(pg.Rescued) > 0 {
-		return fmt.Sprintf("rescued: scene(s) %s no longer carry %s",
+		return nil, fmt.Sprintf("rescued: scene(s) %s no longer carry %s",
 			strings.Join(pg.Rescued, ", "), p.opts.Tag)
 	}
+	return gone, ""
+}
+
+// collectLeftovers finds what an earlier prune left half done. sceneMerge
+// cannot be taken back, so when the deleteFiles after it fails — a timeout,
+// Stash refusing — the loser scenes are gone and their files hang off the
+// keeper, still inside quarantine. collectLosers then finds no loser at all,
+// and the group used to be skipped as "already gone" by every prune after: the
+// bytes never freed, the keeper left holding videos that are not the same.
+//
+// A leftover is deleted only when all of it can be accounted for, and anything
+// else is reported rather than guessed at: the file's id is one the applying
+// run logged a move for; it hangs off the keeper; it is inside the quarantine
+// directory; and the log holds custodian's own merge of every gone loser into
+// this keeper. That merge row is what stands in for the tag, which went with
+// the scene: prune only ever merges a loser it found still tagged. Scenes
+// merged or deleted by hand carry no such proof, and are none of prune's
+// business. The file the keeper keeps must be neither a leftover nor in
+// quarantine itself.
+func (p *pruner) collectLeftovers(ctx context.Context, g ledger.Group, keeper *stash.Scene, gone []string, rows []ledger.Mutation, pg *PruneGroup) string {
+	var left []stash.File
+	for _, f := range keeper.Files {
+		if _, logged := findRow(rows, "move", "file "+f.ID); logged {
+			left = append(left, f)
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(left))
+	for _, f := range left {
+		ids = append(ids, f.ID)
+	}
+	held := fmt.Sprintf("keeper %s holds file(s) %s, which apply quarantined from this group's losers", g.Keeper, strings.Join(ids, ", "))
+
+	if len(gone) == 0 {
+		return held + ", while every loser scene still exists — that is not something prune did, and nothing is deleted"
+	}
+	log, err := p.l.Mutations(ctx, 0)
+	if err != nil {
+		return err.Error()
+	}
+	for _, id := range gone {
+		if !mergeLogged(log, g.Keeper, id) {
+			return fmt.Sprintf("%s, but the log holds no merge of scene %s into it by custodian — the scene was merged or deleted by hand, and prune deletes only what it can account for (delete the file in Stash if it is not wanted)",
+				held, id)
+		}
+	}
+
+	kf := keeper.PrimaryFile()
+	for _, f := range left {
+		switch {
+		case f.ID == kf.ID:
+			return fmt.Sprintf("%s, and %s is now the keeper's primary file — nothing is deleted", held, f.ID)
+		case !insideDir(f.Path, p.opts.QuarantineDir):
+			return fmt.Sprintf("%s, but %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine",
+				held, f.Path, p.opts.QuarantineDir)
+		}
+	}
+	if insideDir(kf.Path, p.opts.QuarantineDir) {
+		return fmt.Sprintf("the file this keeper keeps, %s, is itself inside %s — nothing is deleted", kf.Path, p.opts.QuarantineDir)
+	}
+
+	for _, f := range left {
+		pg.Leftovers = append(pg.Leftovers, PruneLoser{FileID: f.ID, Path: f.Path, Bytes: f.Size})
+		pg.Bytes += f.Size
+	}
 	return ""
+}
+
+// mergeLogged reports whether the log holds a sceneMerge of loser into keeper
+// that custodian sent. A row marked failed counts: a merge that timed out and
+// went through all the same is how the state collectLeftovers handles arises.
+func mergeLogged(log []ledger.Mutation, keeper, loser string) bool {
+	for _, m := range log {
+		if m.Kind != "merge" || m.Target != "scene "+keeper {
+			continue
+		}
+		if slices.Contains(strings.Split(m.From, ", "), loser) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeAndDelete folds the losers into the keeper and then deletes their
 // files, in that order: merging first moves the files onto the keeper, so
 // deleting them afterwards leaves no scene pointing at a missing video.
+//
+// Everything that can fail harmlessly — every check, and the look at the
+// library for subtitles — comes BEFORE the merge, so that nothing but the
+// delete sits after the step that cannot be taken back. Leftovers (an earlier
+// run's merge, never followed by its delete) have no scene left to merge and
+// join the delete.
 func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string, pg *PruneGroup) error {
 	sceneIDs := make([]string, 0, len(pg.Losers))
-	fileIDs := make([]string, 0, len(pg.Losers))
+	fileIDs := make([]string, 0, len(pg.Losers)+len(pg.Leftovers))
 	for _, l := range pg.Losers {
 		sceneIDs = append(sceneIDs, l.SceneID)
+		fileIDs = append(fileIDs, l.FileID)
+	}
+	for _, l := range pg.Leftovers {
 		fileIDs = append(fileIDs, l.FileID)
 	}
 
@@ -451,14 +562,16 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 	}
 
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
-	if err := a.do(ctx, ledger.Mutation{
-		Kind: "merge", Target: "scene " + keeperID,
-		From: strings.Join(sceneIDs, ", "), To: keeperID, Note: "sceneMerge, play+o history",
-	}, func(ctx context.Context) error {
-		return p.client.MergeScenes(ctx, keeperID, sceneIDs, nil,
-			stash.MergeOptions{PlayHistory: true, OHistory: true})
-	}); err != nil {
-		return err
+	if len(sceneIDs) > 0 {
+		if err := a.do(ctx, ledger.Mutation{
+			Kind: "merge", Target: "scene " + keeperID,
+			From: strings.Join(sceneIDs, ", "), To: keeperID, Note: "sceneMerge, play+o history",
+		}, func(ctx context.Context) error {
+			return p.client.MergeScenes(ctx, keeperID, sceneIDs, nil,
+				stash.MergeOptions{PlayHistory: true, OHistory: true})
+		}); err != nil {
+			return err
+		}
 	}
 
 	// The merge cannot be taken back, so an interrupt no longer stops anything
@@ -467,9 +580,10 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 	ctx = context.WithoutCancel(ctx)
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
-		From: pathsOf(pg.Losers), Note: "deleteFiles — removes the videos from disk",
+		From: pathsOf(pg.Losers, pg.Leftovers), Note: "deleteFiles — removes the videos from disk",
 	}, func(ctx context.Context) error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
-		return err
+		return fmt.Errorf("the losers are merged into keeper %s and their files were NOT deleted — they hang off it inside %s, the group stays `quarantined`, and the next `custodian prune` deletes them: %w",
+			keeperID, p.opts.QuarantineDir, err)
 	}
 
 	p.retireSidecars(ctx, planned, pg)
@@ -498,7 +612,7 @@ func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneG
 		return nil, nil
 	}
 	var out []sidecar.PlannedMove
-	for _, l := range pg.Losers {
+	for _, l := range slices.Concat(pg.Losers, pg.Leftovers) {
 		moves, err := p.opts.Sidecars.Plan(ctx, l.Path, keeperPath)
 		if p.watch.Observe(err) {
 			return nil, fmt.Errorf("nothing merged or deleted: %w", err)
@@ -612,7 +726,7 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
-		From: pathsOf(pg.Losers), Note: "deleteFiles — removes the videos from disk",
+		From: pathsOf(pg.Losers, nil), Note: "deleteFiles — removes the videos from disk",
 	}, func(ctx context.Context) error { return p.client.DeleteFiles(ctx, fileIDs...) }); err != nil {
 		pg.Errs = append(pg.Errs, err.Error())
 		return pg
@@ -660,9 +774,9 @@ func (p *pruner) multifileLoserRefusal(survivor, f *stash.File) string {
 	return ""
 }
 
-func pathsOf(losers []PruneLoser) string {
-	out := make([]string, 0, len(losers))
-	for _, l := range losers {
+func pathsOf(losers, leftovers []PruneLoser) string {
+	out := make([]string, 0, len(losers)+len(leftovers))
+	for _, l := range slices.Concat(losers, leftovers) {
 		out = append(out, l.Path)
 	}
 	return strings.Join(out, ", ")

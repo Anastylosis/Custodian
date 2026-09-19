@@ -166,7 +166,13 @@ A loser someone un-tagged in Stash has been rescued, and its whole group is
 left alone. So is a group apply did not finish, and one holding a file that
 is not the one apply logged or that no longer sits inside the quarantine
 directory: prune deletes nothing else. Ctrl-C stops the run between groups,
-never between a merge and its delete. Dry run by default.`,
+never between a merge and its delete.
+
+Everything that can fail harmlessly is done before the merge, which cannot be
+taken back. If the delete after it fails all the same, the losers' files are
+left hanging off the keeper inside quarantine and the group stays
+quarantined; the next prune finds them there — by the file ids apply logged
+and its own logged merge — and deletes them. Dry run by default.`,
 		RunE: runPrune,
 	}
 	cmd.Flags().StringVar(&flagPruneAge, "age", "30d", "how long a quarantine must have sat before it is pruned")
