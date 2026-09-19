@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -87,13 +88,17 @@ type SidecarsConfig struct {
 	// Extensions are the companion file types that follow a video.
 	Extensions []string `yaml:"extensions"`
 
-	// Access selects the backend: auto, local, ssh or off.
-	// auto picks ssh when sidecars.ssh.host is set, otherwise local.
+	// Access selects the backend: auto, local, ssh, stash or off.
+	// auto picks ssh when sidecars.ssh.host is set, otherwise local. stash
+	// reaches the files through the custodian-fs Stash plugin instead of a
+	// mount or an SSH account — see MANUAL.md, "Stash-plugin access".
 	Access string `yaml:"access"`
 
 	// PathMap translates the paths Stash reports into paths reachable from
 	// wherever custodian runs. Required whenever those differ — which is
-	// most Docker deployments, where Stash reports /data.
+	// most Docker deployments, where Stash reports /data. Must be empty when
+	// Access is stash: the plugin already sees Stash's own paths, and a map
+	// on top would mis-translate every one of them.
 	PathMap []PathMapRule `yaml:"path_map"`
 
 	SSH SidecarSSHConfig `yaml:"ssh"`
@@ -195,7 +200,44 @@ func (c *Config) Validate() error {
 	if c.Quarantine.Tag == "" {
 		return errors.New("config: quarantine.tag must not be empty — prune finds losers by it")
 	}
+	if strings.ToLower(strings.TrimSpace(c.Sidecars.Access)) == "stash" {
+		if len(c.Sidecars.PathMap) > 0 {
+			return errors.New("config: sidecars.access is stash but sidecars.path_map is set — the plugin already sees Stash's own paths, so a map would mis-translate every one of them; leave path_map empty")
+		}
+		if len(c.Sidecars.Extensions) > 0 && !extensionsMatchDefault(c.Sidecars.Extensions) {
+			return fmt.Errorf("config: sidecars.access is stash but sidecars.extensions is customised — the custodian-fs plugin only reads and writes the default set (%s); use a different access mode or drop the override",
+				strings.Join(stashDefaultExtensions, ", "))
+		}
+	}
 	return nil
+}
+
+// stashDefaultExtensions is the sidecar extension list the custodian-fs
+// plugin actually accepts. It duplicates sidecar.DefaultExtensions rather
+// than importing it: package sidecar imports this package (for OpenFS's
+// Config parameter), so the reverse import would cycle. A test in this
+// package's external test file pins the two lists to each other, and a test
+// in internal/fsplugin pins a third copy the same way, so none of them can
+// drift unnoticed.
+var stashDefaultExtensions = []string{"srt", "ass", "ssa", "vtt", "sub", "idx", "smi"}
+
+// extensionsMatchDefault reports whether exts is the same set as
+// stashDefaultExtensions, ignoring case, a leading dot and order — the same
+// normalisation sidecar.extSet applies before comparing extensions.
+func extensionsMatchDefault(exts []string) bool {
+	if len(exts) != len(stashDefaultExtensions) {
+		return false
+	}
+	got := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		got[strings.ToLower(strings.TrimPrefix(e, "."))] = true
+	}
+	for _, e := range stashDefaultExtensions {
+		if !got[e] {
+			return false
+		}
+	}
+	return true
 }
 
 // StashAPIKey reads the API key from the env var named in stash.api_key_env.

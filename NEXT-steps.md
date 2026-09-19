@@ -34,6 +34,20 @@ State on 2026-08-28: every REBUILD.md phase is delivered on branch `rebuild`
 
 - Switch `internal/identify` to `stash.ScrapeSceneURL` at stash-go v0.11.0
   and delete its `Execute` copy.
+- Switch `internal/stashfs.NewExecuteRunner` to stash-go's own
+  `Client.RunPluginOperation` at the release that carries it (same shape,
+  see the comment on `NewExecuteRunner`), and delete the hand-spelled
+  mutation. Same release, same reason as the `ScrapeSceneURL` swap above.
+- `sidecars.access: stash` has not been exercised against a live Stash —
+  only against a real `fsplugin.Handler` in-process and a fake GraphQL
+  endpoint. Before relying on it: a session-cookie plugin process talking
+  back to Stash under API-key auth (does Stash hand a plugin process a
+  session cookie when the caller authenticated with an API key, or does
+  `RootsFromConnection` need a fallback?); the actual error shape
+  `runPluginOperation` returns for a plugin id Stash does not know, so
+  `Probe`'s `ErrPluginUnavailable` classification is matching the right
+  string rather than a guess; and one write at or near `MaxContentBytes`
+  through the real GraphQL path, not just the in-process fake.
 - `internal/cli` coverage is 52.8% (cobra wiring); every pure function is
   covered. Raise only if the org's codecov target demands it.
 - The local harness runner (`harness/run.sh` in the session scratchpad)

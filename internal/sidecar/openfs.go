@@ -13,6 +13,7 @@ import (
 	stash "github.com/Anastylosis/stash-go"
 
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
 
@@ -63,13 +64,20 @@ var dialSSH = func(ctx context.Context, c vfs.SSHConfig) (vfs.FS, error) {
 	return conn, nil
 }
 
+// newExecuteRunner builds the Runner behind sidecars.access: stash. Like
+// dialSSH, it is a variable so tests can hand the dispatcher a fake Runner —
+// one backed by a real fsplugin.Handler over a temp directory, or a scripted
+// one — without a Stash connection to dial through.
+var newExecuteRunner = stashfs.NewExecuteRunner
+
 // OpenFS resolves sidecars.access to a library backend. Every command that
 // touches the library's files goes through it, so a spelling means the same
 // thing everywhere: the mode is trimmed and lowercased, empty and "auto" pick
 // ssh when sidecars.ssh.host is set and local otherwise, "off" and "none"
-// return ErrAccessOff, and anything else is an error rather than a guess. A
-// typo that fell back to local would read this machine's disk in place of the
-// NAS and report a library with no subtitles.
+// return ErrAccessOff, "stash" reaches the files through the custodian-fs
+// Stash plugin (WithStash gives it the connection), and anything else is an
+// error rather than a guess. A typo that fell back to local would read this
+// machine's disk in place of the NAS and report a library with no subtitles.
 //
 // sidecars.enabled is deliberately not consulted: it switches off the
 // automatic moving, not the ability to look. Build applies it.
@@ -97,10 +105,13 @@ func OpenFS(_ context.Context, cfg *config.Config, opts ...Option) (vfs.FS, func
 	return l, func() { _ = l.Close() }, nil
 }
 
-// backendFor is the one place an access mode is given a meaning. Adding a mode
-// is a case here (and its name in the error below); nothing else dispatches on
-// sidecars.access.
-func backendFor(cfg *config.Config, _ options) (backend, error) {
+// ResolvedAccessMode reports which backend sidecars.access resolves to —
+// "local", "ssh", "stash", "off" or "none" — without opening it or checking
+// that it is well-formed. `doctor` needs to know the mode ahead of the usual
+// checks, to probe the stash plugin specifically; nothing else outside this
+// package should ever branch on sidecars.access, or a mode added here and not
+// there would be silently wrong somewhere.
+func ResolvedAccessMode(cfg *config.Config) string {
 	mode := strings.ToLower(strings.TrimSpace(cfg.Sidecars.Access))
 	if mode == "" || mode == "auto" {
 		mode = "local"
@@ -108,8 +119,14 @@ func backendFor(cfg *config.Config, _ options) (backend, error) {
 			mode = "ssh"
 		}
 	}
+	return mode
+}
 
-	switch mode {
+// backendFor is the one place an access mode is given a meaning. Adding a mode
+// is a case here (and its name in the error below); nothing else dispatches on
+// sidecars.access.
+func backendFor(cfg *config.Config, o options) (backend, error) {
+	switch mode := ResolvedAccessMode(cfg); mode {
 	case "off", "none":
 		return backend{}, ErrAccessOff
 	case "local":
@@ -119,9 +136,45 @@ func backendFor(cfg *config.Config, _ options) (backend, error) {
 		}, nil
 	case "ssh":
 		return sshBackend(cfg.Sidecars.SSH)
+	case "stash":
+		return stashBackend(cfg, o)
 	default:
-		return backend{}, fmt.Errorf("sidecars.access: unknown mode %q (want auto, local, ssh or off)", cfg.Sidecars.Access)
+		return backend{}, fmt.Errorf("sidecars.access: unknown mode %q (want auto, local, ssh, stash or off)", cfg.Sidecars.Access)
 	}
+}
+
+// stashBackend builds the backend behind sidecars.access: stash, which reaches
+// the library's sidecars through the custodian-fs Stash plugin instead of a
+// mount or an SSH account (see package stashfs).
+//
+// The plugin sees Stash's own paths directly, so a configured path_map would
+// double-translate every one of them — refused here rather than silently
+// mis-mapped, the same choice sshBackend makes for a missing host or user.
+//
+// Opening is not free the way local's is: the plugin might not be installed,
+// might be disabled, or might speak an incompatible protocol generation, and
+// none of that is knowable without asking it. So `open` probes it — once, on
+// first use, exactly where dialSSH would dial — and a failure there is
+// reported and cached as vfs.ErrBackendDown by lazyFS, the same as a dead SSH
+// connection: a run's Watch stops for a missing plugin exactly as it does for
+// a dropped connection, rather than failing one video at a time.
+func stashBackend(cfg *config.Config, o options) (backend, error) {
+	if len(cfg.Sidecars.PathMap) > 0 {
+		return backend{}, errors.New("sidecars.access is stash but sidecars.path_map is set — the plugin already sees Stash's own paths; leave path_map empty")
+	}
+	if o.stash == nil {
+		return backend{}, errors.New("sidecars.access is stash but no Stash connection was given")
+	}
+	fs := stashfs.New(newExecuteRunner(o.stash), stashfs.DefaultPluginID)
+	return backend{
+		label: fs.Describe(),
+		open: func(ctx context.Context) (vfs.FS, error) {
+			if _, err := fs.Probe(ctx); err != nil {
+				return nil, err
+			}
+			return fs, nil
+		},
+	}, nil
 }
 
 // sshBackend checks what can be checked without a network — a missing host or

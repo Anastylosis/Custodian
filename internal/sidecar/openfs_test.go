@@ -2,11 +2,18 @@ package sidecar
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	stash "github.com/Anastylosis/stash-go"
+
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/fsplugin"
+	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
 
@@ -56,7 +63,8 @@ func TestOpenFSResolvesTheAccessMode(t *testing.T) {
 		{name: "ssh without a host", access: "ssh", wantErr: "sidecars.ssh.host"},
 		{name: "a typo", access: "lcoal", wantErr: `"lcoal"`},
 		{name: "a typo next to a host", access: "shh", sshHost: "nas.invalid", wantErr: `"shh"`},
-		{name: "a mode that does not exist", access: "carrier-pigeon", wantErr: "auto, local, ssh or off"},
+		{name: "a mode that does not exist", access: "carrier-pigeon", wantErr: "auto, local, ssh, stash or off"},
+		{name: "stash without a Stash connection", access: "stash", wantErr: "no Stash connection was given"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dials := countDials(t, vfs.NewMem(), nil)
@@ -286,4 +294,156 @@ func sshCfg() *config.Config {
 		Access:  "ssh",
 		SSH:     config.SidecarSSHConfig{Host: "nas.invalid", User: "me", Port: 22},
 	}}
+}
+
+// stashCfg is sidecars.access: stash with an empty path_map, the only shape
+// it accepts.
+func stashCfg() *config.Config {
+	return &config.Config{Sidecars: config.SidecarsConfig{Enabled: true, Access: "stash"}}
+}
+
+// fakeStashClient stands in for the *stash.Client WithStash needs. Its value
+// never matters here: every test below also swaps newExecuteRunner, so the
+// client is never dialled through — only its non-nilness is asked of it, the
+// same way a real one would be checked before use.
+func fakeStashClient() *stash.Client { return stash.NewClient("http://stash.invalid") }
+
+// scriptedStashRunner answers every call with a canned reply, for the probe
+// outcomes that do not need a real plugin behind them: no answer at all, or
+// one from a different protocol generation.
+type scriptedStashRunner struct {
+	reply string
+	err   error
+}
+
+func (s scriptedStashRunner) RunPluginOperation(context.Context, string, map[string]any) (json.RawMessage, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return json.RawMessage(s.reply), nil
+}
+
+// pluginRunner is a Runner with the real plugin logic on the other end and no
+// Stash in between — the same shape internal/stashfs's own end-to-end tests
+// use, confined to a temp directory. It proves the "stash" case wires a real
+// filesystem through, not just that it dispatches, and counts "version" calls
+// so a test can check the probe happens once and lazily.
+type pluginRunner struct {
+	root   string
+	probes *int
+}
+
+func (p pluginRunner) RunPluginOperation(ctx context.Context, _ string, args map[string]any) (json.RawMessage, error) {
+	if args["op"] == "version" && p.probes != nil {
+		*p.probes++
+	}
+	resp := fsplugin.NewHandler(fsplugin.StaticRoots{p.root}).Handle(ctx, args)
+	return json.Marshal(resp)
+}
+
+// withRunner swaps newExecuteRunner for one that returns r regardless of the
+// client it is given, and restores it after the test — dialSSH's trick,
+// applied to the stash backend.
+func withRunner(t *testing.T, r stashfs.Runner) {
+	t.Helper()
+	prev := newExecuteRunner
+	newExecuteRunner = func(*stash.Client) stashfs.Runner { return r }
+	t.Cleanup(func() { newExecuteRunner = prev })
+}
+
+func TestOpenFSStashRejectsAPathMap(t *testing.T) {
+	withRunner(t, scriptedStashRunner{reply: `{"ok":true,"version":"0.1.0","protocol":1}`})
+	cfg := stashCfg()
+	cfg.Sidecars.PathMap = []config.PathMapRule{{Stash: "/data", Local: "/mnt/lib"}}
+
+	fs, cleanup, err := OpenFS(context.Background(), cfg, WithStash(fakeStashClient()))
+	defer cleanup()
+	if err == nil || !strings.Contains(err.Error(), "path_map") {
+		t.Fatalf("OpenFS(stash, path_map set) error = %v, want one naming path_map", err)
+	}
+	if fs != nil {
+		t.Errorf("OpenFS returned a filesystem alongside its error")
+	}
+}
+
+// A plugin that never answers, or answers a different protocol generation,
+// must read exactly like a dead SSH connection: vfs.ErrBackendDown, cached,
+// and enough for Watch to stop the run rather than fail one video at a time.
+func TestOpenFSStashProbeFailureIsABackendThatIsDownAndStaysDown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		runner stashfs.Runner
+	}{
+		{"not installed", scriptedStashRunner{reply: "null"}},
+		{"wrong protocol generation", scriptedStashRunner{reply: `{"ok":true,"version":"9.0.0","protocol":2}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withRunner(t, tc.runner)
+			ctx := context.Background()
+
+			fs, cleanup, err := OpenFS(ctx, stashCfg(), WithStash(fakeStashClient()))
+			if err != nil {
+				t.Fatalf("OpenFS: %v", err)
+			}
+			defer cleanup()
+
+			_, err = fs.Exists(ctx, "/data/lib/clip.en.srt")
+			if !errors.Is(err, vfs.ErrBackendDown) {
+				t.Fatalf("Exists error = %v, want ErrBackendDown", err)
+			}
+			// Not retried: a second call must not probe again.
+			if _, err2 := fs.Exists(ctx, "/data/lib/clip.en.srt"); !errors.Is(err2, vfs.ErrBackendDown) || err2.Error() != err.Error() {
+				t.Errorf("second call = %v, want the same cached error", err2)
+			}
+
+			var w Watch
+			if !w.Observe(err) || w.Stopped() == nil {
+				t.Error("a plugin that never answers must leave the video alone and stop the run")
+			}
+		})
+	}
+}
+
+// The backend is opened (probed) on first use, and every vfs.FS method after
+// that goes through the real plugin logic over a temp directory — proving
+// the wiring end to end without a Stash server.
+func TestOpenFSStashDialsOnFirstUseAndOnlyOnce(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "clip.en.srt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var probes int
+	withRunner(t, pluginRunner{root: root, probes: &probes})
+
+	fs, cleanup, err := OpenFS(ctx, stashCfg(), WithStash(fakeStashClient()))
+	if err != nil {
+		t.Fatalf("OpenFS: %v", err)
+	}
+	defer cleanup()
+	if probes != 0 {
+		t.Fatalf("probed %d time(s) before anything was asked of the backend", probes)
+	}
+
+	stashPath := filepath.Join(root, "a", "clip.en.srt")
+	// stashfs paths are the server's own notation; this fake plugin runs on
+	// this machine, so its notation is filepath's, same as the real plugin
+	// would see them (package fsplugin's doc comment on why filepath is
+	// right there, unlike everywhere else stash paths are handled).
+	if ok, err := fs.Exists(ctx, stashPath); err != nil || !ok {
+		t.Errorf("Exists = (%v, %v), want true", ok, err)
+	}
+	if got := fs.Describe(); got != "stash plugin custodian-fs" {
+		t.Errorf("Describe() = %q", got)
+	}
+	if probes != 1 {
+		t.Errorf("probed %d time(s), want exactly 1", probes)
+	}
+
+	cleanup()
+	cleanup() // a second call must be harmless
 }

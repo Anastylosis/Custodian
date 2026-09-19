@@ -79,6 +79,23 @@ library must be mounted **read-write** there for moves to work — a read-only
 mount makes every change fail with an `io` error, which is the mount's doing
 and not the plugin's.
 
+## Configure custodian to use it
+
+```yaml
+sidecars:
+  access: stash
+  path_map: []   # must stay empty — the plugin already sees Stash's own paths
+```
+
+`sidecars.extensions`, if set, must stay the default list in `default.yaml`
+(the seven types above): a narrower or wider one would only be half-honoured
+by the plugin, so `custodian config validate` refuses the combination rather
+than moving some sidecars and silently leaving others. `custodian doctor`
+asks the plugin for its version before anything else this mode needs, and
+tells a plugin that never answers (not installed, disabled, wrong
+architecture) apart from one that answered an incompatible protocol
+generation. See MANUAL.md, "Stash-plugin access", for the full picture.
+
 ## Wire format
 
 One call is one operation, chosen by the `op` argument:

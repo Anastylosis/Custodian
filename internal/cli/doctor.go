@@ -14,6 +14,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
+	"github.com/Anastylosis/Custodian/internal/stashfs"
 	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
 )
@@ -50,9 +51,13 @@ func newDoctorCmd() *cobra.Command {
 
   - Stash answers at stash.url
   - the ledger exists and how much it holds
-  - the sidecar backend (local or ssh) can be opened
+  - the sidecar backend (local, ssh or stash) can be opened — with
+    access: stash, the custodian-fs plugin is asked for its version first,
+    so a plugin that is missing, disabled or too old is reported for what
+    it is rather than as a generic "cannot be opened"
   - sidecars.path_map resolves real library paths to videos this machine
     can actually see — a mapped folder that reads back empty is a failure
+    (skipped for access: stash, which ignores path_map)
 
 ...then prints a gap report from the ledger (REBUILD.md §7 phase 0): files
 with no phash, files sitting in the quarantine directory that no logged move
@@ -122,7 +127,7 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "ledger:    %d scenes, %d files\n", stats.ScenesLive, stats.FilesLive)
 	}
 
-	failed += doctorSidecars(ctx, cmd, cfg, l)
+	failed += doctorSidecars(ctx, cmd, cfg, l, client)
 
 	fmt.Fprintln(out, "\ngap report:")
 	rep, err := doctor.Check(ctx, client, l, cfg)
@@ -223,8 +228,10 @@ func formatGenerateReport(rep doctor.GenerateReport) string {
 }
 
 // doctorSidecars runs the filesystem half of the diagnosis and returns the
-// number of failures.
-func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger) int {
+// number of failures. client is only used by sidecars.access: stash, to talk
+// to the custodian-fs plugin and to open the backend built on it — the local
+// and ssh backends never see it.
+func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client *stash.Client) int {
 	out := cmd.OutOrStdout()
 
 	if !cfg.Sidecars.Enabled {
@@ -238,7 +245,19 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 	}
 	fmt.Fprintf(out, "sidecars:  %s\n", strings.Join(exts, ", "))
 
-	if len(cfg.Sidecars.PathMap) == 0 {
+	mode := sidecar.ResolvedAccessMode(cfg)
+	if mode == "stash" {
+		fmt.Fprintln(out, "path_map:  ignored — the stash plugin already sees Stash's own paths")
+		// Checked here, directly, before the generic backend open below:
+		// "library: cannot be opened" reads the same whether the plugin was
+		// never installed or is installed at a protocol generation this
+		// custodian does not speak, and the fix for each is different. A
+		// failure here is the whole diagnosis — the sample-path check that
+		// follows would only fail again for the same reason.
+		if failed := doctorStashPlugin(ctx, out, client); failed > 0 {
+			return failed
+		}
+	} else if len(cfg.Sidecars.PathMap) == 0 {
 		fmt.Fprintln(out, "path_map:  none — assuming custodian sees the paths Stash reports")
 	} else {
 		fmt.Fprintln(out, "path_map:")
@@ -247,7 +266,7 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 		}
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	mover, moverCleanup, err := sidecar.Build(ctx, cfg, sidecar.WithStash(client))
 	if err != nil {
 		fmt.Fprintf(out, "library:   cannot be opened: %v\n", err)
 		return 1
@@ -273,6 +292,31 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 		return 1
 	}
 	return 0
+}
+
+// doctorStashPlugin asks the custodian-fs plugin for its version, straight
+// through stashfs rather than the generic backend, so a plugin that never
+// answers (not installed, disabled, wrong architecture) is told apart from
+// one that answered a different protocol generation than this custodian
+// speaks — two different fixes, and both would otherwise show up only as
+// "library: cannot be opened" once the sample-path check below got to them.
+func doctorStashPlugin(ctx context.Context, out io.Writer, client *stash.Client) int {
+	fs := stashfs.New(stashfs.NewExecuteRunner(client), stashfs.DefaultPluginID)
+	info, err := fs.Probe(ctx)
+	switch {
+	case err == nil:
+		fmt.Fprintf(out, "plugin:    custodian-fs %s (protocol %d)\n", info.Version, info.Protocol)
+		return 0
+	case errors.Is(err, stashfs.ErrPluginIncompatible):
+		fmt.Fprintf(out, "plugin:    %v\n", err)
+		return 1
+	case errors.Is(err, stashfs.ErrPluginUnavailable):
+		fmt.Fprintf(out, "plugin:    %v — install it by hand (packaging/plugin/README.md) and enable it under Settings > Plugins, then reload plugins\n", err)
+		return 1
+	default:
+		fmt.Fprintf(out, "plugin:    %v\n", err)
+		return 1
+	}
 }
 
 // doctorProbe plans each path against itself — no move, just the read the

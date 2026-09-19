@@ -314,6 +314,14 @@ func TestValidateChecksEachField(t *testing.T) {
 		{"negative duration diff", func(c *Config) { c.Scan.DurationDiffSeconds = -1 }, "scan.duration_diff_seconds"},
 		{"empty quarantine dir", func(c *Config) { c.Quarantine.Dir = "" }, "quarantine.dir"},
 		{"empty quarantine tag", func(c *Config) { c.Quarantine.Tag = "" }, "quarantine.tag"},
+		{"stash access with a path_map", func(c *Config) {
+			c.Sidecars.Access = "stash"
+			c.Sidecars.PathMap = []PathMapRule{{Stash: "/data", Local: "/mnt/lib"}}
+		}, "sidecars.path_map"},
+		{"stash access with customised extensions", func(c *Config) {
+			c.Sidecars.Access = "Stash" // case must not matter, as everywhere else access is read
+			c.Sidecars.Extensions = []string{"srt", "vtt"}
+		}, "sidecars.extensions"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -332,6 +340,16 @@ func TestValidateChecksEachField(t *testing.T) {
 	valid := base()
 	if err := valid.Validate(); err != nil {
 		t.Errorf("expected the base config to validate clean, got: %v", err)
+	}
+
+	// stash access is fine with an empty path_map, and with the default
+	// extensions written in a different case and order — sidecars.extensions
+	// is a set to the plugin, not an ordered list.
+	stashOK := base()
+	stashOK.Sidecars.Access = "stash"
+	stashOK.Sidecars.Extensions = []string{"SMI", "srt", ".vtt", "idx", "ssa", "sub", "ASS"}
+	if err := stashOK.Validate(); err != nil {
+		t.Errorf("expected stash access with a reordered default extension set to validate clean, got: %v", err)
 	}
 }
 

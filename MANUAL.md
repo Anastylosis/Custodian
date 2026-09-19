@@ -785,8 +785,13 @@ anything. `validate` names each retired key and what replaced it:
 ### `custodian doctor`
 
 Read-only. Checks that Stash answers, that the ledger is readable, that the
-sidecar backend opens, and that `sidecars.path_map` resolves real library
-paths to videos this machine can actually see — then prints a **gap report** from the ledger
+sidecar backend opens — with `access: stash` this asks the custodian-fs
+plugin for its version first, and says plainly whether it is missing,
+disabled or too old rather than just "cannot be opened" (see
+[Stash-plugin access](#stash-plugin-access-access-stash)) — and that
+`sidecars.path_map` resolves real library paths to videos this machine can
+actually see (skipped for `access: stash`, which ignores `path_map`) — then
+prints a **gap report** from the ledger
 (REBUILD.md §7 phase 0): files with no phash, files sitting in the
 quarantine directory that no logged move put there ("foreign" quarantine),
 scenes with no primary file, scenes tombstoned in the ledger but still
@@ -818,7 +823,7 @@ incremental `sync` would never notice they changed. **Dry run by default.**
 ```
 generate phashes: 1401 file(s) with none
   first paths:
-    /data/Tara Tainton/2009-12-21_Tara.Tainton-Getting.Off.with.My.Sexy.Bandanas_480p.mp4
+    /data/Some Performer/2009-12-21_Some.Performer-Some.Scene.Title_480p.mp4
     /data/_quarantine/…
 
 DRY RUN — nothing was sent to Stash. Re-run with --commit to act.
@@ -862,7 +867,7 @@ organize:
 sidecars:
   enabled: true
   extensions: [srt, ass, ssa, vtt, sub, idx, smi]
-  access: auto                   # auto | local | ssh | off
+  access: auto                   # auto | local | ssh | stash | off
   path_map: []
   ssh: {host: "", port: 22, user: "", key_file: "", …}
 
@@ -1174,6 +1179,74 @@ backend is marked down and the run stops before the next video
 ([When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run))
 rather than waiting many minutes on a dead socket. There is no reconnect:
 re-run the command.
+
+### Stash-plugin access (`access: stash`)
+
+Use this when neither a mount nor an SSH account is available — only the
+GraphQL connection Custodian already has to Stash. A small plugin,
+**custodian-fs**, runs *on the Stash server* and performs the read, write,
+rename and delete Custodian would otherwise do itself; Custodian reaches it
+through Stash's `runPluginOperation`, the same call Stash uses for any
+plugin.
+
+```yaml
+sidecars:
+  access: stash
+  path_map: []   # must be empty — see below
+```
+
+**Install it by hand.** Build `cmd/custodian-fs-plugin` for the machine
+**Stash** runs on (not necessarily the one running Custodian), drop the
+binary and `packaging/plugin/custodian-fs.yml` into Stash's plugins
+directory, then **Settings → Plugins → Reload plugins**. The full steps,
+including cross-compiling for an ARM NAS or a Windows Stash, are in
+[`packaging/plugin/README.md`](packaging/plugin/README.md). If Stash runs in
+a container, its library mount must be **read-write**: a read-only mount
+makes every move the plugin attempts fail, which is the mount's doing and not
+the plugin's.
+
+Two things this mode does not tolerate, both caught by `custodian config
+validate` and by `Load` (so a bad config is refused before any command runs,
+not mid-move):
+
+- **`sidecars.path_map` must be empty.** The plugin already sees Stash's own
+  paths — `/data/...` from inside the container is exactly what it operates
+  on — so a configured map would translate every path a second time, onto
+  somewhere the plugin does not confine itself to and every operation would
+  then be refused from.
+- **`sidecars.extensions` must be the default list**
+  (`srt, ass, ssa, vtt, sub, idx, smi`). The plugin is built to read and write
+  exactly those seven types, for the confinement reasons in its own README; a
+  narrower or wider list here would only be half-honoured, silently, so it is
+  refused instead.
+
+`custodian doctor` checks the plugin before anything else this mode needs:
+
+```
+sidecars:  srt, ass, ssa, vtt, sub, idx, smi
+path_map:  ignored — the stash plugin already sees Stash's own paths
+plugin:    custodian-fs 0.1.0 (protocol 1)
+library:   stash plugin custodian-fs
+paths:     testing 5
+             ok   /data/Some Performer/clip.mp4
+...
+```
+
+A plugin that never answers — not installed, disabled, or built for the
+wrong architecture — is reported as **unavailable**; one that answers but
+speaks a different protocol generation than this build of Custodian is
+reported as **incompatible**. The two need different fixes (install/enable
+it, versus upgrade whichever of the plugin or Custodian is older), so
+`doctor` names them separately rather than folding both into one "cannot be
+opened" failure, and stops there without running the sample-path check that
+follows for `local` and `ssh` — it would only fail again for the same reason.
+
+Once the plugin answers, the same sample-path check `local` and `ssh` get
+runs through it, and the same mid-run behaviour applies
+([When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run)):
+a plugin that stops answering partway through a run is treated exactly like
+a dropped SSH connection — the run stops before the next video rather than
+leaving subtitles behind one at a time.
 
 ### Verify it before relying on it
 

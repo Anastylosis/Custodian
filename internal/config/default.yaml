@@ -119,12 +119,26 @@ sidecars:
 
   # Companion types that follow a video. Language suffixes are preserved,
   # so clip.en.srt becomes <newname>.en.srt and multi-language keeps working.
+  #
+  # With access: stash below, this list may ONLY be the default shown here:
+  # the custodian-fs plugin (see access: stash) is built to read and write
+  # exactly these seven types, and a customised list is refused rather than
+  # silently only half-honoured.
   extensions: [srt, ass, ssa, vtt, sub, idx, smi]
 
   # How to reach the files:
   #   auto  — ssh when sidecars.ssh.host is set, otherwise local (default)
   #   local — this machine's filesystem (a mount, a mapped drive, or the NAS itself)
   #   ssh   — over SFTP, for when the library is not mounted here
+  #   stash — through the custodian-fs Stash plugin, over the same GraphQL
+  #           connection custodian already has to Stash: no mount and no SSH
+  #           account on the server. Install the plugin by hand into Stash's
+  #           plugins directory and reload plugins — see
+  #           packaging/plugin/README.md. The Stash container needs a
+  #           READ-WRITE mount of the library for this to work; a read-only
+  #           one makes every move fail on the plugin's side. Requires
+  #           path_map to be empty (below) and extensions to be the default
+  #           list (above) — `custodian config validate` catches either.
   #   off   — do not touch the library's files: videos move without their
   #           sidecars, and `captions` refuses to run
   # Case does not matter. Any other value is an error, never a guess.
@@ -134,7 +148,9 @@ sidecars:
   # /data/... in a Docker deployment. Map those onto paths reachable from
   # wherever custodian runs. Longest matching prefix wins.
   #
-  # Leave empty ONLY if custodian runs on the same filesystem as Stash.
+  # Leave empty if custodian runs on the same filesystem as Stash, and
+  # ALWAYS when access is stash: the plugin already sees Stash's own paths,
+  # so a map on top would mis-translate every one of them.
   path_map: []
   #
   # Running on the NAS itself:
