@@ -67,7 +67,7 @@ func multifileApplied(t *testing.T, sc stash.Scene, chosen string) (*fakeStash, 
 	t.Helper()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, chosen)
+	seedMultifileGroup(t, l, sigMF, sc, chosen)
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -90,7 +90,7 @@ func TestMultifileApplyDryRunSendsNoMutations(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 
 	rep, err := Apply(t.Context(), c, l, Options{})
 	if err != nil {
@@ -113,11 +113,11 @@ func TestMultifileApplyDryRunSendsNoMutations(t *testing.T) {
 	if len(mr.Moved) != 1 || mr.Moved[0].FileID != "f10a" || mr.Moved[0].To != "/data/_quarantine/take1.mp4" {
 		t.Errorf("Moved = %+v", mr.Moved)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictCertain)
+	assertVerdict(t, l, sigMF, ledger.VerdictCertain)
 
 	out := rep.String()
 	for _, want := range []string{
-		"multifile:", "group sig-mf scene 10", "keep:    f10b",
+		"multifile:", "group scene:10 scene 10", "keep:    f10b",
 		"would set file f10b", "take1.mp4", "would clean up: 1 scenes",
 		"Re-run with --commit",
 	} {
@@ -131,7 +131,7 @@ func TestMultifileApplyCommitSetsPrimaryAndMovesTheOthers(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -164,7 +164,7 @@ func TestMultifileApplyCommitSetsPrimaryAndMovesTheOthers(t *testing.T) {
 	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "primary", "move"}) {
 		t.Errorf("mutation log = %v", kinds)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 	assertAllOK(t, l)
 
 	if rep.ChangesFile == "" {
@@ -176,7 +176,7 @@ func TestMultifileApplyChosenAlreadyPrimarySkipsSetPrimaryFile(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10a") // f10a is already Files[0] — the primary
+	seedMultifileGroup(t, l, sigMF, sc, "f10a") // f10a is already Files[0] — the primary
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -201,7 +201,7 @@ func TestMultifileApplyBasenameCollisionGetsFileIDSuffix(t *testing.T) {
 	)
 	_, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10a")
+	seedMultifileGroup(t, l, sigMF, sc, "f10a")
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -230,7 +230,7 @@ func TestMultifileApplyMissingFileChoiceStepIsSkipped(t *testing.T) {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
 	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{{
-		Signature: "sig-mf", SceneIDs: []string{"10"}, Verdict: ledger.VerdictCertain,
+		Signature: sigMF, SceneIDs: []string{"10"}, Verdict: ledger.VerdictCertain,
 		Evidence: []ledger.Evidence{{Generator: "multifile", Kind: "multifile"}},
 		// No Steps — as if `plan` ran over it (a single-scene group) and
 		// recomputed an empty Choice, wiping the file_choice step scan wrote.
@@ -251,7 +251,7 @@ func TestMultifileApplySkipsAGoneScene(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 	delete(f.scenes, "10")
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
@@ -263,11 +263,34 @@ func TestMultifileApplySkipsAGoneScene(t *testing.T) {
 	}
 }
 
+// The one token of a multifile signature is the primary file's oshash. A
+// scene whose primary is now a different file is not the scene scan judged.
+func TestMultifileApplySkipsASceneWhosePrimaryChanged(t *testing.T) {
+	sc := twoFileScene()
+	f, c := newFakeStash(t, sc)
+	l := newLedger(t)
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
+	swapped := twoFileScene()
+	swapped.Files[0].Fingerprints = []stash.Fingerprint{{Type: "oshash", Value: "eeeeeeeeeeeeeeee"}}
+	f.scenes["10"] = swapped
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !rep.Multifiles[0].Skipped || !strings.Contains(rep.Multifiles[0].Reason, "not the files this group was judged on") {
+		t.Errorf("Multifiles = %+v", rep.Multifiles)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Errorf("writes = %v, want the backup alone", got)
+	}
+}
+
 func TestChangesJSONContentForMultifileApply(t *testing.T) {
 	sc := twoFileScene()
 	_, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -289,7 +312,7 @@ func TestChangesJSONContentForMultifileApply(t *testing.T) {
 		t.Fatalf("entries = %d, want 1", len(entries))
 	}
 	e := entries[0]
-	if e.Signature != "sig-mf" || e.Keeper != "10" || e.RunID != rep.RunID {
+	if e.Signature != sigMF || e.Keeper != "10" || e.RunID != rep.RunID {
 		t.Errorf("entry = %+v, want sig-mf/10/%d", e, rep.RunID)
 	}
 	if len(e.Files) != 1 || e.Files[0].ID != "f10a" ||
@@ -324,7 +347,7 @@ func TestMultifilePruneDryRunSendsNoMutations(t *testing.T) {
 	if !strings.Contains(prep.String(), "same scene, no merge needed") {
 		t.Errorf("report does not explain the no-merge shape:\n%s", prep.String())
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }
 
 func TestMultifilePruneDeletesWithoutMerging(t *testing.T) {
@@ -350,7 +373,7 @@ func TestMultifilePruneDeletesWithoutMerging(t *testing.T) {
 	if len(prep.Groups) != 1 || !prep.Groups[0].Multifile || !prep.Groups[0].Done {
 		t.Fatalf("PruneGroup = %+v, want a done multifile group", prep.Groups)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictReclaimed)
+	assertVerdict(t, l, sigMF, ledger.VerdictReclaimed)
 	assertAllOK(t, l)
 }
 
@@ -359,7 +382,7 @@ func TestMultifileUndoDryRunSendsNothing(t *testing.T) {
 	f, c, l, _ := multifileApplied(t, sc, "f10b")
 	beforeLog := mutationKinds(t, l)
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf"})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -378,7 +401,7 @@ func TestMultifileUndoDryRunSendsNothing(t *testing.T) {
 	if got := mutationKinds(t, l); !slices.Equal(got, beforeLog) {
 		t.Errorf("a dry run wrote to the mutation log: %v", got)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }
 
 func TestMultifileUndoRestoresFileAndPrimary(t *testing.T) {
@@ -391,7 +414,7 @@ func TestMultifileUndoRestoresFileAndPrimary(t *testing.T) {
 		t.Fatalf("primary after apply = %s, want f10b", scene.PrimaryFile().ID)
 	}
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -407,7 +430,7 @@ func TestMultifileUndoRestoresFileAndPrimary(t *testing.T) {
 	if scene.PrimaryFile().ID != "f10a" {
 		t.Errorf("primary after undo = %s, want f10a restored", scene.PrimaryFile().ID)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictCertain)
+	assertVerdict(t, l, sigMF, ledger.VerdictCertain)
 
 	kinds := mutationKinds(t, l)
 	for _, want := range []string{"undo:move", "undo:primary"} {
@@ -425,7 +448,7 @@ func TestMultifileUndoRestoresFileAndPrimary(t *testing.T) {
 	}
 
 	out := rep.String()
-	for _, want := range []string{"group sig-mf scene 10", "primary: restored", "restored to certain"} {
+	for _, want := range []string{"group scene:10 scene 10", "primary: restored", "restored to certain"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report is missing %q:\n%s", want, out)
 		}
@@ -437,7 +460,7 @@ func TestMultifileUndoWithNothingToRestorePrimarySaysSo(t *testing.T) {
 	f, c, l, _ := multifileApplied(t, sc, "f10a") // already primary — no SetPrimaryFile sent
 	_ = f
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -453,11 +476,11 @@ func TestMultifileUndoWithNothingToRestorePrimarySaysSo(t *testing.T) {
 func TestMultifileUndoRefusesAReclaimedGroup(t *testing.T) {
 	sc := twoFileScene()
 	_, c, l, _ := multifileApplied(t, sc, "f10b")
-	if err := l.SetOutcome(t.Context(), "sig-mf", ledger.VerdictReclaimed, 999); err != nil {
+	if err := l.SetOutcome(t.Context(), sigMF, ledger.VerdictReclaimed, 999); err != nil {
 		t.Fatalf("SetOutcome: %v", err)
 	}
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -640,7 +663,7 @@ func TestMultifilePruneRecordsAFailedDelete(t *testing.T) {
 	if len(prep.Groups[0].Errs) == 0 {
 		t.Fatal("the failed delete was not reported")
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }
 
 func TestMultifileUndoSkipsWhenNoMoveMutationIsLogged(t *testing.T) {
@@ -650,18 +673,18 @@ func TestMultifileUndoSkipsWhenNoMoveMutationIsLogged(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 	ctx := t.Context()
 	runID, err := l.BeginRun(ctx, "apply", "")
 	if err != nil {
 		t.Fatalf("BeginRun: %v", err)
 	}
-	if err := l.SetOutcome(ctx, "sig-mf", ledger.VerdictQuarantined, runID); err != nil {
+	if err := l.SetOutcome(ctx, sigMF, ledger.VerdictQuarantined, runID); err != nil {
 		t.Fatalf("SetOutcome: %v", err)
 	}
 	_ = f
 
-	rep, err := Undo(ctx, c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(ctx, c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -675,7 +698,7 @@ func TestMultifileUndoSkipsAGoneScene(t *testing.T) {
 	f, c, l, _ := multifileApplied(t, sc, "f10b")
 	delete(f.scenes, "10")
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -692,7 +715,7 @@ func TestMultifileUndoRefusesWhenAnotherFileOccupiesTheOriginalPath(t *testing.T
 	f.scenes["99"] = scene("99", "/data/keep/take1.mp4", 1<<20)
 	f.mu.Unlock()
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}

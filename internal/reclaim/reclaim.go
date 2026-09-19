@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -319,7 +321,58 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if len(out.losers) == 0 {
 		return freshGroup{}, "no losers left in the group", nil
 	}
+	if !signatureMatches(g.Signature, out.scenes()) {
+		return freshGroup{}, staleSignatureReason, nil
+	}
 	return out, "", nil
+}
+
+// staleSignatureReason is why a group whose files changed is skipped. It
+// names no file: the signature says that a member changed, not which one.
+const staleSignatureReason = "the files in Stash are not the files this group was judged on " +
+	"(a primary file's oshash changed) — re-run `custodian sync` and `custodian scan`"
+
+// scenes is every member of the group, keeper first.
+func (g freshGroup) scenes() []*stash.Scene {
+	out := make([]*stash.Scene, 0, len(g.losers)+1)
+	out = append(out, g.keeper)
+	for i := range g.losers {
+		out = append(out, &g.losers[i])
+	}
+	return out
+}
+
+// signatureMatches reports whether the scenes' primary files, as Stash holds
+// them now, are the files the group's signature was built from. The path
+// check in scene cannot tell: a file replaced in place, or a primary swapped
+// for another file Stash then renamed, keeps the path and is a different
+// video. The signature is internal/evidence's — each member's primary-file
+// oshash, "scene:<id>" where it has none — and is compared as a multiset,
+// because two members holding the same bytes contribute the same token twice.
+func signatureMatches(signature string, scenes []*stash.Scene) bool {
+	want := ledger.SignatureTokens(signature)
+	if len(want) != len(scenes) {
+		return false
+	}
+	got := make([]string, 0, len(scenes))
+	for _, sc := range scenes {
+		got = append(got, signatureToken(sc))
+	}
+	want = append([]string(nil), want...)
+	sort.Strings(want)
+	sort.Strings(got)
+	return slices.Equal(want, got)
+}
+
+// signatureToken is one scene's share of a group signature. A scene with no
+// file has no token any signature could hold.
+func signatureToken(sc *stash.Scene) string {
+	if pf := sc.PrimaryFile(); pf != nil {
+		if h, ok := pf.Fingerprint("oshash"); ok && h != "" {
+			return h
+		}
+	}
+	return "scene:" + sc.ID
 }
 
 // scene fetches one scene and checks it against what the ledger recorded.
@@ -697,6 +750,13 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	if len(sc.Files) < 2 {
 		mr.Skipped, mr.Reason = true, fmt.Sprintf(
 			"scene %s now holds %d file(s) — nothing left to reclaim", sceneID, len(sc.Files))
+		return mr
+	}
+	// The one token of a multifile signature is the primary file's. Files of
+	// one scene that really are the same bytes share it, so it survives this
+	// group's own SetPrimaryFile and a retry after a failed move.
+	if !signatureMatches(g.Signature, []*stash.Scene{sc}) {
+		mr.Skipped, mr.Reason = true, staleSignatureReason
 		return mr
 	}
 

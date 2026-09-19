@@ -512,6 +512,23 @@ func baseOf(p string) string {
 	return p
 }
 
+// The fixtures' signatures, as internal/evidence writes them: one token per
+// member, its primary file's oshash or — for the fingerprint-less files
+// scene() builds — "scene:<id>", sorted and joined by "+". Apply holds the
+// live scenes to it, so a made-up signature would skip every group.
+const (
+	sig1       = "scene:10+scene:11"
+	sigA       = sig1
+	sigB       = "scene:20+scene:21"
+	sigPartial = "scene:30+scene:31"
+	// sigMF is twoFileScene's: one scene, so one token.
+	sigMF = "scene:10"
+)
+
+// sigN is the signature of applyGroups' and pruneGroups' nth group: keeper
+// n*10, loser n*10+1.
+func sigN(n int) string { return fmt.Sprintf("scene:%d+scene:%d", n*10, n*10+1) }
+
 // planned is one group as `scan` and `plan` would have left it in the
 // ledger: a signature, the keeper's scene id, and the member scenes.
 type planned struct {

@@ -18,7 +18,7 @@ func TestChangesJSONIsAppendOnlyAcrossRuns(t *testing.T) {
 	}
 	_, c1 := newFakeStash(t, scenes1...)
 	l1 := newLedger(t)
-	seedGroups(t, l1, planned{"sig-a", "10", scenes1})
+	seedGroups(t, l1, planned{sigA, "10", scenes1})
 	rep1, err := Apply(t.Context(), c1, l1, Options{Commit: true, BackupDir: backupDir})
 	if err != nil {
 		t.Fatalf("Apply 1: %v", err)
@@ -30,7 +30,7 @@ func TestChangesJSONIsAppendOnlyAcrossRuns(t *testing.T) {
 	}
 	_, c2 := newFakeStash(t, scenes2...)
 	l2 := newLedger(t)
-	seedGroups(t, l2, planned{"sig-b", "20", scenes2})
+	seedGroups(t, l2, planned{sigB, "20", scenes2})
 	rep2, err := Apply(t.Context(), c2, l2, Options{Commit: true, BackupDir: backupDir})
 	if err != nil {
 		t.Fatalf("Apply 2: %v", err)
@@ -51,7 +51,7 @@ func TestChangesJSONIsAppendOnlyAcrossRuns(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d, want 2 (one appended after the other)", len(entries))
 	}
-	if entries[0].Signature != "sig-a" || entries[1].Signature != "sig-b" {
+	if entries[0].Signature != sigA || entries[1].Signature != sigB {
 		t.Errorf("signatures = %s, %s, want sig-a then sig-b", entries[0].Signature, entries[1].Signature)
 	}
 }

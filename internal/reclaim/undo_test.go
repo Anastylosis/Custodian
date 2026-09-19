@@ -24,7 +24,7 @@ func appliedGroup(t *testing.T) (*fakeStash, *stash.Client, *ledger.Ledger, Repo
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -45,7 +45,7 @@ func TestUndoRestoresTagsPathsAndKeeperFields(t *testing.T) {
 		t.Fatalf("loser after apply = %+v, want it quarantined", loser)
 	}
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestUndoRestoresTagsPathsAndKeeperFields(t *testing.T) {
 		t.Errorf("keeper = %+v, want title and director restored to empty", keeper)
 	}
 
-	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 
 	kinds := mutationKinds(t, l)
 	for _, want := range []string{"undo:tag", "undo:move", "undo:union"} {
@@ -87,11 +87,11 @@ func TestUndoRestoresTagsPathsAndKeeperFields(t *testing.T) {
 
 func TestUndoRefusesAReclaimedGroup(t *testing.T) {
 	_, c, l, _ := appliedGroup(t)
-	if err := l.SetOutcome(t.Context(), "sig-1", ledger.VerdictReclaimed, 999); err != nil {
+	if err := l.SetOutcome(t.Context(), sig1, ledger.VerdictReclaimed, 999); err != nil {
 		t.Fatalf("SetOutcome: %v", err)
 	}
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestUndoPartiallyRestoresWhenTheKeeperWasEditedSinceApply(t *testing.T) {
 	f.scenes["10"] = edited
 	f.mu.Unlock()
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestUndoDryRunSendsNothing(t *testing.T) {
 	f, c, l, applyRep := appliedGroup(t)
 	beforeLog := mutationKinds(t, l)
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1"})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestUndoDryRunSendsNothing(t *testing.T) {
 	if got := mutationKinds(t, l); !slices.Equal(got, beforeLog) {
 		t.Errorf("a dry run wrote to the mutation log: %v", got)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 	_ = applyRep
 }
 
@@ -186,7 +186,7 @@ func TestUndoByRunIDCoversEveryGroupTheRunQuarantined(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-a", "10", scenes[:2]}, planned{"sig-b", "20", scenes[2:]})
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
 
 	applyRep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -200,8 +200,8 @@ func TestUndoByRunIDCoversEveryGroupTheRunQuarantined(t *testing.T) {
 	if len(rep.Groups) != 2 {
 		t.Fatalf("Groups = %+v, want both groups undone", rep.Groups)
 	}
-	assertVerdict(t, l, "sig-a", ledger.VerdictCertain)
-	assertVerdict(t, l, "sig-b", ledger.VerdictCertain)
+	assertVerdict(t, l, sigA, ledger.VerdictCertain)
+	assertVerdict(t, l, sigB, ledger.VerdictCertain)
 
 	for _, id := range []string{"11", "21"} {
 		sc, _ := f.scene(id)
@@ -216,7 +216,7 @@ func TestUndoNeedsExactlyOneOfSignatureOrRunID(t *testing.T) {
 	if _, err := Undo(t.Context(), c, l, UndoOptions{}); err == nil {
 		t.Error("Undo with neither Signature nor RunID should fail")
 	}
-	if _, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", RunID: 1}); err == nil {
+	if _, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, RunID: 1}); err == nil {
 		t.Error("Undo with both Signature and RunID should fail")
 	}
 }
@@ -255,7 +255,7 @@ func TestChangesJSONContentForOneApply(t *testing.T) {
 	}
 	e := entries[0]
 
-	if e.Signature != "sig-1" || e.Keeper != "10" || e.RunID != rep.RunID {
+	if e.Signature != sig1 || e.Keeper != "10" || e.RunID != rep.RunID {
 		t.Errorf("entry = %+v, want sig-1/10/%d", e, rep.RunID)
 	}
 	if _, err := time.Parse(time.RFC3339, e.At); err != nil {
@@ -291,7 +291,7 @@ func TestUndoRefusesWhenAnotherFileOccupiesTheOriginalPath(t *testing.T) {
 	f.scenes["99"] = scene("99", "/data/tmp/worse.mp4", 1<<20)
 	f.mu.Unlock()
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestUndoMovesSidecarsBack(t *testing.T) {
 	}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	mem := vfs.NewMem("/data/tmp/worse.mp4", "/data/tmp/worse.en.srt")
 	mover := memMover(t, mem)
@@ -340,7 +340,7 @@ func TestUndoMovesSidecarsBack(t *testing.T) {
 	delete(mem.Files, "/data/tmp/worse.mp4")
 	mem.Files["/data/_quarantine/worse.mp4"] = true
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true, Sidecars: mover})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true, Sidecars: mover})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestUndoReportStringCommitAndDryRun(t *testing.T) {
 		Groups: []UndoGroupReport{
 			{Signature: "sig-skip", Skipped: true, Reason: "verdict is \"reclaimed\", not quarantined — refusing to undo"},
 			{
-				Signature: "sig-1", Keeper: "10",
+				Signature: sig1, Keeper: "10",
 				Losers: []UndoLoserReport{{
 					SceneID: "11", From: "/data/_quarantine/worse.mp4", To: "/data/tmp/worse.mp4",
 					Sidecars: []SidecarMove{{From: "/data/_quarantine/worse.en.srt", To: "/data/tmp/worse.en.srt"}},

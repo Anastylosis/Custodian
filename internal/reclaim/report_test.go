@@ -284,7 +284,7 @@ func TestFetchSkipsAGroupWhoseLosersAllVanished(t *testing.T) {
 	scenes := []stash.Scene{scene("10", "/data/keep/best.mp4", 4<<30)}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	rep, err := Apply(t.Context(), c, l, Options{})
 	if err != nil {

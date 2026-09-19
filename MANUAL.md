@@ -459,6 +459,18 @@ is moved: the fix there is metadata, not deletion.
 
 Nothing is deleted. The loser scene stays in Stash carrying its tag.
 
+The ledger can be hours old, so `apply` re-reads every scene of a group from
+Stash first and **skips the group, with the reason,** rather than act on
+something it did not judge:
+
+- a scene is gone, has no file, or its primary file is no longer at the path
+  the ledger recorded;
+- the primary files' oshashes are no longer the ones the group's signature
+  was built from — a file replaced in place keeps its path and is a
+  different video.
+
+A skipped group says what to re-run (`sync`, then `scan`).
+
 ```
 === custodian apply (DRY RUN) ===
 quarantine: /data/_quarantine

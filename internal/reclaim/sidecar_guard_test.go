@@ -42,7 +42,7 @@ func applyGroups(t *testing.T, n int) (*fakeStash, *stash.Client, *ledger.Ledger
 			scene(loser, loserPath, 2<<30),
 		}
 		all = append(all, scenes...)
-		groups = append(groups, planned{fmt.Sprintf("sig-%d", i), keeper, scenes})
+		groups = append(groups, planned{sigN(i), keeper, scenes})
 		losers = append(losers, loserPath)
 	}
 	f, c := newFakeStash(t, all...)
@@ -101,7 +101,7 @@ func TestApplyLeavesALoserItCannotSeeWhereItIs(t *testing.T) {
 	if !rep.Groups[1].Done {
 		t.Errorf("the second group should still have been quarantined: %+v", rep.Groups[1])
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 }
 
 // Three in a row is the library not being there. The fourth group is never
@@ -130,7 +130,7 @@ func TestMultifileApplyLeavesAFileItCannotSeeWhereItIs(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: memMover(t, vfs.NewMem())})
 	if err != nil {
@@ -148,7 +148,7 @@ func TestMultifileApplyStopsWhenTheBackendIsDown(t *testing.T) {
 	sc := twoFileScene()
 	f, c := newFakeStash(t, sc)
 	l := newLedger(t)
-	seedMultifileGroup(t, l, "sig-mf", sc, "f10b")
+	seedMultifileGroup(t, l, sigMF, sc, "f10b")
 	mem := vfs.NewMem("/data/keep/take1.mp4")
 	mem.DownAfter = 1
 	_, _ = mem.ReadDir(t.Context(), "/") // the one call it will answer
@@ -183,7 +183,7 @@ func pruneGroups(t *testing.T, n int) (*fakeStash, *stash.Client, *ledger.Ledger
 	l := newLedger(t)
 	for i := 1; i <= n; i++ {
 		keeper := fmt.Sprint(i * 10)
-		quarantinedGroup(t, l, fmt.Sprintf("sig-%d", i), keeper, groups[keeper], 60*24*time.Hour)
+		quarantinedGroup(t, l, sigN(i), keeper, groups[keeper], 60*24*time.Hour)
 	}
 	return f, c, l, losers
 }
@@ -224,7 +224,7 @@ func TestPruneLeavesALoserItCannotSeeAlone(t *testing.T) {
 	if g := rep.Groups[0]; g.Done || !containsSubstring(g.Errs, "not visible") {
 		t.Errorf("group = %+v, want it reported, not done", g)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 }
 
 func TestPruneStopsAfterThreeInvisibleLosersInARow(t *testing.T) {
@@ -259,7 +259,7 @@ func TestMultifilePruneLeavesAFileItCannotSeeAlone(t *testing.T) {
 	if g := rep.Groups[0]; g.Done || !containsSubstring(g.Errs, "not visible") {
 		t.Errorf("group = %+v, want it reported, not done", g)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }
 
 // errDirFS fails the listing of one directory on an otherwise healthy backend.
@@ -313,7 +313,7 @@ func TestUndoLeavesALoserItCannotSeeInQuarantine(t *testing.T) {
 	}
 	before := f.writes()
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-1", Commit: true, Sidecars: memMover(t, vfs.NewMem())})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true, Sidecars: memMover(t, vfs.NewMem())})
 	if err != nil {
 		t.Fatalf("Undo: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestUndoLeavesALoserItCannotSeeInQuarantine(t *testing.T) {
 	if lr.MovedBack || lr.Untagged || !containsSubstring(lr.Errs, "not visible") {
 		t.Errorf("loser = %+v, want it reported and left alone", lr)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 	if !strings.Contains(rep.String(), "not visible") {
 		t.Errorf("the report does not say why:\n%s", rep.String())
 	}
@@ -361,7 +361,7 @@ func TestMultifileUndoStopsWhenTheBackendIsDown(t *testing.T) {
 	mem.DownAfter = 1
 	_, _ = mem.ReadDir(t.Context(), "/") // the one call it will answer
 
-	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: "sig-mf", Commit: true, Sidecars: memMover(t, mem)})
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sigMF, Commit: true, Sidecars: memMover(t, mem)})
 	if !errors.Is(err, vfs.ErrBackendDown) {
 		t.Fatalf("Undo error = %v, want ErrBackendDown", err)
 	}
@@ -371,5 +371,5 @@ func TestMultifileUndoStopsWhenTheBackendIsDown(t *testing.T) {
 	if g := rep.Multifiles[0]; g.Done || g.PrimaryRestored || !containsSubstring(g.Errs, "left in quarantine") {
 		t.Errorf("group = %+v, want it reported and left alone", g)
 	}
-	assertVerdict(t, l, "sig-mf", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }

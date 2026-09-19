@@ -25,7 +25,7 @@ func twoSceneGroup(t *testing.T) (*fakeStash, *stash.Client, *ledger.Ledger) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 	return f, c, l
 }
 
@@ -66,7 +66,7 @@ func TestDryRunSendsNoMutationsAndPrintsThePlan(t *testing.T) {
 	if kinds := mutationKinds(t, l); len(kinds) != 0 {
 		t.Errorf("a dry run wrote to the mutation log: %v", kinds)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 }
 
 func TestCommitSendsBackupUnionTagMoveInOrder(t *testing.T) {
@@ -110,7 +110,7 @@ func TestCommitSendsBackupUnionTagMoveInOrder(t *testing.T) {
 	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "union", "tag", "move"}) {
 		t.Errorf("mutation log = %v", kinds)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 	assertAllOK(t, l)
 }
 
@@ -144,7 +144,7 @@ func TestStaleSceneIsSkippedAndNothingIsSent(t *testing.T) {
 	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
 		t.Errorf("writes = %v, want the backup alone", got)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 }
 
 func TestStalePathIsSkipped(t *testing.T) {
@@ -182,7 +182,7 @@ func TestSceneWithoutALivePrimaryInTheLedgerIsSkipped(t *testing.T) {
 	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
 		t.Errorf("writes = %v, want the backup alone", got)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictCertain)
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 }
 
 func TestSceneWithNoFileIsSkipped(t *testing.T) {
@@ -211,7 +211,7 @@ func TestBasenameCollisionGetsTheSceneIDSuffix(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-a", "10", scenes[:2]}, planned{"sig-b", "20", scenes[2:]})
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -296,7 +296,7 @@ func TestAMidGroupErrorStopsThatGroupAndContinues(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-a", "10", scenes[:2]}, planned{"sig-b", "20", scenes[2:]})
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
 	f.failOn["moveFiles"] = "destination is not inside a library path"
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
@@ -333,7 +333,7 @@ func TestAMidGroupErrorStopsThatGroupAndContinues(t *testing.T) {
 	if failures != 2 {
 		t.Errorf("failed move rows = %d, want 2", failures)
 	}
-	assertVerdict(t, l, "sig-a", ledger.VerdictCertain)
+	assertVerdict(t, l, sigA, ledger.VerdictCertain)
 }
 
 func TestBackupFailureAbortsBeforeAnyMutation(t *testing.T) {
@@ -370,7 +370,7 @@ func TestLimitCapsTheGroupsActedOn(t *testing.T) {
 	}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-a", "10", scenes[:2]}, planned{"sig-b", "20", scenes[2:]})
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
 
 	rep, err := Apply(t.Context(), c, l, Options{Limit: 1})
 	if err != nil {
@@ -414,7 +414,7 @@ func TestMultiFileKeeperIsReportedNotActedOn(t *testing.T) {
 	scenes := []stash.Scene{keeper, scene("11", "/data/tmp/worse.mp4", 2<<30)}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	rep, err := Apply(t.Context(), c, l, Options{})
 	if err != nil {
@@ -435,7 +435,7 @@ func TestUnionCarriesWhatTheKeeperLacksAndReportsConflicts(t *testing.T) {
 
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	rep, err := Apply(t.Context(), c, l, Options{})
 	if err != nil {
@@ -460,7 +460,7 @@ func TestUnionWithNothingToCarrySendsNoUpdate(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	seedGroups(t, l, planned{"sig-1", "10", scenes})
+	seedGroups(t, l, planned{sig1, "10", scenes})
 
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -701,15 +701,15 @@ func TestPlannedGroupsIncludesPartialAlongsideCertain(t *testing.T) {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
 	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
-		{Signature: "sig-certain", SceneIDs: []string{"10", "11"}, Verdict: ledger.VerdictCertain, Reason: "x"},
-		{Signature: "sig-partial", SceneIDs: []string{"30", "31"}, Verdict: ledger.VerdictPartial, Reason: "x"},
+		{Signature: sig1, SceneIDs: []string{"10", "11"}, Verdict: ledger.VerdictCertain, Reason: "x"},
+		{Signature: sigPartial, SceneIDs: []string{"30", "31"}, Verdict: ledger.VerdictPartial, Reason: "x"},
 	}); err != nil {
 		t.Fatalf("ReplaceGroups: %v", err)
 	}
-	if err := l.SetChoice(ctx, "sig-certain", "10", []string{"11"}, nil); err != nil {
+	if err := l.SetChoice(ctx, sig1, "10", []string{"11"}, nil); err != nil {
 		t.Fatalf("SetChoice (certain): %v", err)
 	}
-	if err := l.SetChoice(ctx, "sig-partial", "30", []string{"31"}, nil); err != nil {
+	if err := l.SetChoice(ctx, sigPartial, "30", []string{"31"}, nil); err != nil {
 		t.Fatalf("SetChoice (partial): %v", err)
 	}
 
@@ -720,6 +720,65 @@ func TestPlannedGroupsIncludesPartialAlongsideCertain(t *testing.T) {
 	if len(rep.Groups) != 2 {
 		t.Fatalf("Groups = %+v, want both the certain and the partial group processed", rep.Groups)
 	}
-	assertVerdict(t, l, "sig-certain", ledger.VerdictQuarantined)
-	assertVerdict(t, l, "sig-partial", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
+	assertVerdict(t, l, sigPartial, ledger.VerdictQuarantined)
+}
+
+// withOshash gives the scene's one file an oshash, the way a scanned file
+// carries one — what the group's signature is built from.
+func withOshash(h string) func(*stash.Scene) {
+	return func(sc *stash.Scene) {
+		sc.Files[0].Fingerprints = append(sc.Files[0].Fingerprints, stash.Fingerprint{Type: "oshash", Value: h})
+	}
+}
+
+// A file replaced in place keeps its path, so the path check passes — but it
+// is not the file the group was judged on, and the signature says so.
+func TestAFileReplacedInPlaceIsSkipped(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30, withOshash("aaaaaaaaaaaaaaaa")),
+		scene("11", "/data/tmp/clip.mp4", 2<<30, withOshash("bbbbbbbbbbbbbbbb")),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	const sig = "aaaaaaaaaaaaaaaa+bbbbbbbbbbbbbbbb"
+	seedGroups(t, l, planned{sig, "10", scenes})
+
+	replaced := scene("11", "/data/tmp/clip.mp4", 3<<30, withOshash("cccccccccccccccc"))
+	f.scenes["11"] = replaced
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(rep.Groups) != 1 || !rep.Groups[0].Skipped ||
+		!strings.Contains(rep.Groups[0].Reason, "not the files this group was judged on") {
+		t.Fatalf("group = %+v, want it skipped for the changed fingerprint", rep.Groups)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Errorf("writes = %v, want the backup alone", got)
+	}
+	assertVerdict(t, l, sig, ledger.VerdictCertain)
+}
+
+func TestFreshSignature(t *testing.T) {
+	a := scene("10", "/data/a/clip.mp4", 1, withOshash("bbbb"))
+	b := scene("11", "/data/b/clip.mp4", 1, withOshash("aaaa"))
+	bare := scene("9", "/data/c/clip.mp4", 1)
+	for _, tc := range []struct {
+		name   string
+		scenes []*stash.Scene
+		stored string
+		want   bool
+	}{
+		{"sorted oshashes", []*stash.Scene{&a, &b}, "aaaa+bbbb", true},
+		{"a file without an oshash is named by its scene", []*stash.Scene{&a, &bare}, "bbbb+scene:9", true},
+		{"identical files repeat the token", []*stash.Scene{&a, &a}, "bbbb+bbbb", true},
+		{"a different file", []*stash.Scene{&a, &b}, "aaaa+cccc", false},
+		{"a member missing", []*stash.Scene{&a}, "aaaa+bbbb", false},
+	} {
+		if got := signatureMatches(tc.stored, tc.scenes); got != tc.want {
+			t.Errorf("%s: signatureMatches(%q) = %v, want %v", tc.name, tc.stored, got, tc.want)
+		}
+	}
 }

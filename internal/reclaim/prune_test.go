@@ -44,7 +44,7 @@ func oldQuarantine(t *testing.T) (*fakeStash, *stash.Client, *ledger.Ledger) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	quarantinedGroup(t, l, "sig-1", "10", scenes, 60*24*time.Hour)
+	quarantinedGroup(t, l, sig1, "10", scenes, 60*24*time.Hour)
 	return f, c, l
 }
 
@@ -70,7 +70,7 @@ func TestPruneDryRunSendsNoMutations(t *testing.T) {
 			t.Errorf("report is missing %q:\n%s", want, out)
 		}
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 }
 
 func TestPruneMergesThenDeletes(t *testing.T) {
@@ -105,7 +105,7 @@ func TestPruneMergesThenDeletes(t *testing.T) {
 	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "merge", "delete"}) {
 		t.Errorf("mutation log = %v", kinds)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictReclaimed)
+	assertVerdict(t, l, sig1, ledger.VerdictReclaimed)
 	assertAllOK(t, l)
 }
 
@@ -116,7 +116,7 @@ func TestPruneLeavesAYoungQuarantineAlone(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	quarantinedGroup(t, l, "sig-1", "10", scenes, 24*time.Hour)
+	quarantinedGroup(t, l, sig1, "10", scenes, 24*time.Hour)
 
 	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -128,7 +128,7 @@ func TestPruneLeavesAYoungQuarantineAlone(t *testing.T) {
 	if slices.Contains(f.writes(), "sceneMerge") {
 		t.Errorf("a one-day-old quarantine was pruned: %v", f.writes())
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 }
 
 func TestPruneAgeIsConfigurable(t *testing.T) {
@@ -138,7 +138,7 @@ func TestPruneAgeIsConfigurable(t *testing.T) {
 	}
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	quarantinedGroup(t, l, "sig-1", "10", scenes, 48*time.Hour)
+	quarantinedGroup(t, l, sig1, "10", scenes, 48*time.Hour)
 
 	rep, err := Prune(t.Context(), c, l, PruneOptions{Age: 24 * time.Hour})
 	if err != nil {
@@ -156,7 +156,7 @@ func TestPruneSkipsARescuedLoser(t *testing.T) {
 	}
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
-	quarantinedGroup(t, l, "sig-1", "10", scenes, 60*24*time.Hour)
+	quarantinedGroup(t, l, sig1, "10", scenes, 60*24*time.Hour)
 
 	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
@@ -172,7 +172,7 @@ func TestPruneSkipsARescuedLoser(t *testing.T) {
 	if slices.Contains(f.writes(), "deleteFiles") {
 		t.Errorf("a rescued loser's file was deleted: %v", f.writes())
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 	if !strings.Contains(rep.String(), "SKIPPED") {
 		t.Errorf("report does not show the skip:\n%s", rep.String())
 	}
@@ -237,7 +237,7 @@ func TestPruneRecordsAFailedMerge(t *testing.T) {
 	if kinds := mutationKinds(t, l); !slices.Equal(kinds, []string{"backup", "merge"}) {
 		t.Errorf("mutation log = %v, want the merge attempt and no delete", kinds)
 	}
-	assertVerdict(t, l, "sig-1", ledger.VerdictQuarantined)
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
 }
 
 func TestPruneLimit(t *testing.T) {
@@ -250,7 +250,7 @@ func TestPruneLimit(t *testing.T) {
 	_, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
 	ctx := t.Context()
-	seedGroups(t, l, planned{"sig-a", "10", scenes[:2]}, planned{"sig-b", "20", scenes[2:]})
+	seedGroups(t, l, planned{sigA, "10", scenes[:2]}, planned{sigB, "20", scenes[2:]})
 	runID, err := l.BeginRun(ctx, "apply", "")
 	if err != nil {
 		t.Fatalf("BeginRun: %v", err)
@@ -259,7 +259,7 @@ func TestPruneLimit(t *testing.T) {
 	if _, err := l.DB().ExecContext(ctx, `UPDATE run SET started_at = ? WHERE id = ?`, when, runID); err != nil {
 		t.Fatalf("backdating: %v", err)
 	}
-	for _, sig := range []string{"sig-a", "sig-b"} {
+	for _, sig := range []string{sigA, sigB} {
 		if err := l.SetOutcome(ctx, sig, ledger.VerdictQuarantined, runID); err != nil {
 			t.Fatalf("SetOutcome: %v", err)
 		}
