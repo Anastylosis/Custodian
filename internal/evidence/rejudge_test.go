@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"testing"
 
@@ -308,6 +309,11 @@ func seedRejectedConflict(t *testing.T, l *ledger.Ledger, endpoint string, a, b 
 		fixtureScene(a.sceneID, actualA, 2_000_000, "hash"+a.sceneID, stash.StashID{Endpoint: endpoint, ID: a.stashID}),
 		fixtureScene(b.sceneID, actualB, 1_000_000, "hash"+b.sceneID, stash.StashID{Endpoint: endpoint, ID: b.stashID}),
 	}
+	for i, c := range []conflictCase{a, b} {
+		if c.studio != "" {
+			scenes[i].Studio = &stash.Studio{ID: "studio-" + c.studio, Name: c.studio}
+		}
+	}
 	if err := l.UpsertScenes(ctx, runID, scenes); err != nil {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
@@ -340,8 +346,8 @@ func TestRejudgeResolvesStashIDConflict(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
 	seedRejectedConflict(t, l, testEndpoint,
-		conflictCase{"25178", "3b0d16cf", 1672, "As Good As it Looks", "2022-09-24", 18},
-		conflictCase{"86890", "05a43e02", 1672, "Guidance & Training", "2024-10-05", 16},
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2024-10-05", 16, ""},
 		1672, 1672)
 
 	sum, err := Rejudge(ctx, l, DefaultTrimmed)
@@ -368,8 +374,191 @@ func TestRejudgeResolvesStashIDConflict(t *testing.T) {
 			resolved = e.Detail
 		}
 	}
-	if !strings.Contains(resolved, "3b0d16cf over 05a43e02") {
-		t.Errorf("resolution evidence = %q, want the 2022 entry kept", resolved)
+	if !strings.Contains(resolved, "aaaa1111 over bbbb2222 — titles match") {
+		t.Errorf("resolution evidence = %q, want the 2022 entry kept and what tied the two together", resolved)
+	}
+}
+
+// Two entries of one length, which is all a phash group's scenes ever are:
+// nothing the endpoint says ties them together, so its "two scenes" stands.
+func TestRejudgeLeavesAConflictRejectedOnRuntimeAgreementAlone(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, "Some Studio"},
+		conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16, "Some Studio"},
+		1672, 1672)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 {
+		t.Errorf("summary = %+v, want nothing moved", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Verdict != Rejected {
+		t.Fatalf("verdict = %+v, want the rejection to stand", groups)
+	}
+}
+
+// The studio half of the identity is the scene's own studio in Stash, read
+// from the ledger: same day, same studio, and a title with words bolted on.
+func TestRejudgeResolvesAConflictOnReleaseDateAndStudio(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title FULL VERSION", "2022-09-24", 8, "Some Studio"},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2022-09-24", 16, "Some Studio"},
+		1672, 1672)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 1 || sum.ToCertain != 1 {
+		t.Errorf("summary = %+v, want the conflict settled", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	var resolved string
+	for _, e := range groups[0].Evidence {
+		if e.Kind == "stash_id_resolved" {
+			resolved = e.Detail
+		}
+	}
+	if !strings.Contains(resolved, "bbbb2222 over aaaa1111 — same release date and studio") {
+		t.Errorf("resolution evidence = %q, want the richer entry and the date-and-studio tie", resolved)
+	}
+}
+
+// otherEndpoint is a second stash-box the scenes of a group can disagree on.
+const otherEndpoint = "https://stashbox.example/graphql"
+
+// seedSecondEndpoint gives the two scenes of seedRejectedConflict's group a
+// stash_id each on otherEndpoint, and the canonical rows `canon` would have
+// fetched for them. The group's evidence still names testEndpoint alone —
+// what a ledger scanned before every endpoint was reported looks like.
+func seedSecondEndpoint(t *testing.T, l *ledger.Ledger, a, b conflictCase) {
+	t.Helper()
+	ctx := context.Background()
+	for _, c := range []conflictCase{a, b} {
+		if _, err := l.DB().ExecContext(ctx,
+			`INSERT INTO scene_stash_id(scene_id, endpoint, stash_id) VALUES(?, ?, ?)`,
+			c.sceneID, otherEndpoint, c.stashID); err != nil {
+			t.Fatalf("adding a second stash_id to scene %s: %v", c.sceneID, err)
+		}
+		if err := l.PutCanonical(ctx, ledger.Canonical{
+			SceneID: c.sceneID, Source: "stash-box", Origin: otherEndpoint,
+			Duration: c.duration, Title: c.title, ReleaseDate: c.releaseDate,
+			Richness: c.richness, MatchedBy: "stash_id", LookupKey: c.stashID, FetchedRun: 1,
+		}); err != nil {
+			t.Fatalf("PutCanonical: %v", err)
+		}
+	}
+}
+
+// The scenes disagree on two endpoints. The first one's entries are one
+// scene told twice; the second files them as two numbered scenes. Only the
+// first endpoint was ever examined, so its answer alone lifted the rejection.
+func TestRejudgeLeavesAConflictRejectedWhenASecondEndpointDoesNotSettle(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2022-09-24", 16, ""},
+		1672, 1672)
+	seedSecondEndpoint(t, l,
+		conflictCase{"101", "cccc3333", 1672, "Some Title, Scene #01", "2022-09-24", 18, ""},
+		conflictCase{"102", "dddd4444", 1672, "Some Title, Scene #02", "2022-09-24", 16, ""})
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 {
+		t.Errorf("summary = %+v, want nothing moved", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Verdict != Rejected {
+		t.Fatalf("verdict = %+v, want the rejection to stand", groups)
+	}
+}
+
+// Both endpoints settle, and the group says so once per endpoint.
+func TestRejudgeResolvesAConflictOnEveryEndpoint(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2022-09-24", 16, ""},
+		1672, 1672)
+	seedSecondEndpoint(t, l,
+		conflictCase{"101", "cccc3333", 1672, "Some Title", "2022-09-24", 4, ""},
+		conflictCase{"102", "dddd4444", 1672, "Some Title", "2022-09-24", 9, ""})
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 1 || sum.ToCertain != 1 {
+		t.Errorf("summary = %+v, want one group settled", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	var resolved []string
+	for _, e := range groups[0].Evidence {
+		if e.Kind == "stash_id_resolved" {
+			resolved = append(resolved, e.Detail)
+		}
+	}
+	sort.Strings(resolved)
+	if len(resolved) != 2 ||
+		!strings.HasPrefix(resolved[0], otherEndpoint+" dddd4444 over cccc3333") ||
+		!strings.HasPrefix(resolved[1], testEndpoint+" aaaa1111 over bbbb2222") {
+		t.Errorf("resolution evidence = %q, want one row per endpoint", resolved)
+	}
+
+	// Idle: two resolution rows are still the same judgement.
+	sum, err = Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge again: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 || sum.Reverted != 0 {
+		t.Errorf("idle summary = %+v, want nothing counted", sum)
+	}
+}
+
+// A scene Stash links to two entries of the endpoint in conflict cannot be
+// held to either.
+func TestRejudgeLeavesAConflictRejectedWhenASceneCarriesTwoIDsForTheEndpoint(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2022-09-24", 16, ""},
+		1672, 1672)
+	if _, err := l.DB().ExecContext(ctx,
+		`INSERT INTO scene_stash_id(scene_id, endpoint, stash_id) VALUES('102', ?, 'eeee5555')`, testEndpoint); err != nil {
+		t.Fatalf("adding a second stash_id: %v", err)
+	}
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToCertain != 0 {
+		t.Errorf("summary = %+v, want nothing moved", sum)
 	}
 }
 
@@ -379,8 +568,8 @@ func TestRejudgeLeavesUnresolvableConflictRejected(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
 	seedRejectedConflict(t, l, testEndpoint,
-		conflictCase{"39356", "7ea61a78", 2016, "Forsaken, Scene #03", "2013-02-10", 20},
-		conflictCase{"39358", "788c0fae", 2023, "Forsaken, Scene #04", "2013-02-10", 19},
+		conflictCase{"101", "aaaa1111", 2016, "Some Title, Scene #03", "2013-02-10", 20, "Some Studio"},
+		conflictCase{"102", "bbbb2222", 2023, "Some Title, Scene #04", "2013-02-10", 19, "Some Studio"},
 		2016, 2023)
 
 	sum, err := Rejudge(ctx, l, DefaultTrimmed)
@@ -677,8 +866,8 @@ func TestRejudgeReturnsAGroupWhoseCanonicalsAreGoneToReview(t *testing.T) {
 func TestRejudgeRereadsASettledConflict(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
-	a := conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18}
-	b := conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16}
+	a := conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""}
+	b := conflictCase{"102", "bbbb2222", 1672, "Some Title", "2024-10-05", 16, ""}
 	seedRejectedConflict(t, l, testEndpoint, a, b, 1672, 300)
 
 	sum, err := Rejudge(ctx, l, DefaultTrimmed)
@@ -732,8 +921,8 @@ func TestRejudgeRereadsASettledConflict(t *testing.T) {
 func TestRejudgeRereadsAConfirmedConflictWithoutSettlingItAgain(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
-	a := conflictCase{"101", "aaaa1111", 1672, "Some Title, Scene #01", "2022-09-24", 18}
-	b := conflictCase{"102", "bbbb2222", 1672, "Some Title, Scene #02", "2022-09-24", 16}
+	a := conflictCase{"101", "aaaa1111", 1672, "Some Title, Scene #01", "2022-09-24", 18, ""}
+	b := conflictCase{"102", "bbbb2222", 1672, "Some Title, Scene #02", "2022-09-24", 16, ""}
 	seedRejectedConflict(t, l, testEndpoint, a, b, 1672, 300)
 	if err := l.PutDecision(ctx, ledger.Decision{
 		Key: "sig-conflict", Kind: "duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "watched both",
@@ -757,8 +946,8 @@ func TestRejudgeFailsWhenADecisionCannotBeRead(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
 	seedRejectedConflict(t, l, testEndpoint,
-		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18},
-		conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16}, 1672, 300)
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16, ""}, 1672, 300)
 	if err := l.UpdateVerdict(ctx, "sig-conflict", ledger.VerdictPartial, "seeded", nil); err != nil {
 		t.Fatalf("UpdateVerdict: %v", err)
 	}

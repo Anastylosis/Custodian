@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/textmatch"
 )
 
 // A stash_id conflict — two scenes carrying different stash_ids for one
@@ -25,15 +26,30 @@ import (
 // It is deliberately hard to satisfy. Saying "same scene" here lets `plan`
 // choose a keeper and `apply` quarantine the other copy, so every doubt —
 // a missing runtime, runtimes that disagree, titles numbered as different
-// scenes of one release — leaves the group rejected.
+// scenes of one release, entries nothing positively ties together — leaves
+// the group rejected.
+//
+// Agreeing runtimes are necessary and prove nothing. A phash group only
+// exists because its files already run within a second of each other
+// (scan.duration_diff_seconds), so for the generator that produces most
+// rejections the runtime test passes by construction; on its own it turned
+// "the stash-box says these are two scenes" into "certain" for any two
+// scenes of one length. The entries must also be identified with each other
+// (identifiedAs), and that on every endpoint the scenes disagree on
+// (resolveRejection).
 
-// conflictResolution is resolveConflict's answer: the entry to treat as
-// canonical for the group, and why it won.
+// conflictResolution is resolveConflict's answer: the entry that reads as
+// the original, why, and what ties the entries together. Winner is reported
+// on the group and nowhere else: `apply` unions stash_ids keeper-first, so
+// the stash_id that survives is the keeper's, not necessarily this one.
 type conflictResolution struct {
 	Endpoint string
 	Winner   string
 	Losers   []string
 	Why      string
+	// Identity is the positive evidence the entries are one scene — see
+	// identifiedAs.
+	Identity string
 }
 
 // evidence renders the resolution as the row stored on the group. The
@@ -43,37 +59,34 @@ func (r conflictResolution) evidence() Evidence {
 	return Evidence{
 		Generator: "canonical_duration",
 		Kind:      "stash_id_resolved",
-		Detail: fmt.Sprintf("%s %s over %s — %s",
-			r.Endpoint, r.Winner, strings.Join(r.Losers, ", "), r.Why),
+		Detail: fmt.Sprintf("%s %s over %s — %s; %s",
+			r.Endpoint, r.Winner, strings.Join(r.Losers, ", "), r.Identity, r.Why),
 	}
 }
 
 // resolveConflict decides whether the scenes of a group rejected for a
 // stash_id conflict are one scene under two of the endpoint's entries.
 //
-// ids maps scene id to the stash_id that scene carries for endpoint, and
-// canons holds every canonical row `canon` stored. It reports ok=false —
-// leave the group rejected — unless all of:
+// ids maps scene id to the stash_id that scene carries for endpoint, studios
+// maps scene id to the scene's own studio in Stash, and canons holds every
+// canonical row `canon` stored. It reports ok=false — leave the group
+// rejected — unless all of:
 //
 //   - every scene has a canonical from this endpoint carrying a runtime;
 //   - those runtimes agree within t (a re-cut is a different scene);
 //   - no two titles are numbered as different scenes of one release
-//     ("Forsaken, Scene #03" is not "Forsaken, Scene #04").
+//     ("Some Title, Scene #03" is not "Some Title, Scene #04");
+//   - every two entries are positively identified with each other
+//     (identifiedAs).
 //
 // The winner is the earliest release date — the original, not the
 // re-release — and where the dates tie or are missing, the entry carrying
 // more metadata, which also ranks a merged-away entry (returned stripped of
 // performers, tags and urls) below the live one. A remaining tie falls to
 // the lower stash_id so the answer never depends on map order.
-func resolveConflict(g ledger.Group, endpoint string, ids map[string]string, canons map[string][]ledger.Canonical, t Tolerance) (conflictResolution, bool) {
-	type entry struct {
-		sceneID string
-		stashID string
-		canon   ledger.Canonical
-	}
-
-	entries := make([]entry, 0, len(g.SceneIDs))
-	seen := map[string]bool{}
+func resolveConflict(g ledger.Group, endpoint string, ids, studios map[string]string, canons map[string][]ledger.Canonical, t Tolerance) (conflictResolution, bool) {
+	var entries []*conflictEntry
+	byStashID := map[string]*conflictEntry{}
 	for _, sceneID := range g.SceneIDs {
 		stashID := ids[sceneID]
 		if stashID == "" {
@@ -83,24 +96,39 @@ func resolveConflict(g ledger.Group, endpoint string, ids map[string]string, can
 		if !ok {
 			return conflictResolution{}, false
 		}
-		if seen[stashID] {
+		studio := strings.TrimSpace(studios[sceneID])
+		if e, seen := byStashID[stashID]; seen {
+			// Two scenes under one entry that Stash files under different
+			// studios: the entry has no one studio to compare.
+			if !strings.EqualFold(e.studio, studio) {
+				e.studio = ""
+			}
 			continue
 		}
-		seen[stashID] = true
-		entries = append(entries, entry{sceneID: sceneID, stashID: stashID, canon: c})
+		e := &conflictEntry{stashID: stashID, canon: c, studio: studio}
+		byStashID[stashID] = e
+		entries = append(entries, e)
 	}
 	if len(entries) < 2 {
 		return conflictResolution{}, false
 	}
 
+	identity := identityTitles
 	for i := 0; i < len(entries); i++ {
 		for j := i + 1; j < len(entries); j++ {
-			a, b := entries[i].canon, entries[j].canon
-			if !durationsAgree(a.Duration, b.Duration, t) {
+			a, b := entries[i], entries[j]
+			if !durationsAgree(a.canon.Duration, b.canon.Duration, t) {
 				return conflictResolution{}, false
 			}
-			if differentSceneNumbers(a.Title, b.Title) {
+			if differentSceneNumbers(a.canon.Title, b.canon.Title) {
 				return conflictResolution{}, false
+			}
+			how, ok := identifiedAs(*a, *b)
+			if !ok {
+				return conflictResolution{}, false
+			}
+			if how != identityTitles {
+				identity = how
 			}
 		}
 	}
@@ -134,13 +162,65 @@ func resolveConflict(g ledger.Group, endpoint string, ids map[string]string, can
 		}
 	}
 
-	res := conflictResolution{Endpoint: endpoint, Winner: best.stashID, Why: why}
+	res := conflictResolution{Endpoint: endpoint, Winner: best.stashID, Why: why, Identity: identity}
 	for _, e := range entries {
 		if e.stashID != best.stashID {
 			res.Losers = append(res.Losers, e.stashID)
 		}
 	}
 	return res, true
+}
+
+// conflictEntry is one of the endpoint's entries in a conflict: what the
+// endpoint says about it, and the studio Stash files its scene under.
+type conflictEntry struct {
+	stashID string
+	canon   ledger.Canonical
+	studio  string
+}
+
+// The two ways identifiedAs ties entries together, as they read on the
+// group's stash_id_resolved row.
+const (
+	identityTitles     = "titles match"
+	identityDateStudio = "same release date and studio"
+)
+
+// identifiedAs is the positive half of resolveConflict: something that says
+// two entries ARE one scene, where the runtime and numbering checks only
+// fail to say they are not. Either
+//
+//   - the endpoint's titles are equivalent under textmatch — the apostrophe,
+//     the "Step-" prefix, the plural: a provable class, never a character
+//     ratio. An entry without a title is equivalent to nothing; or
+//   - the endpoint gives both the same full release date AND Stash files
+//     both scenes under the same studio — the re-upload with "FULL VERSION"
+//     bolted on, the entry whose title lost its scene number. The studio is
+//     the scene's own in Stash because a canonical row stores none; a scene
+//     with no studio agrees with nobody.
+//
+// A re-release under another title and another date passes neither, and
+// stays rejected: from here it cannot be told from a different scene of the
+// same length, and `groups confirm` is one command for the operator who can.
+func identifiedAs(a, b conflictEntry) (string, bool) {
+	if textmatch.Key(a.canon.Title) != "" && textmatch.Key(b.canon.Title) != "" &&
+		textmatch.Equivalent(a.canon.Title, b.canon.Title) {
+		return identityTitles, true
+	}
+	da, db := releaseDay(a.canon.ReleaseDate), releaseDay(b.canon.ReleaseDate)
+	if da != "" && da == db && a.studio != "" && strings.EqualFold(a.studio, b.studio) {
+		return identityDateStudio, true
+	}
+	return "", false
+}
+
+// releaseDay is the YYYY-MM-DD of a release date, or "" when the source
+// gave less than a day — two entries sharing "2014" share very little.
+func releaseDay(date string) string {
+	if len(date) < 10 {
+		return ""
+	}
+	return date[:10]
 }
 
 // datesDecide reports whether the release dates can pick a winner: every
@@ -187,32 +267,104 @@ func durationsAgree(a, b float64, t Tolerance) bool {
 	return math.Abs(a-b) <= limit
 }
 
-// sceneNumberRE matches the numbering a stash-box puts on the scenes of one
-// release: "Forsaken, Scene #03", "Vol 1", "Part 2", "Episode 4".
-var sceneNumberRE = regexp.MustCompile(`(?i)\b(?:scene|part|episode|ep|vol|volume)\.?\s*#?\s*(\d{1,3})\b`)
+// The numbering a stash-box puts on the scenes of one release. Arabic or
+// roman, because "Part II" and "Part 2" are the same claim:
+//
+//   - labelledNumberRE: "Some Title, Scene #03", "Vol. 1", "Pt. 2",
+//     "Part II", "Episode 4", "Chapter 3";
+//   - seasonEpisodeRE: "S01E02", read as one number so S01E02 is not S02E02;
+//   - hashNumberRE: a bare "#3";
+//   - trailingNumberRE: a title that simply ends in one — "Some Title 2",
+//     "Some Title II" — which is how a sequel is usually told from the
+//     original. At most three digits, so a year is not a number.
+var (
+	labelledNumberRE = regexp.MustCompile(`(?i)\b(?:scene|part|pt|episode|ep|vol|volume|chapter|season)\.?\s*#?\s*(\d{1,3}|[ivx]+)\b`)
+	seasonEpisodeRE  = regexp.MustCompile(`(?i)\bs(\d{1,2})\s*e(\d{1,3})\b`)
+	hashNumberRE     = regexp.MustCompile(`#\s*(\d{1,3})\b`)
+	trailingNumberRE = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(\d{1,3}|[ivx]+)[^\pL\pN]*$`)
+	romanNumeralRE   = regexp.MustCompile(`^(x{0,3})(ix|iv|v?i{0,3})$`)
+)
 
 // differentSceneNumbers reports whether two titles are numbered as
 // different scenes of one release. Both titles must carry a number — a
 // stash-box routinely omits it on one entry, and a missing number is not
-// evidence of anything. Equal numbers, or numbers on only one side, are
-// left to the other checks.
+// evidence of anything. The whole sequence is compared, not the last number
+// alone: "Vol 1, Scene #2" and "Vol 2, Scene #2" are different scenes. Equal
+// numbering, or numbers on only one side, are left to the other checks.
 func differentSceneNumbers(a, b string) bool {
-	na, oka := lastSceneNumber(a)
-	nb, okb := lastSceneNumber(b)
-	return oka && okb && na != nb
+	na, nb := sceneNumbers(a), sceneNumbers(b)
+	if len(na) == 0 || len(nb) == 0 {
+		return false
+	}
+	if len(na) != len(nb) {
+		return true
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return true
+		}
+	}
+	return false
 }
 
-// lastSceneNumber returns the final scene number in a title. The last one
-// wins because a release's own number comes first ("Vol 1 - Moving In,
-// Scene #2").
-func lastSceneNumber(title string) (int, bool) {
-	m := sceneNumberRE.FindAllStringSubmatch(title, -1)
-	if len(m) == 0 {
+// sceneNumbers returns every number a title is numbered with, in the order
+// they appear. A number two patterns both match ("Scene 4" at the end of a
+// title) is keyed by where it starts, so it counts once.
+func sceneNumbers(title string) []int {
+	at := map[int]int{}
+	for _, m := range labelledNumberRE.FindAllStringSubmatchIndex(title, -1) {
+		if n, ok := parseSceneNumber(title[m[2]:m[3]]); ok {
+			at[m[2]] = n
+		}
+	}
+	for _, m := range seasonEpisodeRE.FindAllStringSubmatchIndex(title, -1) {
+		season, _ := strconv.Atoi(title[m[2]:m[3]])
+		episode, _ := strconv.Atoi(title[m[4]:m[5]])
+		at[m[0]] = season*1000 + episode
+	}
+	for _, re := range []*regexp.Regexp{hashNumberRE, trailingNumberRE} {
+		for _, m := range re.FindAllStringSubmatchIndex(title, -1) {
+			if n, ok := parseSceneNumber(title[m[2]:m[3]]); ok {
+				at[m[2]] = n
+			}
+		}
+	}
+
+	offsets := make([]int, 0, len(at))
+	for off := range at {
+		offsets = append(offsets, off)
+	}
+	sort.Ints(offsets)
+	out := make([]int, 0, len(offsets))
+	for _, off := range offsets {
+		out = append(out, at[off])
+	}
+	return out
+}
+
+// parseSceneNumber reads an arabic number or a roman numeral up to XXXIX.
+// A run of i, v and x that is not a numeral ("xiv" is, "iix" is not) is no
+// number at all.
+func parseSceneNumber(s string) (int, bool) {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n, true
+	}
+	m := romanNumeralRE.FindStringSubmatch(strings.ToLower(s))
+	if m == nil || m[0] == "" {
 		return 0, false
 	}
-	n, err := strconv.Atoi(m[len(m)-1][1])
-	if err != nil {
-		return 0, false
+	n := 10 * len(m[1])
+	switch units := m[2]; units {
+	case "ix":
+		n += 9
+	case "iv":
+		n += 4
+	default:
+		if strings.HasPrefix(units, "v") {
+			n += 5
+			units = units[1:]
+		}
+		n += len(units)
 	}
 	return n, true
 }

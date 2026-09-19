@@ -99,13 +99,11 @@ func filenameGroup(ctx context.Context, l *ledger.Ledger, scenes []ledger.SceneS
 		}
 	}
 
-	conflict, ok, err := stashIDConflictEvidence(ctx, l, "filename", sceneIDs)
+	conflicts, err := stashIDConflictEvidence(ctx, l, "filename", sceneIDs)
 	if err != nil {
 		return Group{}, err
 	}
-	if ok {
-		evs = append(evs, conflict)
-	}
+	evs = append(evs, conflicts...)
 
 	return Group{
 		Signature:   groupSignature(sceneIDs, oshash),

@@ -301,7 +301,7 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 		return canonicalJudgement{State: canonMissing}, nil
 	}
 
-	var resolution conflictResolution
+	var resolutions []conflictResolution
 	if rejected {
 		res, ok, err := resolveRejection(ctx, l, g, canons)
 		if err != nil {
@@ -310,7 +310,7 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 		if !ok {
 			return canonicalJudgement{State: canonUnresolved}, nil
 		}
-		resolution = res
+		resolutions = res
 	}
 
 	files, err := l.PrimaryFiles(ctx, g.SceneIDs)
@@ -323,8 +323,8 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 
 	verdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
 	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason}
-	if resolution.Winner != "" {
-		j.Evidence = append(j.Evidence, resolution.evidence())
+	for _, res := range resolutions {
+		j.Evidence = append(j.Evidence, res.evidence())
 		j.Resolved = true
 	}
 	for _, sj := range judgements {
@@ -334,45 +334,94 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 }
 
 // resolveRejection asks resolveConflict whether a `rejected` group's
-// stash_id conflict is one scene under two of the endpoint's entries. It
-// reads the endpoint out of the group's own stash_id_conflict evidence, so
-// a group rejected for anything else is left alone.
-func resolveRejection(ctx context.Context, l *ledger.Ledger, g ledger.Group, canons map[string][]ledger.Canonical) (conflictResolution, bool, error) {
-	endpoint, ok := conflictEndpoint(g)
-	if !ok {
-		return conflictResolution{}, false, nil
+// stash_id conflict is one scene under two of an endpoint's entries — once
+// for EVERY endpoint the group's scenes disagree on, and all of them must
+// say yes. A library linked to two stash-boxes can hold two scenes that one
+// endpoint files as a re-upload of each other and the other files as two
+// releases; the second opinion is exactly the doubt a rejection exists to
+// keep.
+//
+// The endpoints are read from the scenes' current stash_ids, not from the
+// group's evidence: a ledger scanned before the generators reported every
+// conflicting endpoint carries a row for the first one only. The evidence
+// still has to be there — a group rejected for anything else is left alone.
+func resolveRejection(ctx context.Context, l *ledger.Ledger, g ledger.Group, canons map[string][]ledger.Canonical) ([]conflictResolution, bool, error) {
+	if _, ok := stashIDConflictReason(&g); !ok {
+		return nil, false, nil
 	}
 
 	refs, err := l.SceneStashIDs(ctx, g.SceneIDs)
 	if err != nil {
-		return conflictResolution{}, false, fmt.Errorf("evidence: rejudge: reading stash_ids: %w", err)
+		return nil, false, fmt.Errorf("evidence: rejudge: reading stash_ids: %w", err)
 	}
-	ids := make(map[string]string, len(refs))
-	for sceneID, rs := range refs {
-		for _, r := range rs {
-			if r.Endpoint == endpoint {
-				ids[sceneID] = r.StashID
-				break
+	conflicts, ok := conflictingEndpoints(g.SceneIDs, refs)
+	if !ok || len(conflicts) == 0 {
+		return nil, false, nil
+	}
+
+	sceneRefs, err := l.SceneRefs(ctx, g.SceneIDs)
+	if err != nil {
+		return nil, false, fmt.Errorf("evidence: rejudge: reading studios: %w", err)
+	}
+	studios := make(map[string]string, len(sceneRefs))
+	for _, r := range sceneRefs {
+		studios[r.ID] = r.Studio
+	}
+
+	out := make([]conflictResolution, 0, len(conflicts))
+	for _, c := range conflicts {
+		res, ok := resolveConflict(g, c.endpoint, c.ids, studios, canons, DefaultTolerance)
+		if !ok {
+			return nil, false, nil
+		}
+		out = append(out, res)
+	}
+	return out, true, nil
+}
+
+// endpointConflict is one endpoint the scenes of a group disagree on, and
+// the stash_id each scene carries for it.
+type endpointConflict struct {
+	endpoint string
+	ids      map[string]string
+}
+
+// conflictingEndpoints lists, in endpoint order, every endpoint on which the
+// given scenes carry more than one stash_id. It reports ok=false when one
+// scene carries two different ids for a conflicting endpoint: there is then
+// no single entry to hold that scene to, and nothing to resolve against.
+func conflictingEndpoints(sceneIDs []string, refs map[string][]ledger.StashIDRef) ([]endpointConflict, bool) {
+	byEndpoint := map[string]*endpointConflict{}
+	distinct := map[string]map[string]bool{}
+	ambiguous := map[string]bool{}
+	for _, sceneID := range sceneIDs {
+		for _, r := range refs[sceneID] {
+			c := byEndpoint[r.Endpoint]
+			if c == nil {
+				c = &endpointConflict{endpoint: r.Endpoint, ids: map[string]string{}}
+				byEndpoint[r.Endpoint] = c
+				distinct[r.Endpoint] = map[string]bool{}
 			}
+			if have, ok := c.ids[sceneID]; ok && have != r.StashID {
+				ambiguous[r.Endpoint] = true
+			}
+			c.ids[sceneID] = r.StashID
+			distinct[r.Endpoint][r.StashID] = true
 		}
 	}
 
-	res, ok := resolveConflict(g, endpoint, ids, canons, DefaultTolerance)
-	return res, ok, nil
-}
-
-// conflictEndpoint reads the endpoint off a group's stash_id_conflict
-// evidence, whose Detail is "<endpoint> <id> vs <id>".
-func conflictEndpoint(g ledger.Group) (string, bool) {
-	detail, ok := stashIDConflictReason(&g)
-	if !ok {
-		return "", false
+	var out []endpointConflict
+	for endpoint, c := range byEndpoint {
+		if len(distinct[endpoint]) < 2 {
+			continue
+		}
+		if ambiguous[endpoint] {
+			return nil, false
+		}
+		out = append(out, *c)
 	}
-	endpoint, _, ok := strings.Cut(detail, " ")
-	if !ok || endpoint == "" {
-		return "", false
-	}
-	return endpoint, true
+	sort.Slice(out, func(i, j int) bool { return out[i].endpoint < out[j].endpoint })
+	return out, true
 }
 
 // usableCanonicals drops canonical rows carrying no runtime. A stash-box

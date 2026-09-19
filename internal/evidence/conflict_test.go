@@ -8,8 +8,9 @@ import (
 
 const testEndpoint = "https://stashdb.org/graphql"
 
-// conflictCase is one group's worth of input to resolveConflict: two scenes,
-// each with its own stash_id and the endpoint's answer about that entry.
+// conflictCase is one group's worth of input to resolveConflict: a scene
+// with its own stash_id, the endpoint's answer about that entry, and the
+// studio Stash files the scene under.
 type conflictCase struct {
 	sceneID     string
 	stashID     string
@@ -17,61 +18,144 @@ type conflictCase struct {
 	title       string
 	releaseDate string
 	richness    int
+	studio      string
 }
 
-func buildConflict(cs ...conflictCase) (ledger.Group, map[string]string, map[string][]ledger.Canonical) {
-	g := ledger.Group{Verdict: Rejected}
-	ids := map[string]string{}
-	canons := map[string][]ledger.Canonical{}
+// conflictInput is what buildConflict hands resolveConflict.
+type conflictInput struct {
+	group   ledger.Group
+	ids     map[string]string
+	studios map[string]string
+	canons  map[string][]ledger.Canonical
+}
+
+func buildConflict(cs ...conflictCase) conflictInput {
+	in := conflictInput{
+		group:   ledger.Group{Verdict: Rejected},
+		ids:     map[string]string{},
+		studios: map[string]string{},
+		canons:  map[string][]ledger.Canonical{},
+	}
 	for _, c := range cs {
-		g.SceneIDs = append(g.SceneIDs, c.sceneID)
-		ids[c.sceneID] = c.stashID
-		canons[c.sceneID] = []ledger.Canonical{{
+		in.group.SceneIDs = append(in.group.SceneIDs, c.sceneID)
+		in.ids[c.sceneID] = c.stashID
+		in.studios[c.sceneID] = c.studio
+		in.canons[c.sceneID] = []ledger.Canonical{{
 			SceneID: c.sceneID, Source: "stash-box", Origin: testEndpoint,
 			Duration: c.duration, Title: c.title, ReleaseDate: c.releaseDate,
 			Richness: c.richness,
 		}}
 	}
-	return g, ids, canons
+	return in
 }
 
-// The re-release case: one scene, two studios, two years apart. The earlier
-// release date is the original and wins.
-func TestResolveConflictEarliestReleaseWins(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"25178", "3b0d16cf", 1672, "As Good As it Looks", "2022-09-24", 18},
-		conflictCase{"86890", "05a43e02", 1672, "Guidance & Training", "2024-10-05", 16},
-	)
+func (in conflictInput) resolve() (conflictResolution, bool) {
+	return resolveConflict(in.group, testEndpoint, in.ids, in.studios, in.canons, DefaultTolerance)
+}
 
-	res, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance)
+// Two entries of one length and nothing else in common. A phash group's
+// files already run within a second of each other, so agreeing runtimes are
+// true of every such group — resolving on them alone made `certain` of any
+// two scenes the stash-box files separately.
+func TestResolveConflictRuntimeAgreementAloneStaysRejected(t *testing.T) {
+	cases := map[string][2]conflictCase{
+		"different titles, dates and studios": {
+			{"1", "aaa", 1672, "Some Title", "2022-09-24", 18, "Some Studio"},
+			{"2", "bbb", 1672, "Another Title", "2024-10-05", 16, "Another Studio"},
+		},
+		"same studio, different day": {
+			{"1", "aaa", 1672, "Some Title", "2022-09-24", 18, "Some Studio"},
+			{"2", "bbb", 1672, "Another Title", "2022-09-25", 16, "Some Studio"},
+		},
+		"same day, different studio": {
+			{"1", "aaa", 1672, "Some Title", "2022-09-24", 18, "Some Studio"},
+			{"2", "bbb", 1672, "Another Title", "2022-09-24", 16, "Another Studio"},
+		},
+		"same day, no studio on either scene": {
+			{"1", "aaa", 1672, "Some Title", "2022-09-24", 18, ""},
+			{"2", "bbb", 1672, "Another Title", "2022-09-24", 16, ""},
+		},
+		"same studio, the same year and nothing finer": {
+			{"1", "aaa", 1672, "Some Title", "2022", 18, "Some Studio"},
+			{"2", "bbb", 1672, "Another Title", "2022", 16, "Some Studio"},
+		},
+		"same studio, no release dates": {
+			{"1", "aaa", 1672, "Some Title", "", 18, "Some Studio"},
+			{"2", "bbb", 1672, "Another Title", "", 16, "Some Studio"},
+		},
+		"no titles at all": {
+			{"1", "aaa", 1672, "", "2022-09-24", 18, ""},
+			{"2", "bbb", 1672, "", "2024-10-05", 16, ""},
+		},
+		"titles that are only punctuation": {
+			{"1", "aaa", 1672, "...", "2022-09-24", 18, ""},
+			{"2", "bbb", 1672, "—", "2024-10-05", 16, ""},
+		},
+		"one empty title is a prefix of anything": {
+			{"1", "aaa", 1672, "", "2022-09-24", 18, ""},
+			{"2", "bbb", 1672, "Ab", "2024-10-05", 16, ""},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if res, ok := buildConflict(c[0], c[1]).resolve(); ok {
+				t.Errorf("resolveConflict lifted the rejection (%+v) with nothing tying the entries together", res)
+			}
+		})
+	}
+}
+
+// The re-release case: one scene entered twice, years apart, under a title
+// textmatch can prove is the same. The earlier release date is the original
+// and wins.
+func TestResolveConflictEarliestReleaseWins(t *testing.T) {
+	res, ok := buildConflict(
+		conflictCase{"1", "bbb", 1672, "Some Title: Mom's Day", "2024-10-05", 16, "Another Studio"},
+		conflictCase{"2", "aaa", 1672, "Some Title - Step-Moms Day", "2022-09-24", 18, "Some Studio"},
+	).resolve()
 	if !ok {
 		t.Fatal("resolveConflict said no; the two entries are one scene")
 	}
-	if res.Winner != "3b0d16cf" {
-		t.Errorf("winner = %q, want the 2022 entry 3b0d16cf", res.Winner)
+	if res.Winner != "aaa" {
+		t.Errorf("winner = %q, want the 2022 entry aaa", res.Winner)
 	}
-	if len(res.Losers) != 1 || res.Losers[0] != "05a43e02" {
-		t.Errorf("losers = %v, want [05a43e02]", res.Losers)
+	if len(res.Losers) != 1 || res.Losers[0] != "bbb" {
+		t.Errorf("losers = %v, want [bbb]", res.Losers)
 	}
 	if res.Why != "earliest release 2022-09-24" {
 		t.Errorf("why = %q, want the earliest release date", res.Why)
 	}
+	if res.Identity != identityTitles {
+		t.Errorf("identity = %q, want %q", res.Identity, identityTitles)
+	}
 }
 
-// Both entries carry the same release date — the shape of every re-titled
-// and re-cut duplicate — so the richer entry decides.
+// Both entries carry the same release date and their scenes the same studio
+// — the shape of a re-upload with words bolted on to the title — so the two
+// are identified without the titles, and the richer entry decides.
 func TestResolveConflictRicherEntryBreaksDateTie(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"18367", "c6cffb54", 1052, "…Skype Sex Show FULL VERSION", "2014-06-03", 8},
-		conflictCase{"84615", "335478cc", 1055, "…Skype Sex Show", "2014-06-03", 22},
-	)
-
-	res, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance)
+	res, ok := buildConflict(
+		conflictCase{"1", "aaa", 1052, "Some Title FULL VERSION", "2014-06-03", 8, "Some Studio"},
+		conflictCase{"2", "bbb", 1055, "Some Title", "2014-06-03", 22, "some studio "},
+	).resolve()
 	if !ok {
 		t.Fatal("resolveConflict said no; the two entries are one scene")
 	}
-	if res.Winner != "335478cc" {
-		t.Errorf("winner = %q, want the richer entry 335478cc", res.Winner)
+	if res.Winner != "bbb" {
+		t.Errorf("winner = %q, want the richer entry bbb", res.Winner)
+	}
+	if res.Identity != identityDateStudio {
+		t.Errorf("identity = %q, want %q", res.Identity, identityDateStudio)
+	}
+}
+
+func TestResolveConflictSameDateExplainsTheTie(t *testing.T) {
+	res, ok := buildConflict(
+		conflictCase{"1", "aaa", 1052, "Some Title", "2014-06-03", 8, ""},
+		conflictCase{"2", "bbb", 1055, "Some Title", "2014-06-03", 22, ""},
+	).resolve()
+	if !ok {
+		t.Fatal("resolveConflict said no; the two entries are one scene")
 	}
 	if res.Why != "same release date 2014-06-03, richer entry (22)" {
 		t.Errorf("why = %q, want the tie explained", res.Why)
@@ -81,16 +165,14 @@ func TestResolveConflictRicherEntryBreaksDateTie(t *testing.T) {
 // A stash-box that merged one entry into another returns the merged-away one
 // stripped of performers, tags and urls, so richness alone sinks it.
 func TestResolveConflictMergedAwayEntryLoses(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"23535", "be9303e4", 3172, "Free Use Step Mom - Vol 1 - Moving In", "2022-06-11", 30},
-		conflictCase{"23554", "6ed4122e", 3192, "Free Use Step Mom - Vol 1 - Moving In", "2022-06-11", 0},
-	)
-
-	res, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance)
+	res, ok := buildConflict(
+		conflictCase{"1", "aaa", 3172, "Some Title - Vol 1 - Moving In", "2022-06-11", 30, ""},
+		conflictCase{"2", "bbb", 3192, "Some Title - Vol 1 - Moving In", "2022-06-11", 0, ""},
+	).resolve()
 	if !ok {
 		t.Fatal("resolveConflict said no; the two entries are one scene")
 	}
-	if res.Winner != "be9303e4" {
+	if res.Winner != "aaa" {
 		t.Errorf("winner = %q, want the entry that still carries metadata", res.Winner)
 	}
 }
@@ -99,41 +181,52 @@ func TestResolveConflictMergedAwayEntryLoses(t *testing.T) {
 // Only the numbering says they are different scenes — and it must, because
 // resolving this group would delete one of them.
 func TestResolveConflictDifferentSceneNumbersStayRejected(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"39356", "7ea61a78", 2016, "Forsaken, Scene #03", "2013-02-10", 20},
-		conflictCase{"39358", "788c0fae", 2023, "Forsaken, Scene #04", "2013-02-10", 19},
-	)
-
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
-		t.Error("resolveConflict merged two numbered scenes of one release")
+	for _, titles := range [][2]string{
+		{"Some Title, Scene #03", "Some Title, Scene #04"},
+		{"Some Title Pt. 2", "Some Title Pt. 3"},
+		{"Some Title Part II", "Some Title Part III"},
+		{"Some Title S01E02", "Some Title S01E03"},
+		{"Some Title Vol. 3", "Some Title Vol. 4"},
+		{"Some Title 2", "Some Title 3"},
+		{"Some Title", "Some Title II"},
+	} {
+		in := buildConflict(
+			conflictCase{"1", "aaa", 2016, titles[0], "2013-02-10", 20, "Some Studio"},
+			conflictCase{"2", "bbb", 2023, titles[1], "2013-02-10", 19, "Some Studio"},
+		)
+		if titles[0] == "Some Title" {
+			// A number on one side only is no difference — but it is no
+			// identity either, so take the date and studio away.
+			in.studios["2"] = ""
+		}
+		if _, ok := in.resolve(); ok {
+			t.Errorf("resolveConflict merged %q and %q", titles[0], titles[1])
+		}
 	}
 }
 
 // The same numbering on both sides is not a difference: these really are two
 // entries for one scene.
 func TestResolveConflictSameSceneNumberResolves(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"65037", "cb275912", 1052, "My Stepmom, Scene #03", "2018-05-23", 16},
-		conflictCase{"7476", "08542ff3", 1052, "My Stepmom, Scene #03", "2018-05-23", 0},
-	)
-
-	res, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance)
+	res, ok := buildConflict(
+		conflictCase{"1", "aaa", 1052, "Some Title, Scene #03", "2018-05-23", 16, ""},
+		conflictCase{"2", "bbb", 1052, "Some Title, Scene #03", "2018-05-23", 0, ""},
+	).resolve()
 	if !ok {
 		t.Fatal("resolveConflict said no; both entries are scene #03 of one release")
 	}
-	if res.Winner != "cb275912" {
-		t.Errorf("winner = %q, want cb275912", res.Winner)
+	if res.Winner != "aaa" {
+		t.Errorf("winner = %q, want aaa", res.Winner)
 	}
 }
 
-// A number on one side only says nothing — a stash-box routinely omits it.
+// A number on one side only says nothing — a stash-box routinely omits it —
+// and the release date and studio tie the two together.
 func TestResolveConflictNumberOnOneSideOnlyResolves(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"1", "aaa", 1800, "Forsaken", "2013-02-10", 12},
-		conflictCase{"2", "bbb", 1800, "Forsaken, Scene #03", "2013-02-10", 20},
-	)
-
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); !ok {
+	if _, ok := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2013-02-10", 12, "Some Studio"},
+		conflictCase{"2", "bbb", 1800, "Some Title, Scene #03", "2013-02-10", 20, "Some Studio"},
+	).resolve(); !ok {
 		t.Error("resolveConflict rejected a group over a number only one title carries")
 	}
 }
@@ -141,12 +234,10 @@ func TestResolveConflictNumberOnOneSideOnlyResolves(t *testing.T) {
 // Runtimes that disagree beyond the tolerance are different cuts, whatever
 // the titles say.
 func TestResolveConflictDifferentRuntimesStayRejected(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"77498", "9c133265", 1682, "Gina", "2012-01-01", 20},
-		conflictCase{"78558", "0517c05a", 1741, "Gina", "2012-01-01", 22},
-	)
-
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
+	if _, ok := buildConflict(
+		conflictCase{"1", "aaa", 1682, "Some Title", "2012-01-01", 20, "Some Studio"},
+		conflictCase{"2", "bbb", 1741, "Some Title", "2012-01-01", 22, "Some Studio"},
+	).resolve(); ok {
 		t.Error("resolveConflict merged two cuts 59s apart")
 	}
 }
@@ -154,25 +245,23 @@ func TestResolveConflictDifferentRuntimesStayRejected(t *testing.T) {
 // A runtime the endpoint does not know cannot be compared, so the rejection
 // stands.
 func TestResolveConflictMissingRuntimeStaysRejected(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"5983", "182428e7", 1317, "Cumming Straight From The Underground", "2011-09-08", 14},
-		conflictCase{"5993", "766ec375", 0, "Cumming Straight From The Underground", "2011-09-08", 12},
-	)
-
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
+	if _, ok := buildConflict(
+		conflictCase{"1", "aaa", 1317, "Some Title", "2011-09-08", 14, "Some Studio"},
+		conflictCase{"2", "bbb", 0, "Some Title", "2011-09-08", 12, "Some Studio"},
+	).resolve(); ok {
 		t.Error("resolveConflict judged a group against a runtime the endpoint lacks")
 	}
 }
 
 // A canonical from another endpoint is not an answer about this conflict.
 func TestResolveConflictOtherEndpointIgnored(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"1", "aaa", 1800, "A", "2020-01-01", 10},
-		conflictCase{"2", "bbb", 1800, "A", "2020-01-01", 10},
+	in := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2020-01-01", 10, ""},
+		conflictCase{"2", "bbb", 1800, "Some Title", "2020-01-01", 10, ""},
 	)
-	canons["2"][0].Origin = "https://theporndb.net/graphql"
+	in.canons["2"][0].Origin = "https://theporndb.net/graphql"
 
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
+	if _, ok := in.resolve(); ok {
 		t.Error("resolveConflict used another endpoint's canonical")
 	}
 }
@@ -180,39 +269,78 @@ func TestResolveConflictOtherEndpointIgnored(t *testing.T) {
 // A scene carrying no stash_id for the endpoint leaves the conflict
 // unanswerable.
 func TestResolveConflictMissingStashIDStaysRejected(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"1", "aaa", 1800, "A", "2020-01-01", 10},
-		conflictCase{"2", "bbb", 1800, "A", "2020-01-01", 10},
+	in := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2020-01-01", 10, ""},
+		conflictCase{"2", "bbb", 1800, "Some Title", "2020-01-01", 10, ""},
 	)
-	delete(ids, "2")
+	delete(in.ids, "2")
 
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
+	if _, ok := in.resolve(); ok {
 		t.Error("resolveConflict resolved a group with a scene it has no id for")
 	}
 }
 
 // Two scenes that turn out to carry the same id are not a conflict at all.
 func TestResolveConflictSingleEntryStaysRejected(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"1", "aaa", 1800, "A", "2020-01-01", 10},
-		conflictCase{"2", "aaa", 1800, "A", "2020-01-01", 10},
-	)
-
-	if _, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance); ok {
+	if _, ok := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2020-01-01", 10, ""},
+		conflictCase{"2", "aaa", 1800, "Some Title", "2020-01-01", 10, ""},
+	).resolve(); ok {
 		t.Error("resolveConflict resolved a group holding only one entry")
+	}
+}
+
+// Three scenes, two entries: the entry two scenes share has one studio only
+// when Stash files both of them under it.
+func TestResolveConflictEntrySharedByScenesOfTwoStudiosHasNoStudio(t *testing.T) {
+	shared := []conflictCase{
+		{"1", "aaa", 1800, "Some Title FULL VERSION", "2020-01-01", 10, "Some Studio"},
+		{"2", "aaa", 1800, "Some Title FULL VERSION", "2020-01-01", 10, "Some Studio"},
+		{"3", "bbb", 1800, "Some Title", "2020-01-01", 10, "Some Studio"},
+	}
+	if _, ok := buildConflict(shared...).resolve(); !ok {
+		t.Fatal("resolveConflict said no with every scene under one studio")
+	}
+
+	shared[1].studio = "Another Studio"
+	if _, ok := buildConflict(shared...).resolve(); ok {
+		t.Error("resolveConflict compared studios for an entry whose scenes sit under two")
+	}
+}
+
+// Every pair of entries has to be tied together, not just a chain of them.
+func TestResolveConflictEveryPairMustBeIdentified(t *testing.T) {
+	if _, ok := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2020-01-01", 10, "Some Studio"},
+		conflictCase{"2", "bbb", 1800, "Some Title", "2021-01-01", 10, "Another Studio"},
+		conflictCase{"3", "ccc", 1800, "Another Title", "2021-01-01", 10, "Another Studio"},
+	).resolve(); ok {
+		t.Error("resolveConflict tied entry aaa to ccc through bbb")
+	}
+
+	res, ok := buildConflict(
+		conflictCase{"1", "aaa", 1800, "Some Title", "2021-01-01", 10, "Another Studio"},
+		conflictCase{"2", "bbb", 1800, "Some Title", "2021-01-01", 10, "Another Studio"},
+		conflictCase{"3", "ccc", 1800, "Some Title (Remastered)", "2021-01-01", 10, "Another Studio"},
+	).resolve()
+	if !ok {
+		t.Fatal("resolveConflict said no to three entries of one release")
+	}
+	if res.Identity != identityDateStudio {
+		t.Errorf("identity = %q, want the weaker of the ties named: %q", res.Identity, identityDateStudio)
 	}
 }
 
 // Where nothing separates two entries, the answer still has to be the same
 // on every run.
 func TestResolveConflictTotalTieIsDeterministic(t *testing.T) {
-	g, ids, canons := buildConflict(
-		conflictCase{"1", "bbb", 1800, "A", "2020-01-01", 10},
-		conflictCase{"2", "aaa", 1800, "A", "2020-01-01", 10},
+	in := buildConflict(
+		conflictCase{"1", "bbb", 1800, "Some Title", "2020-01-01", 10, ""},
+		conflictCase{"2", "aaa", 1800, "Some Title", "2020-01-01", 10, ""},
 	)
 
 	for i := 0; i < 20; i++ {
-		res, ok := resolveConflict(g, testEndpoint, ids, canons, DefaultTolerance)
+		res, ok := in.resolve()
 		if !ok {
 			t.Fatal("resolveConflict said no")
 		}
@@ -224,8 +352,8 @@ func TestResolveConflictTotalTieIsDeterministic(t *testing.T) {
 
 func TestResolutionEvidence(t *testing.T) {
 	res := conflictResolution{
-		Endpoint: testEndpoint, Winner: "3b0d16cf", Losers: []string{"05a43e02"},
-		Why: "earliest release 2022-09-24",
+		Endpoint: testEndpoint, Winner: "aaa", Losers: []string{"bbb"},
+		Why: "earliest release 2022-09-24", Identity: identityTitles,
 	}
 
 	ev := res.evidence()
@@ -237,7 +365,7 @@ func TestResolutionEvidence(t *testing.T) {
 	if ev.Generator != "canonical_duration" {
 		t.Errorf("generator = %q, want canonical_duration", ev.Generator)
 	}
-	want := testEndpoint + " 3b0d16cf over 05a43e02 — earliest release 2022-09-24"
+	want := testEndpoint + " aaa over bbb — titles match; earliest release 2022-09-24"
 	if ev.Detail != want {
 		t.Errorf("detail = %q, want %q", ev.Detail, want)
 	}
@@ -248,27 +376,87 @@ func TestResolutionEvidence(t *testing.T) {
 	}
 }
 
-func TestLastSceneNumber(t *testing.T) {
+func TestReleaseDay(t *testing.T) {
+	for date, want := range map[string]string{
+		"2014-06-03":           "2014-06-03",
+		"2014-06-03T00:00:00Z": "2014-06-03",
+		"2014-06":              "",
+		"2014":                 "",
+		"":                     "",
+	} {
+		if got := releaseDay(date); got != want {
+			t.Errorf("releaseDay(%q) = %q, want %q", date, got, want)
+		}
+	}
+}
+
+func TestSceneNumbers(t *testing.T) {
 	cases := []struct {
 		title string
-		want  int
-		ok    bool
+		want  []int
 	}{
-		{"Forsaken, Scene #03", 3, true},
-		{"Forsaken, Scene 4", 4, true},
-		{"My Stepmom, Scene #03", 3, true},
-		{"Free Use Step Mom - Vol 1 - Moving In", 1, true},
-		{"Free Use Step Mom - Vol 1, Scene #2", 2, true},
-		{"Part 2: The Reckoning", 2, true},
-		{"Episode 12", 12, true},
-		{"As Good As it Looks", 0, false},
-		{"Dreaming of Mommy", 0, false},
-		{"At Your Wife's Request", 0, false},
+		{"Some Title, Scene #03", []int{3}},
+		{"Some Title, Scene 4", []int{4}},
+		{"Some Title - Vol 1 - Moving In", []int{1}},
+		{"Some Title - Vol 1, Scene #2", []int{1, 2}},
+		{"Part 2: Some Title", []int{2}},
+		{"Episode 12", []int{12}},
+		{"Some Title Pt. 2", []int{2}},
+		{"Some Title pt2", []int{2}},
+		{"Some Title Part II", []int{2}},
+		{"Some Title, Part IV (Remastered)", []int{4}},
+		{"Some Title Vol. XIV", []int{14}},
+		{"Some Title Chapter IX", []int{9}},
+		{"Some Title S01E02", []int{1002}},
+		{"Some Title s2 e10 - Another Title", []int{2010}},
+		{"Some Title #7 - Another Title", []int{7}},
+		{"Some Title 2", []int{2}},
+		{"Some Title 2!", []int{2}},
+		{"Some Title (3)", []int{3}},
+		{"Some Title III", []int{3}},
+		{"2 Some Titles", nil},
+		{"Some Title 2019", nil},
+		{"Some Title (2019)", nil},
+		{"Some Title Part IIX", nil},
+		{"Some Title Remix", nil},
+		{"Some Title", nil},
+		{"Another Title's Request", nil},
+		{"", nil},
 	}
 	for _, c := range cases {
-		got, ok := lastSceneNumber(c.title)
-		if ok != c.ok || got != c.want {
-			t.Errorf("lastSceneNumber(%q) = %d, %v; want %d, %v", c.title, got, ok, c.want, c.ok)
+		got := sceneNumbers(c.title)
+		if len(got) != len(c.want) {
+			t.Errorf("sceneNumbers(%q) = %v, want %v", c.title, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("sceneNumbers(%q) = %v, want %v", c.title, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+func TestDifferentSceneNumbers(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"Some Title, Scene #03", "Some Title, Scene #04", true},
+		{"Some Title, Scene #03", "Some Title - Scene 3", false},
+		{"Some Title Part II", "Some Title Part 2", false},
+		{"Some Title Part II", "Some Title Part 3", true},
+		{"Some Title", "Some Title, Scene #03", false},
+		{"Some Title Vol 1, Scene #2", "Some Title Vol 2, Scene #2", true},
+		{"Some Title Vol 1", "Some Title Vol 1, Scene #2", true},
+		{"Some Title S01E02", "Some Title S02E02", true},
+		{"Some Title 2", "Some Title 3", true},
+		{"Some Title", "Another Title", false},
+	}
+	for _, c := range cases {
+		if got := differentSceneNumbers(c.a, c.b); got != c.want {
+			t.Errorf("differentSceneNumbers(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
 	}
 }

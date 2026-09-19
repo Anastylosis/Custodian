@@ -88,13 +88,11 @@ func phashGroup(ctx context.Context, l *ledger.Ledger, g PhashGenerator, sceneID
 		}
 	}
 
-	conflict, ok, err := stashIDConflictEvidence(ctx, l, "phash", sceneIDs)
+	conflicts, err := stashIDConflictEvidence(ctx, l, "phash", sceneIDs)
 	if err != nil {
 		return Group{}, err
 	}
-	if ok {
-		evs = append(evs, conflict)
-	}
+	evs = append(evs, conflicts...)
 
 	return Group{
 		Signature:   groupSignature(sceneIDs, oshash),

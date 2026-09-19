@@ -129,6 +129,40 @@ func TestFilenameGeneratorRejectedOnConflictingStashID(t *testing.T) {
 	}
 }
 
+// A library linked to two stash-boxes can disagree on both. Every endpoint is
+// reported, in endpoint order, and one the scenes agree on is not.
+func TestFilenameGeneratorReportsEveryConflictingEndpoint(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	a := structuredScene("1", "2024-01-01_Alice-Some.Title_1080p.mp4", 100, 1000, "h1")
+	a.StashIDs = []stash.StashID{
+		{Endpoint: "https://sb-b", ID: "ccc"}, {Endpoint: "https://sb-a", ID: "aaa"}, {Endpoint: "https://sb-c", ID: "same"},
+	}
+	b := structuredScene("2", "2024-01-01_Alice-Some.Title_720p.mp4", 100.5, 900, "h2")
+	b.StashIDs = []stash.StashID{
+		{Endpoint: "https://sb-a", ID: "bbb"}, {Endpoint: "https://sb-b", ID: "ddd"}, {Endpoint: "https://sb-c", ID: "same"},
+	}
+	seedScenes(t, l, []stash.Scene{a, b})
+
+	groups, err := FilenameGenerator{}.Find(ctx, l)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	if len(groups) != 1 {
+		t.Fatalf("Find = %d groups, want 1", len(groups))
+	}
+	var got []string
+	for _, e := range groups[0].Evidence {
+		if e.Kind == "stash_id_conflict" {
+			got = append(got, e.Detail)
+		}
+	}
+	want := []string{"https://sb-a aaa vs bbb", "https://sb-b ccc vs ddd"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("stash_id_conflict rows = %q, want %q", got, want)
+	}
+}
+
 func TestFilenameGeneratorProbableWhenDurationsAgree(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)

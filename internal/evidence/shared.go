@@ -44,13 +44,16 @@ func durationSpreadEvidenceFor(generator string, a, b float64) Evidence {
 
 // stashIDConflictEvidence checks whether the scenes in a group already carry
 // different stash_ids for the same endpoint — a candidate stash-box
-// mis-tag (REBUILD.md §4.2). It does NOT detect a shared stash_id: that
-// case is the stash_id generator's own group, which Run's merge-by-signature
-// step ties to this one automatically.
-func stashIDConflictEvidence(ctx context.Context, l *ledger.Ledger, generator string, sceneIDs []string) (Evidence, bool, error) {
+// mis-tag (REBUILD.md §4.2) — and returns one row per endpoint they disagree
+// on, in endpoint order. Every one is reported because every one has to be
+// settled before the rejection lifts (resolveRejection), and the operator
+// reading the group should see the same list. It does NOT detect a shared
+// stash_id: that case is the stash_id generator's own group, which Run's
+// merge-by-signature step ties to this one automatically.
+func stashIDConflictEvidence(ctx context.Context, l *ledger.Ledger, generator string, sceneIDs []string) ([]Evidence, error) {
 	byScene, err := l.SceneStashIDs(ctx, sceneIDs)
 	if err != nil {
-		return Evidence{}, false, fmt.Errorf("evidence: %s: checking stash_id conflicts: %w", generator, err)
+		return nil, fmt.Errorf("evidence: %s: checking stash_id conflicts: %w", generator, err)
 	}
 
 	perEndpoint := map[string]map[string]bool{}
@@ -66,6 +69,7 @@ func stashIDConflictEvidence(ctx context.Context, l *ledger.Ledger, generator st
 	}
 	sort.Strings(endpoints)
 
+	var out []Evidence
 	for _, endpoint := range endpoints {
 		ids := perEndpoint[endpoint]
 		if len(ids) < 2 {
@@ -76,13 +80,13 @@ func stashIDConflictEvidence(ctx context.Context, l *ledger.Ledger, generator st
 			sorted = append(sorted, id)
 		}
 		sort.Strings(sorted)
-		return Evidence{
+		out = append(out, Evidence{
 			Generator: generator,
 			Kind:      "stash_id_conflict",
 			Detail:    fmt.Sprintf("%s %s", endpoint, strings.Join(sorted, " vs ")),
-		}, true, nil
+		})
 	}
-	return Evidence{}, false, nil
+	return out, nil
 }
 
 // sumAndLargest totals sizes and returns the largest — the Reclaimable

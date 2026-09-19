@@ -37,10 +37,16 @@ no longer count — a stash_id corrected in Stash, an answer withdrawn — goes
 back to "conflicted" (or "rejected") for review rather than staying plannable.
 
 A "rejected" group is only reconsidered when the stash-box's own answers show
-its two entries are one scene — runtimes that agree, and titles that are not
-numbered as different scenes of one release. The entry with the earliest
-release date becomes the canonical one; where the dates tie, the entry
-carrying more metadata does.
+its two entries are one scene: runtimes that agree, titles that are not
+numbered as different scenes of one release ("Scene #03"/"#04", "Pt. 2"/"Pt.
+3", "Part II"/"Part III", "S01E02"/"S01E03", "Some Title 2"/"Some Title 3"),
+and something that positively ties the entries together — equivalent titles,
+or the same release date on both entries and the same studio on both scenes.
+Agreeing runtimes alone settle nothing. Where the scenes disagree on several
+endpoints, every one must settle or the rejection stands; "custodian groups
+confirm" is for the pair you know to be one scene. The group then names the
+entry that reads as the original — the earliest release date, or where the
+dates tie the entry carrying more metadata.
 
 A group with a scene whose primary file is gone from the ledger, or carries
 no duration, is left exactly as it was and counted: there is nothing to hold

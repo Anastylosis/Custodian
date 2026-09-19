@@ -332,6 +332,31 @@ A copy within the *trimmed* threshold of canonical — a cut intro or outro —
 counts as the same scene and competes on quality. Beyond it, completeness wins
 outright: a 1080p copy at half the runtime loses to a complete 720p one.
 
+A `rejected` group — two scenes under *different* `stash_id`s of one
+endpoint — is only judged at all when the stash-box's own answers show its
+two entries are one scene, which takes every one of:
+
+- both entries carry a runtime, and the runtimes agree within `min(2%, 120s)`;
+- the titles are not numbered as different scenes of one release — `Scene
+  #03` against `Scene #04`, `Pt. 2` against `Pt. 3`, `Part II` against `Part
+  III`, `S01E02` against `S01E03`, `Vol. 3` against `Vol. 4`, or a bare
+  `Some Title 2` against `Some Title 3`. A number on one side only says
+  nothing;
+- something positively ties the entries together: their titles are
+  equivalent (case, punctuation, apostrophes, a `Step-` prefix, a plural — a
+  provable class, never a fuzzy ratio; an empty title matches nothing), **or**
+  the endpoint gives both the same full release date and Stash files both
+  scenes under the same studio.
+
+Agreeing runtimes alone settle nothing: a phash group's files already run
+within `scan.duration_diff_seconds` of each other, so every such group would
+pass. When the scenes disagree on more than one endpoint, every endpoint has
+to settle this way or the rejection stands. A re-release under another title
+and another date therefore stays `rejected`; if you know the two are one
+scene, `groups confirm` says so. A settled group names, per endpoint, the
+entry that reads as the original — the earliest release date, or the richer
+entry when the dates tie — and what tied the two together.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--trimmed-pct F` | 5 | trimmed tolerance as a percent of canonical |
