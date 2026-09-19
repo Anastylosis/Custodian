@@ -528,6 +528,16 @@ a scene that held several copies of one file, whose kept copy is gone: what
 sits in quarantine may then be the last copy, and `prune` says so instead of
 deleting it.
 
+`prune` deletes by file id, so it holds every file to what `apply` logged and
+to what Stash says today. For a scene that held several copies of one file,
+each file it is about to delete must be one the applying run logged a move
+for, must still sit inside the quarantine directory, and must still carry the
+same fingerprints (md5 where Stash has one, oshash and size otherwise) as the
+copy the scene keeps. `apply` makes the same fingerprint comparison before it
+quarantines them. A file that fails holds its whole group, and the report says
+which file and why. If you ran `apply` with `--quarantine-dir`, pass the same
+value to `prune`.
+
 Step 4 is why `prune` is the right way to remove a quarantine. Stash does not
 index subtitles as files, so `deleteFiles` cannot see them: deleting the
 losers from Stash's own UI, or deleting the quarantine directory by hand,
@@ -543,6 +553,7 @@ anything is removed.
 | `--age D` | `30d` | how long a quarantine must have sat |
 | `--commit` | off | actually merge and delete |
 | `--yes` | off | skip the interactive YES prompt |
+| `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing outside it is deleted |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
 | `--limit N` | 0 | cap how many groups are acted on |
 

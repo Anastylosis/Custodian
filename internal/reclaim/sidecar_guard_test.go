@@ -470,7 +470,7 @@ func TestMultifilePruneRefusesWhenTheKeptFileIsGone(t *testing.T) {
 	if slices.Contains(f.writes(), "deleteFiles") {
 		t.Fatalf("writes = %v, want no deleteFiles of the scene's last file", f.writes())
 	}
-	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "no file of scene 10 is left outside quarantine") {
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "no file of this scene is left outside quarantine") {
 		t.Errorf("group = %+v, want it refused", g)
 	}
 	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)

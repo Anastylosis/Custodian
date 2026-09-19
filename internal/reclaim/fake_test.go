@@ -521,8 +521,9 @@ const (
 	sigA       = sig1
 	sigB       = "scene:20+scene:21"
 	sigPartial = "scene:30+scene:31"
-	// sigMF is twoFileScene's: one scene, so one token.
-	sigMF = "scene:10"
+	// sigMF is twoFileScene's: one scene, so one token — the oshash both of
+	// its files carry, being the same bytes.
+	sigMF = "dddddddddddddddd"
 )
 
 // sigN is the signature of applyGroups' and pruneGroups' nth group: keeper

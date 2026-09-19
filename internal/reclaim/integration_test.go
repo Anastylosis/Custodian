@@ -278,7 +278,7 @@ func testMultifileApplyThenPruneReachesReclaimed(ctx context.Context, t *testing
 	requireSeeded(t, len(quarantinedGroups) == 1, "quarantined groups = %d, want 1", len(quarantinedGroups))
 
 	time.Sleep(2100 * time.Millisecond)
-	pruneOpts := PruneOptions{Age: time.Nanosecond, BackupDir: t.TempDir(), Commit: true}
+	pruneOpts := PruneOptions{Age: time.Nanosecond, QuarantineDir: applyOpts.QuarantineDir, BackupDir: t.TempDir(), Commit: true}
 	pruneRep, err := Prune(ctx, client, l, pruneOpts)
 	if err != nil {
 		t.Fatalf("Prune: %v\n%s", err, pruneRep.String())
@@ -491,9 +491,11 @@ func TestIntegrationApplyThenPrune(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 	backupDir2 := t.TempDir()
 	pruneOpts := PruneOptions{
-		Age:       time.Nanosecond,
-		BackupDir: backupDir2,
-		Commit:    true,
+		Age: time.Nanosecond,
+		// Prune deletes nothing outside the directory apply moved into.
+		QuarantineDir: "/library/_quarantine",
+		BackupDir:     backupDir2,
+		Commit:        true,
 	}
 	prep, err := Prune(ctx, client, l, pruneOpts)
 	if err != nil {

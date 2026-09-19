@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -20,11 +21,14 @@ const DefaultAge = 30 * 24 * time.Hour
 // PruneOptions configures Prune. The zero value is a dry run over anything
 // quarantined more than DefaultAge ago.
 type PruneOptions struct {
-	Age       time.Duration
-	BackupDir string
-	Tag       string
-	Commit    bool
-	Limit     int
+	Age time.Duration
+	// QuarantineDir is the directory apply moved the files into, in the
+	// server's path notation. Prune deletes nothing that is not inside it.
+	QuarantineDir string
+	BackupDir     string
+	Tag           string
+	Commit        bool
+	Limit         int
 	// Sidecars settles the subtitles of every video prune deletes: one the
 	// keeper lacks follows it, one the keeper already has goes with the
 	// video. nil leaves them in quarantine and says so in the report.
@@ -34,6 +38,9 @@ type PruneOptions struct {
 func (o PruneOptions) withDefaults() PruneOptions {
 	if o.Age == 0 {
 		o.Age = DefaultAge
+	}
+	if o.QuarantineDir == "" {
+		o.QuarantineDir = DefaultQuarantineDir
 	}
 	if o.Tag == "" {
 		o.Tag = DefaultTag
@@ -46,12 +53,13 @@ func (o PruneOptions) withDefaults() PruneOptions {
 
 // PruneReport is what one Prune run did, or would have done.
 type PruneReport struct {
-	DryRun bool
-	RunID  int64
-	Age    time.Duration
-	Tag    string
-	Backup BackupStep
-	Groups []PruneGroup
+	DryRun        bool
+	RunID         int64
+	Age           time.Duration
+	QuarantineDir string
+	Tag           string
+	Backup        BackupStep
+	Groups        []PruneGroup
 	// ChangesFile is where the append-only changes JSON landed, beside the
 	// backup. Prune is not undoable — the verified backup is its reversal —
 	// but the entry still records what was merged and deleted.
@@ -119,6 +127,7 @@ func (r PruneReport) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== custodian prune (%s) ===\n", mode(r.DryRun))
 	fmt.Fprintf(&b, "age:        older than %s\n", formatAge(r.Age))
+	fmt.Fprintf(&b, "quarantine: %s\n", r.QuarantineDir)
 	fmt.Fprintf(&b, "tag:        %s\n", r.Tag)
 	writeBackup(&b, r.Backup, r.DryRun)
 	b.WriteString("\n")
@@ -203,7 +212,7 @@ func Prune(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Pru
 	}
 	opts = opts.withDefaults()
 
-	rep := PruneReport{DryRun: !opts.Commit, Age: opts.Age, Tag: opts.Tag}
+	rep := PruneReport{DryRun: !opts.Commit, Age: opts.Age, QuarantineDir: opts.QuarantineDir, Tag: opts.Tag}
 	rep.Backup.Dir = opts.BackupDir
 
 	groups, err := l.Groups(ctx, ledger.GroupFilter{
@@ -517,9 +526,23 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		pg.Skipped, pg.Reason = true, err.Error()
 		return pg
 	}
-	for _, f := range sc.Files {
+	// The survivor is the file of this same scene that apply never moved.
+	var survivor *stash.File
+	for i := range sc.Files {
+		if _, moved := findRow(rows, "move", "file "+sc.Files[i].ID); !moved {
+			survivor = &sc.Files[i]
+			break
+		}
+	}
+	for i := range sc.Files {
+		f := &sc.Files[i]
 		if _, ok := findRow(rows, "move", "file "+f.ID); !ok {
-			continue // the file this group kept as primary — never moved
+			continue // a file this group kept — never moved
+		}
+		if reason := p.multifileLoserRefusal(survivor, f); reason != "" {
+			pg.Losers, pg.Bytes = nil, 0
+			pg.Skipped, pg.Reason = true, reason
+			return pg
 		}
 		pg.Losers = append(pg.Losers, PruneLoser{SceneID: sceneID, FileID: f.ID, Path: f.Path, Bytes: f.Size})
 		pg.Bytes += f.Size
@@ -533,23 +556,8 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	for i, l := range pg.Losers {
 		fileIDs[i] = l.FileID
 	}
+	keeperPath := survivor.Path
 
-	// The survivor here is the file of this same scene that never moved.
-	var keeperPath string
-	for _, f := range sc.Files {
-		if _, moved := findRow(rows, "move", "file "+f.ID); !moved {
-			keeperPath = f.Path
-			break
-		}
-	}
-	if keeperPath == "" {
-		// Every file the scene still holds is one apply moved away: what sits
-		// in quarantine is the last copy, and prune is not what removes that.
-		pg.Losers, pg.Bytes = nil, 0
-		pg.Skipped, pg.Reason = true, fmt.Sprintf(
-			"no file of scene %s is left outside quarantine — the quarantined files are its only copies and are not deleted", sceneID)
-		return pg
-	}
 	planned, err := p.planSidecars(ctx, keeperPath, &pg)
 	if err != nil {
 		pg.Errs = append(pg.Errs, err.Error())
@@ -577,6 +585,33 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	return pg
 }
 
+// multifileLoserRefusal is every reason not to delete one file the applying
+// run logged a move for, or "". The log says which file ids apply quarantined;
+// it does not say what is true now. So the file has to still be inside the
+// quarantine directory — one put back by hand, or by an undo that failed half
+// way, sits in the library under a logged id — and there has to be a survivor
+// outside it that is, by Stash's own fingerprints today, the same bytes. One
+// file that fails holds the group: its files are deleted in a single call, and
+// a scene half pruned is not a state anybody planned.
+func (p *pruner) multifileLoserRefusal(survivor, f *stash.File) string {
+	switch {
+	case survivor == nil:
+		// Every file the scene still holds is one apply moved away: what sits
+		// in quarantine is the last copy, and prune is not what removes that.
+		return "no file of this scene is left outside quarantine — the quarantined files are its only copies and are not deleted"
+	case insideDir(survivor.Path, p.opts.QuarantineDir):
+		return fmt.Sprintf("the file this scene keeps, %s, is itself inside %s — nothing is deleted", survivor.Path, p.opts.QuarantineDir)
+	case !insideDir(f.Path, p.opts.QuarantineDir):
+		return fmt.Sprintf("file %s was quarantined by the applying run but %s is not inside %s — it has been moved since, and prune deletes nothing outside quarantine (`custodian undo` reverses the group)",
+			f.ID, f.Path, p.opts.QuarantineDir)
+	}
+	if diff := notSameBytes(survivor, f); diff != "" {
+		return fmt.Sprintf("file %s and the kept file %s are not known to be the same bytes — %s — so nothing is deleted",
+			f.ID, survivor.ID, diff)
+	}
+	return ""
+}
+
 func pathsOf(losers []PruneLoser) string {
 	out := make([]string, 0, len(losers))
 	for _, l := range losers {
@@ -592,4 +627,26 @@ func hasTag(sc *stash.Scene, name string) bool {
 		}
 	}
 	return false
+}
+
+// insideDir reports whether p lies inside dir — below it, at a path boundary,
+// so /data/_quarantine2/x is not inside /data/_quarantine, and neither is
+// /data/_quarantine/../x. Both are strings in the Stash server's notation,
+// never this machine's, so "path" does the cleaning and path/filepath is not
+// asked. A backslash ends a component only when dir itself is written
+// Windows-style: on a POSIX server it is a legal character in a name. An empty
+// or root dir holds nothing — that is a configuration to refuse, not one under
+// which every file in the library is fair game.
+func insideDir(p, dir string) bool {
+	if strings.Contains(dir, `\`) {
+		p, dir = strings.ReplaceAll(p, `\`, "/"), strings.ReplaceAll(dir, `\`, "/")
+	}
+	if dir == "" {
+		return false
+	}
+	dir = path.Clean(dir)
+	if dir == "/" || dir == "." {
+		return false
+	}
+	return strings.HasPrefix(path.Clean(p), dir+"/")
 }

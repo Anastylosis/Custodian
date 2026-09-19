@@ -132,12 +132,13 @@ func multifileSceneCount(g ledger.Group, multifile bool) int {
 }
 
 var (
-	flagPruneAge       string
-	flagPruneCommit    bool
-	flagPruneYes       bool
-	flagPruneLimit     int
-	flagPruneBackupDir string
-	flagPruneLedger    string
+	flagPruneAge        string
+	flagPruneCommit     bool
+	flagPruneYes        bool
+	flagPruneLimit      int
+	flagPruneQuarantine string
+	flagPruneBackupDir  string
+	flagPruneLedger     string
 )
 
 func newPruneCmd() *cobra.Command {
@@ -153,13 +154,16 @@ than --age ago, whose losers still carry the quarantine tag:
   3. deleteFiles their videos from disk
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
-left alone. Dry run by default.`,
+left alone. So is a group holding a file that is not the one apply logged, or
+that no longer sits inside the quarantine directory: prune deletes nothing
+else. Dry run by default.`,
 		RunE: runPrune,
 	}
 	cmd.Flags().StringVar(&flagPruneAge, "age", "30d", "how long a quarantine must have sat before it is pruned")
 	cmd.Flags().BoolVar(&flagPruneCommit, "commit", false, "actually merge and delete")
 	cmd.Flags().BoolVar(&flagPruneYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
 	cmd.Flags().IntVar(&flagPruneLimit, "limit", 0, "limit the number of groups acted on (0 = no limit)")
+	cmd.Flags().StringVar(&flagPruneQuarantine, "quarantine-dir", "", "the directory apply quarantined into, in the server's path notation; nothing outside it is deleted")
 	cmd.Flags().StringVar(&flagPruneBackupDir, "backup-dir", "", "where the verified database backup is written")
 	cmd.Flags().StringVar(&flagPruneLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
@@ -186,11 +190,12 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 
 	ctx := context.Background()
 	opts := reclaim.PruneOptions{
-		Age:       age,
-		BackupDir: pick(flagPruneBackupDir, cfg.Quarantine.BackupDir),
-		Tag:       cfg.Quarantine.Tag,
-		Commit:    flagPruneCommit,
-		Limit:     flagPruneLimit,
+		Age:           age,
+		QuarantineDir: pick(flagPruneQuarantine, cfg.Quarantine.Dir),
+		BackupDir:     pick(flagPruneBackupDir, cfg.Quarantine.BackupDir),
+		Tag:           cfg.Quarantine.Tag,
+		Commit:        flagPruneCommit,
+		Limit:         flagPruneLimit,
 	}
 
 	mover, moverCleanup, err := sidecar.Build(ctx, cfg)

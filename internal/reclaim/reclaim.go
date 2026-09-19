@@ -848,6 +848,22 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	mr.Kept, mr.KeptPath = chosenFile.ID, chosenFile.Path
 
+	// Asked of Stash, now, and of every file that is about to go: the group
+	// says these files are one video, and a ledger written before scan compared
+	// fingerprints — or a scene that has taken on a merge's leftovers since —
+	// can say so wrongly. What is wrong here ends in deleteFiles.
+	for i := range sc.Files {
+		if sc.Files[i].ID == chosen {
+			continue
+		}
+		if diff := notSameBytes(chosenFile, &sc.Files[i]); diff != "" {
+			mr.Skipped, mr.Reason = true, fmt.Sprintf(
+				"file %s and the kept file %s are not known to be the same bytes — %s — so nothing was touched; run `custodian sync` and `custodian scan`",
+				sc.Files[i].ID, chosen, diff)
+			return mr
+		}
+	}
+
 	if a.opts.Sidecars == nil {
 		mr.Notes = append(mr.Notes,
 			"sidecars: no library access configured, so subtitles beside a moved file stay where they are")
@@ -898,6 +914,38 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	mr.Done = true
 	return mr
+}
+
+// notSameBytes returns what says a and b are not the same bytes, or "" when
+// they are — evidence's rule for calling a scene's files duplicates, asked of
+// the live files instead of the ledger's. md5 is the proof when both carry one
+// (Stash only computes it with calculateMD5 on); oshash and size together are
+// the fallback, and what Stash's own scan-time attach goes by. Every
+// fingerprint the two share must agree, and they must share at least one: an
+// oshash hashes 128 KiB of a file and its length, so files agreeing on it and
+// disagreeing on md5 are different files, and a file with no fingerprint at
+// all is one nobody has looked at.
+func notSameBytes(a, b *stash.File) string {
+	var diffs []string
+	compared := false
+	for _, kind := range []string{"md5", "oshash"} {
+		av, _ := a.Fingerprint(kind)
+		bv, _ := b.Fingerprint(kind)
+		if av == "" || bv == "" {
+			continue
+		}
+		compared = true
+		if av != bv {
+			diffs = append(diffs, fmt.Sprintf("%s %s vs %s", kind, av, bv))
+		}
+	}
+	if a.Size != b.Size {
+		diffs = append(diffs, fmt.Sprintf("size %d vs %d bytes", a.Size, b.Size))
+	}
+	if !compared {
+		diffs = append(diffs, "no fingerprint in common to compare")
+	}
+	return strings.Join(diffs, ", ")
 }
 
 // setPrimary is the multifile shape's analogue of union: no metadata to

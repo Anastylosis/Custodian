@@ -212,7 +212,8 @@ sidecars:
 # merges and deletes what is still tagged 30 days later.
 quarantine:
   # In the server's path notation, and it must be inside a configured Stash
-  # library path or moveFiles will refuse.
+  # library path or moveFiles will refuse. `custodian prune` deletes nothing
+  # that is not inside it, so leave it alone while anything is quarantined.
   dir: /data/_quarantine
 
   # Put on every loser scene. Search for it in Stash to review quarantine.

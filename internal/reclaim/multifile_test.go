@@ -81,8 +81,8 @@ func multifileApplied(t *testing.T, sc stash.Scene, chosen string) (*fakeStash, 
 
 func twoFileScene() stash.Scene {
 	return multifileScene("10",
-		stash.File{ID: "f10a", Basename: "take1.mp4", Path: "/data/keep/take1.mp4", Size: 4 << 30},
-		stash.File{ID: "f10b", Basename: "take2.mp4", Path: "/data/keep/take2.mp4", Size: 3 << 30},
+		sameBytes(stash.File{ID: "f10a", Basename: "take1.mp4", Path: "/data/keep/take1.mp4"}),
+		sameBytes(stash.File{ID: "f10b", Basename: "take2.mp4", Path: "/data/keep/take2.mp4"}),
 	)
 }
 
@@ -117,7 +117,7 @@ func TestMultifileApplyDryRunSendsNoMutations(t *testing.T) {
 
 	out := rep.String()
 	for _, want := range []string{
-		"multifile:", "group scene:10 scene 10", "keep:    f10b",
+		"multifile:", "group dddddddddddd… scene 10", "keep:    f10b",
 		"would set file f10b", "take1.mp4", "would clean up: 1 scenes",
 		"Re-run with --commit",
 	} {
@@ -195,9 +195,9 @@ func TestMultifileApplyChosenAlreadyPrimarySkipsSetPrimaryFile(t *testing.T) {
 
 func TestMultifileApplyBasenameCollisionGetsFileIDSuffix(t *testing.T) {
 	sc := multifileScene("10",
-		stash.File{ID: "f10a", Basename: "clip.mp4", Path: "/data/keep/clip.mp4", Size: 4 << 30},
-		stash.File{ID: "f10b", Basename: "clip.mp4", Path: "/data/staging/clip.mp4", Size: 2 << 30},
-		stash.File{ID: "f10c", Basename: "clip.mp4", Path: "/data/other/clip.mp4", Size: 1 << 30},
+		sameBytes(stash.File{ID: "f10a", Basename: "clip.mp4", Path: "/data/keep/clip.mp4"}),
+		sameBytes(stash.File{ID: "f10b", Basename: "clip.mp4", Path: "/data/staging/clip.mp4"}),
+		sameBytes(stash.File{ID: "f10c", Basename: "clip.mp4", Path: "/data/other/clip.mp4"}),
 	)
 	_, c := newFakeStash(t, sc)
 	l := newLedger(t)
@@ -448,7 +448,7 @@ func TestMultifileUndoRestoresFileAndPrimary(t *testing.T) {
 	}
 
 	out := rep.String()
-	for _, want := range []string{"group scene:10 scene 10", "primary: restored", "restored to certain"} {
+	for _, want := range []string{"group dddddddddddd… scene 10", "primary: restored", "restored to certain"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report is missing %q:\n%s", want, out)
 		}
@@ -736,5 +736,128 @@ func backdateRun(t *testing.T, l *ledger.Ledger, runID int64, age time.Duration)
 	when := time.Now().UTC().Add(-age).Format(time.RFC3339)
 	if _, err := l.DB().ExecContext(t.Context(), `UPDATE run SET started_at = ? WHERE id = ?`, when, runID); err != nil {
 		t.Fatalf("backdating run %d: %v", runID, err)
+	}
+}
+
+// sameBytes gives a file the fingerprints of twoFileScene's one video.
+func sameBytes(f stash.File) stash.File {
+	f.Size = 4 << 30
+	f.Fingerprints = []stash.Fingerprint{{Type: "oshash", Value: sigMF}}
+	return f
+}
+
+// A ledger written before scan compared fingerprints can hold a `certain`
+// multifile group over files that differ — a merge's leftovers. Apply reads
+// the files' fingerprints from Stash itself and takes nobody's word for it.
+func TestMultifileApplyRefusesFilesThatAreNotTheSameBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		loser  stash.File
+		reason string
+	}{
+		{"a different oshash", stash.File{Size: 4 << 30,
+			Fingerprints: []stash.Fingerprint{{Type: "oshash", Value: "eeeeeeeeeeeeeeee"}}}, "oshash"},
+		{"the same oshash and a different md5", stash.File{Size: 4 << 30,
+			Fingerprints: []stash.Fingerprint{{Type: "oshash", Value: sigMF}, {Type: "md5", Value: "0123"}}}, "md5"},
+		{"a different size", stash.File{Size: 3 << 30,
+			Fingerprints: []stash.Fingerprint{{Type: "oshash", Value: sigMF}}}, "size"},
+		{"no fingerprint at all", stash.File{Size: 4 << 30}, "no fingerprint in common"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kept := sameBytes(stash.File{ID: "f10a", Basename: "take1.mp4", Path: "/data/keep/take1.mp4"})
+			kept.Fingerprints = append(kept.Fingerprints, stash.Fingerprint{Type: "md5", Value: "abcd"})
+			loser := tc.loser
+			loser.ID, loser.Basename, loser.Path = "f10b", "take2.mp4", "/data/keep/take2.mp4"
+			sc := multifileScene("10", kept, loser)
+			f, c := newFakeStash(t, sc)
+			l := newLedger(t)
+			seedMultifileGroup(t, l, sigMF, sc, "f10a")
+
+			rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+			if err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			mr := rep.Multifiles[0]
+			if !mr.Skipped || !strings.Contains(mr.Reason, "not known to be the same bytes") || !strings.Contains(mr.Reason, tc.reason) {
+				t.Fatalf("Multifiles[0] = %+v, want it refused over %s", mr, tc.reason)
+			}
+			if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+				t.Errorf("writes = %v, want the backup alone", got)
+			}
+			assertVerdict(t, l, sigMF, ledger.VerdictCertain)
+		})
+	}
+}
+
+// Prune is the delete, so it asks again — of the files as they are now.
+func TestMultifilePruneRefusesFilesThatAreNotTheSameBytes(t *testing.T) {
+	f, c, l, applyRep := multifileApplied(t, twoFileScene(), "f10b")
+	backdateRun(t, l, applyRep.RunID, 60*24*time.Hour)
+	f.mu.Lock()
+	sc := f.scenes["10"]
+	findFile(sc.Files, "f10a").Fingerprints = []stash.Fingerprint{{Type: "oshash", Value: "eeeeeeeeeeeeeeee"}}
+	f.mu.Unlock()
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if slices.Contains(f.writes(), "deleteFiles") {
+		t.Fatalf("writes = %v, want no deleteFiles", f.writes())
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "not known to be the same bytes") {
+		t.Errorf("group = %+v, want it refused", g)
+	}
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
+}
+
+// The move row says which file ids apply quarantined. It does not say the
+// file is still there: one put back by hand, or by an undo that failed half
+// way, sits in the library under a logged id.
+func TestMultifilePruneDeletesOnlyWhatIsStillInQuarantine(t *testing.T) {
+	f, c, l, applyRep := multifileApplied(t, twoFileScene(), "f10b")
+	backdateRun(t, l, applyRep.RunID, 60*24*time.Hour)
+	f.mu.Lock()
+	sc := f.scenes["10"]
+	back := findFile(sc.Files, "f10a")
+	back.Path, back.Basename = "/data/keep/take1.mp4", "take1.mp4"
+	f.mu.Unlock()
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if slices.Contains(f.writes(), "deleteFiles") {
+		t.Fatalf("writes = %v, want no deleteFiles of a file outside quarantine", f.writes())
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "/data/keep/take1.mp4 is not inside /data/_quarantine") {
+		t.Errorf("group = %+v, want it refused and the path named", g)
+	}
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
+}
+
+func TestInsideDir(t *testing.T) {
+	for _, tc := range []struct {
+		p, dir string
+		want   bool
+	}{
+		{"/data/_quarantine/clip.mp4", "/data/_quarantine", true},
+		{"/data/_quarantine/clip.mp4", "/data/_quarantine/", true},
+		{"/data/_quarantine/sub/clip.mp4", "/data/_quarantine", true},
+		{"/data/_quarantine2/clip.mp4", "/data/_quarantine", false},
+		{"/data/_quarantine", "/data/_quarantine", false},
+		{"/data/_quarantine/../keep/clip.mp4", "/data/_quarantine", false},
+		{"/data/keep/clip.mp4", "/data/_quarantine", false},
+		{`Z:\lib\_quarantine\clip.mp4`, `Z:\lib\_quarantine`, true},
+		{`Z:\lib\_quarantine2\clip.mp4`, `Z:\lib\_quarantine`, false},
+		{`Z:/lib/_quarantine/clip.mp4`, `Z:\lib\_quarantine`, true},
+		// On a POSIX server a backslash is part of a name, not a separator.
+		{`/data/_quarantine\x/clip.mp4`, "/data/_quarantine", false},
+		{"/data/clip.mp4", "", false},
+		{"/data/clip.mp4", "/", false},
+	} {
+		if got := insideDir(tc.p, tc.dir); got != tc.want {
+			t.Errorf("insideDir(%q, %q) = %v, want %v", tc.p, tc.dir, got, tc.want)
+		}
 	}
 }
