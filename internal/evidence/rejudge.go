@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -64,6 +65,9 @@ type RejudgeSummary struct {
 	// has no live primary file, so there was no duration to hold against its
 	// canonical.
 	Unjudged int
+	// Reverted counts the `partial` and `mistag` groups sent back to review
+	// because the canonicals they were judged on no longer count.
+	Reverted int
 	Examples []RejudgeExample
 	Duration time.Duration
 }
@@ -71,21 +75,25 @@ type RejudgeSummary struct {
 // maxExamples caps RejudgeSummary.Examples.
 const maxExamples = 5
 
-// Rejudge re-classifies every live `conflicted`, `certain` and `rejected`
-// group that now has a canonical duration for every one of its scenes — the
-// canonical_duration generator from REBUILD.md §4.2, run as a re-judge
-// rather than a group generator: it changes the verdict `scan` already
-// reached, it doesn't find new groups. Groups without a canonical for every
-// scene are left untouched.
+// Rejudge re-classifies every live group a canonical judgement can reach —
+// `conflicted`, `certain` and `rejected` as `scan` left them, and `partial`
+// and `mistag` as an earlier judgement did — that has a canonical duration
+// for every one of its scenes: the canonical_duration generator from
+// REBUILD.md §4.2. Run makes the same judgement at scan time, through the
+// same judgeAgainstCanonicals; Rejudge is how canonicals fetched since, or a
+// different threshold, reach the groups without a rescan.
 //
-// A `rejected` group is only reconsidered when resolveConflict can show its
-// two stash-box entries are one scene; otherwise its rejection stands.
+// A `conflicted`, `certain` or `rejected` group without a canonical for every
+// scene is left untouched, and so is a `rejected` one unless resolveConflict
+// can show its two stash-box entries are one scene. A `partial` or `mistag`
+// in the same position has lost what it stood on and goes back to review —
+// see revert.
 func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSummary, error) {
 	start := time.Now()
 	var sum RejudgeSummary
 
 	var groups []ledger.Group
-	for _, v := range []string{Conflicted, Certain, Rejected} {
+	for _, v := range []string{Conflicted, Certain, Rejected, ledger.VerdictPartial, ledger.VerdictMistag} {
 		gs, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
@@ -94,53 +102,45 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 	}
 
 	for _, g := range groups {
-		canons, err := l.Canonicals(ctx, g.SceneIDs)
+		base, err := scanVerdict(ctx, l, g)
 		if err != nil {
-			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
+			return RejudgeSummary{}, err
 		}
-		canons = usableCanonicals(canons)
-		if !everySceneHasCanonical(g.SceneIDs, canons) {
-			continue
+		j, err := judgeAgainstCanonicals(ctx, l, g, base == Rejected, trimmed)
+		if err != nil {
+			return RejudgeSummary{}, err
 		}
 
-		var resolution conflictResolution
-		if g.Verdict == Rejected {
-			res, ok, err := resolveRejection(ctx, l, g, canons)
-			if err != nil {
-				return RejudgeSummary{}, err
-			}
-			if !ok {
-				continue
-			}
-			resolution = res
-		}
-
-		files, err := l.PrimaryFiles(ctx, g.SceneIDs)
-		if err != nil {
-			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
-		}
-		if !everySceneHasDuration(g.SceneIDs, files) {
+		newVerdict, reason, evs := j.Verdict, j.Reason, j.Evidence
+		switch j.State {
+		case canonUnmeasured:
 			sum.Unjudged++
 			continue
+		case canonMissing, canonUnresolved:
+			if !derivedVerdict(g.Verdict) {
+				continue
+			}
+			newVerdict, reason, evs = revert(g, base)
+			sum.Reverted++
 		}
 
-		newVerdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
-		if newVerdict == g.Verdict {
+		moved := newVerdict != g.Verdict
+		if !moved && sameCanonicalEvidence(g, evs) {
 			continue
 		}
-
-		evs := make([]Evidence, 0, len(judgements)+1)
-		if resolution.Winner != "" {
-			evs = append(evs, resolution.evidence())
-			sum.Resolved++
-		}
-		for _, j := range judgements {
-			evs = append(evs, canonicalDurationEvidence(j))
-		}
+		reason = standingReason(g, newVerdict, reason)
 		if err := l.UpdateVerdict(ctx, g.Signature, newVerdict, reason, evs); err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
 		}
+		if !moved {
+			continue
+		}
 
+		// A conflict counts as settled when the group leaves `rejected`, not
+		// each time a group that already left it is read again.
+		if j.Resolved && g.Verdict == Rejected {
+			sum.Resolved++
+		}
 		switch newVerdict {
 		case Certain:
 			sum.ToCertain++
@@ -158,6 +158,169 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 
 	sum.Duration = time.Since(start)
 	return sum, nil
+}
+
+// derivedVerdict reports whether v is a verdict only a canonical judgement
+// reaches — one that stands on canonical_duration evidence and nothing else.
+func derivedVerdict(v string) bool {
+	return v == ledger.VerdictPartial || v == ledger.VerdictMistag
+}
+
+// scanVerdict answers the one thing Rejudge needs to know about what `scan`
+// made of a group it is reading back as `partial` or `mistag`: was it
+// `rejected`? That decides whether its stash_id conflict must be settled
+// again before it is judged, and where it returns to when it cannot be.
+//
+// It is Policy.Judge's first rule and applyDecision, replayed on the evidence
+// the scan stored: a stash_id_conflict rejects, unless the operator confirmed
+// the group a duplicate. Any other group reads as `conflicted` — held for
+// review — because the certain/conflicted line depends on the tolerance that
+// scan was run with, which Rejudge does not know; the next scan redraws it.
+func scanVerdict(ctx context.Context, l *ledger.Ledger, g ledger.Group) (string, error) {
+	if !derivedVerdict(g.Verdict) {
+		return g.Verdict, nil
+	}
+	if _, conflict := stashIDConflictReason(&g); !conflict {
+		return Conflicted, nil
+	}
+	d, ok, err := l.GetDecision(ctx, g.Signature)
+	if err != nil {
+		return "", fmt.Errorf("evidence: rejudge: reading decision for %s: %w", g.Signature, err)
+	}
+	if ok && d.Kind == "duplicate" {
+		return Conflicted, nil
+	}
+	return Rejected, nil
+}
+
+// revert is where a `partial` or `mistag` group goes when it can no longer
+// be judged against canonicals: a scene's stash_id was corrected and its
+// stored runtime stopped counting, a source withdrew its answer, or the
+// stash-box no longer says the group's two entries are one scene. The
+// verdict and its canonical_duration rows go together — `plan` reads a
+// partial group's complete copies out of those rows, and `apply` acts on
+// `partial` by default, so leaving either behind keeps a quarantine
+// plannable on an answer custodian has itself stopped trusting.
+func revert(g ledger.Group, base string) (verdict, reason string, evs []Evidence) {
+	if base == Rejected {
+		detail, _ := stashIDConflictReason(&g)
+		return Rejected, detail, nil
+	}
+	return Conflicted, "canonical runtime no longer on file for every scene — was " + g.Verdict + "; run `custodian scan`", nil
+}
+
+// standingReason keeps the reason a group already has when a canonical
+// judgement agrees with its verdict. A `certain` that stays `certain` may be
+// the operator's own confirmation, and their note is worth more on the group
+// than "matches canonical duration"; the canonical rows say the rest. A
+// `partial` or `mistag` reason names scenes and runtimes, so it follows the
+// judgement even when the verdict does not move.
+func standingReason(g ledger.Group, verdict, reason string) string {
+	if verdict == g.Verdict && !derivedVerdict(verdict) && g.Reason != "" {
+		return g.Reason
+	}
+	return reason
+}
+
+// sameCanonicalEvidence reports whether g already carries exactly the
+// canonical_duration rows a judgement produced, so an idle Rejudge writes
+// nothing. Compared as sorted details: the rows' order is not part of what
+// they say.
+func sameCanonicalEvidence(g ledger.Group, evs []Evidence) bool {
+	var have, want []string
+	for _, e := range g.Evidence {
+		if e.Generator == "canonical_duration" {
+			have = append(have, e.Detail)
+		}
+	}
+	for _, e := range evs {
+		want = append(want, e.Detail)
+	}
+	sort.Strings(have)
+	sort.Strings(want)
+	if len(have) != len(want) {
+		return false
+	}
+	for i := range have {
+		if have[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalState says how far judging a group against its canonicals got.
+type canonicalState int
+
+const (
+	// canonJudged: the group has a verdict from its canonical runtimes.
+	canonJudged canonicalState = iota
+	// canonMissing: not every scene has a canonical carrying a runtime.
+	canonMissing
+	// canonUnresolved: the group is rejected for a stash_id conflict the
+	// endpoint's own answers do not settle.
+	canonUnresolved
+	// canonUnmeasured: a scene has no live primary file, or one with no
+	// duration — nothing to hold against the canonical.
+	canonUnmeasured
+)
+
+// canonicalJudgement is judgeAgainstCanonicals' answer. Verdict, Reason and
+// Evidence are set only when State is canonJudged.
+type canonicalJudgement struct {
+	State    canonicalState
+	Verdict  string
+	Reason   string
+	Evidence []Evidence
+	// Resolved says the judgement went through a settled stash_id conflict.
+	Resolved bool
+}
+
+// judgeAgainstCanonicals is the judgement `scan` and `rejudge` share, so the
+// two can never disagree about a group: read the scenes' canonicals, settle
+// the stash_id conflict first when the group is rejected for one, measure
+// every scene's primary file, and classify (judgeGroup). It reads the ledger
+// and writes nothing.
+func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Group, rejected bool, trimmed Trimmed) (canonicalJudgement, error) {
+	canons, err := l.Canonicals(ctx, g.SceneIDs)
+	if err != nil {
+		return canonicalJudgement{}, fmt.Errorf("evidence: rejudge: %w", err)
+	}
+	canons = usableCanonicals(canons)
+	if !everySceneHasCanonical(g.SceneIDs, canons) {
+		return canonicalJudgement{State: canonMissing}, nil
+	}
+
+	var resolution conflictResolution
+	if rejected {
+		res, ok, err := resolveRejection(ctx, l, g, canons)
+		if err != nil {
+			return canonicalJudgement{}, err
+		}
+		if !ok {
+			return canonicalJudgement{State: canonUnresolved}, nil
+		}
+		resolution = res
+	}
+
+	files, err := l.PrimaryFiles(ctx, g.SceneIDs)
+	if err != nil {
+		return canonicalJudgement{}, fmt.Errorf("evidence: rejudge: %w", err)
+	}
+	if !everySceneHasDuration(g.SceneIDs, files) {
+		return canonicalJudgement{State: canonUnmeasured}, nil
+	}
+
+	verdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
+	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason}
+	if resolution.Winner != "" {
+		j.Evidence = append(j.Evidence, resolution.evidence())
+		j.Resolved = true
+	}
+	for _, sj := range judgements {
+		j.Evidence = append(j.Evidence, canonicalDurationEvidence(sj))
+	}
+	return j, nil
 }
 
 // resolveRejection asks resolveConflict whether a `rejected` group's

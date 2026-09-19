@@ -119,3 +119,19 @@ func TestBuildGeneratorsDefaultListCoversEveryName(t *testing.T) {
 		t.Errorf("gens = %d, want 4", len(gens))
 	}
 }
+
+func TestFormatSummaryReportsCanonicalVerdicts(t *testing.T) {
+	got := formatSummary(evidence.Summary{Certain: 1, Partial: 2, PartialBytes: 1 << 30, Mistag: 3})
+	want := "scan\n" +
+		"  certain:     1 (0 B)\n" +
+		"  conflicted:  0 (0 B)\n" +
+		"  partial:     2 (1.00 GiB) — by canonical runtime: one copy complete, the rest shorter\n" +
+		"  mistag:      3 (0 B) — by canonical runtime: metadata to fix, nothing to delete\n" +
+		"  probable:    0 (0 B) — review only, plan does not choose a keeper yet\n" +
+		"  rejected:    0 (0 B)\n" +
+		"  dismissed:   0 (0 B)\n" +
+		"  duration:    0s\n"
+	if got != want {
+		t.Errorf("formatSummary =\n%q\nwant\n%q", got, want)
+	}
+}

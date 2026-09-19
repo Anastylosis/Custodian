@@ -522,3 +522,250 @@ func TestRejudgeSkipsAGroupWithAnUnmeasuredDuration(t *testing.T) {
 		t.Fatalf("conflicted groups = %d, want the group left where it was", len(groups))
 	}
 }
+
+// seedDerived writes a group at a verdict only a canonical judgement
+// reaches, carrying the canonical_duration rows that judgement stored.
+func seedDerived(t *testing.T, l *ledger.Ledger, verdict string, evs []Evidence, scenes ...stash.Scene) {
+	t.Helper()
+	seedGroup(t, l, "sig-1", Conflicted, scenes...)
+	if err := l.UpdateVerdict(context.Background(), "sig-1", verdict, "seeded by an earlier rejudge", evs); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+}
+
+func canonRow(sceneID string, actual, canon float64, c class) Evidence {
+	return canonicalDurationEvidence(sceneJudgement{SceneID: sceneID, Actual: actual, Canon: canon, Source: "stash-box", Class: c})
+}
+
+// judgeGroup never reads the verdict a group already has, so a group rejudge
+// moved must stay within its reach: a canonical corrected since, or a
+// threshold changed on the command line, has to be able to move it again.
+func TestRejudgeRereadsTheGroupsItMoved(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		from     string
+		a, b     float64 // actual durations
+		canon    float64
+		want     string
+		complete []string
+	}{
+		{"partial whose canonical was corrected is certain", ledger.VerdictPartial, 1000, 990, 1000, Certain, []string{"1", "2"}},
+		{"mistag whose canonical was corrected is partial", ledger.VerdictMistag, 1000, 245, 1000, ledger.VerdictPartial, []string{"1"}},
+		{"partial that is now a mistag", ledger.VerdictPartial, 1400, 1000, 1000, ledger.VerdictMistag, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTestLedger(t)
+			seedDerived(t, l, tc.from,
+				[]Evidence{canonRow("1", tc.a, 5000, classShorter), canonRow("2", tc.b, 5000, classShorter)},
+				fixtureScene("1", tc.a, 1_000_000, "h1"),
+				fixtureScene("2", tc.b, 900_000, "h2"))
+			putCanonical(t, l, "1", "stash-box", "https://sb", tc.canon)
+			putCanonical(t, l, "2", "stash-box", "https://sb", tc.canon)
+
+			if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+				t.Fatalf("Rejudge: %v", err)
+			}
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil {
+				t.Fatalf("Groups: %v", err)
+			}
+			if groups[0].Verdict != tc.want {
+				t.Fatalf("Verdict = %q (%s), want %q", groups[0].Verdict, groups[0].Reason, tc.want)
+			}
+			if tc.want != ledger.VerdictMistag {
+				if got := CompleteSceneIDs(groups[0]); strings.Join(got, ",") != strings.Join(tc.complete, ",") {
+					t.Errorf("CompleteSceneIDs = %v, want %v", got, tc.complete)
+				}
+			}
+		})
+	}
+}
+
+// Staying `partial` is not the same as staying put: when the complete copy
+// is now the other scene, the evidence `plan` reads must say so, and the
+// keeper chosen on the old evidence must go.
+func TestRejudgeRefreshesAPartialGroupsEvidenceUnderTheSameVerdict(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedDerived(t, l, ledger.VerdictPartial,
+		[]Evidence{canonRow("1", 300, 300, classMatch), canonRow("2", 1000, 300, classShorter)},
+		fixtureScene("1", 300, 1_000_000, "h1"),
+		fixtureScene("2", 1000, 900_000, "h2"))
+	if err := l.SetChoice(ctx, "sig-1", "1", []string{"2"}, []Step{{Rule: "completeness", Outcome: "eligible: 1"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+	putCanonical(t, l, "1", "stash-box", "https://sb", 1000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 1000)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.ToPartial != 0 || len(sum.Examples) != 0 {
+		t.Errorf("summary = %+v, want no move counted: the group was already partial", sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictPartial})
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("partial groups = %v, %v, want one", groups, err)
+	}
+	if got := CompleteSceneIDs(groups[0]); len(got) != 1 || got[0] != "2" {
+		t.Errorf("CompleteSceneIDs = %v, want [2]", got)
+	}
+	if groups[0].Keeper != "" {
+		t.Errorf("Keeper = %q, want it cleared: scene 1 is the clip now", groups[0].Keeper)
+	}
+
+	// And a second run has nothing left to do.
+	if err := l.SetChoice(ctx, "sig-1", "2", []string{"1"}, []Step{{Rule: "completeness", Outcome: "eligible: 2"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+	if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+		t.Fatalf("Rejudge again: %v", err)
+	}
+	groups, _ = l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictPartial})
+	if len(groups) != 1 || groups[0].Keeper != "2" {
+		t.Errorf("after an idle rejudge: %+v, want the plan kept", groups)
+	}
+}
+
+// A `partial` or `mistag` rests on canonical runtimes. When one of them no
+// longer counts — the scene's stash_id was corrected, so its row is not
+// trusted any more — the verdict has nothing under it, and the group goes
+// back to review rather than staying plannable on an answer custodian itself
+// has stopped believing.
+func TestRejudgeReturnsAGroupWhoseCanonicalsAreGoneToReview(t *testing.T) {
+	ctx := context.Background()
+	for _, from := range []string{ledger.VerdictPartial, ledger.VerdictMistag} {
+		t.Run(from, func(t *testing.T) {
+			l := newTestLedger(t)
+			seedDerived(t, l, from,
+				[]Evidence{canonRow("1", 1000, 1000, classMatch), canonRow("2", 245, 1000, classShorter)},
+				fixtureScene("1", 1000, 1_000_000, "h1"),
+				fixtureScene("2", 245, 900_000, "h2"))
+			putCanonical(t, l, "1", "stash-box", "https://sb", 1000) // scene 2 has none left
+
+			sum, err := Rejudge(ctx, l, DefaultTrimmed)
+			if err != nil {
+				t.Fatalf("Rejudge: %v", err)
+			}
+			if sum.Reverted != 1 {
+				t.Errorf("Reverted = %d, want 1: %+v", sum.Reverted, sum)
+			}
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil {
+				t.Fatalf("Groups: %v", err)
+			}
+			g := groups[0]
+			if g.Verdict != Conflicted {
+				t.Fatalf("Verdict = %q, want conflicted", g.Verdict)
+			}
+			if !strings.Contains(g.Reason, "canonical") {
+				t.Errorf("Reason = %q, want it to say the canonical runtimes are gone", g.Reason)
+			}
+			if hasEvidenceKind(&g, "canonical_duration") {
+				t.Errorf("Evidence = %+v, want the canonical_duration rows gone with the verdict", g.Evidence)
+			}
+		})
+	}
+}
+
+// A settled stash_id conflict stays settled only while the endpoint's
+// answers still settle it. Re-read as `certain`, the group must go through
+// the same question again — and back to `rejected` when the answer changed.
+func TestRejudgeRereadsASettledConflict(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	a := conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18}
+	b := conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16}
+	seedRejectedConflict(t, l, testEndpoint, a, b, 1672, 300)
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.Resolved != 1 || sum.ToPartial != 1 {
+		t.Fatalf("summary = %+v, want the conflict settled and the group partial", sum)
+	}
+
+	// Idle: the same answers settle it the same way, and nothing is counted.
+	sum, err = Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge again: %v", err)
+	}
+	if sum.Resolved != 0 || sum.ToPartial != 0 || sum.Reverted != 0 {
+		t.Errorf("idle summary = %+v, want nothing counted", sum)
+	}
+
+	// The endpoint now gives the second entry another runtime: two cuts.
+	if err := l.PutCanonical(ctx, ledger.Canonical{
+		SceneID: b.sceneID, Source: "stash-box", Origin: testEndpoint, Duration: 300,
+		Title: b.title, ReleaseDate: b.releaseDate, Richness: b.richness,
+		MatchedBy: "stash_id", LookupKey: b.stashID, FetchedRun: 1,
+	}); err != nil {
+		t.Fatalf("PutCanonical: %v", err)
+	}
+	sum, err = Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge after the correction: %v", err)
+	}
+	if sum.Reverted != 1 {
+		t.Errorf("Reverted = %d, want 1: %+v", sum.Reverted, sum)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	if groups[0].Verdict != Rejected {
+		t.Fatalf("Verdict = %q (%s), want the rejection back", groups[0].Verdict, groups[0].Reason)
+	}
+	if !strings.Contains(groups[0].Reason, "aaaa1111 vs bbbb2222") {
+		t.Errorf("Reason = %q, want the conflict scan reported", groups[0].Reason)
+	}
+}
+
+// The operator confirmed a group scan had rejected, and a judgement then
+// made it `partial`. Read back, it is the operator's `certain` underneath,
+// not scan's `rejected`: the conflict needs no settling, and the group does
+// not return to `rejected` because the endpoint would not settle it.
+func TestRejudgeRereadsAConfirmedConflictWithoutSettlingItAgain(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	a := conflictCase{"101", "aaaa1111", 1672, "Some Title, Scene #01", "2022-09-24", 18}
+	b := conflictCase{"102", "bbbb2222", 1672, "Some Title, Scene #02", "2022-09-24", 16}
+	seedRejectedConflict(t, l, testEndpoint, a, b, 1672, 300)
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "sig-conflict", Kind: "duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "watched both",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+	if err := l.UpdateVerdict(ctx, "sig-conflict", ledger.VerdictMistag, "seeded by an earlier rejudge", nil); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if sum.ToPartial != 1 || sum.Reverted != 0 || sum.Resolved != 0 {
+		t.Errorf("summary = %+v, want the group judged partial, nothing reverted or settled", sum)
+	}
+}
+
+func TestRejudgeFailsWhenADecisionCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18},
+		conflictCase{"102", "bbbb2222", 1672, "Another Title", "2024-10-05", 16}, 1672, 300)
+	if err := l.UpdateVerdict(ctx, "sig-conflict", ledger.VerdictPartial, "seeded", nil); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE decision`); err != nil {
+		t.Fatalf("dropping decision: %v", err)
+	}
+	if _, err := Rejudge(ctx, l, DefaultTrimmed); err == nil {
+		t.Fatal("Rejudge should fail when the decision table cannot be read")
+	}
+}

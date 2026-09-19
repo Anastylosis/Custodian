@@ -21,8 +21,9 @@ type Evidence = ledger.Evidence
 type Group = ledger.Group
 type Step = ledger.Step
 
-// Verdict values a policy can reach. partial/mistag arrive from
-// evidence.Rejudge (canonical durations), not from Judge.
+// Verdict values a policy can reach. partial/mistag arrive from the
+// canonical judgement Run and Rejudge share (judgeAgainstCanonicals), not
+// from Judge.
 const (
 	Certain    = ledger.VerdictCertain
 	Conflicted = ledger.VerdictConflicted
@@ -51,6 +52,17 @@ var DefaultTolerance = Tolerance{Percent: 0.02, Seconds: 120}
 // Policy judges a group's evidence into a verdict.
 type Policy struct {
 	Tolerance Tolerance
+	// Trimmed is the threshold Run judges a group against its canonical
+	// runtimes with, once every scene has one. The zero value means
+	// DefaultTrimmed: a threshold of nothing would call every copy a clip.
+	Trimmed Trimmed
+}
+
+func (p Policy) trimmed() Trimmed {
+	if p.Trimmed == (Trimmed{}) {
+		return DefaultTrimmed
+	}
+	return p.Trimmed
 }
 
 // Judge sets Verdict and Reason from the set of evidence kinds a group
@@ -178,6 +190,13 @@ type Summary struct {
 	Rejected        int
 	RejectedBytes   int64
 
+	// Partial and Mistag count the groups whose scenes all carry a canonical
+	// runtime, judged against it the way `rejudge` would.
+	Partial      int
+	PartialBytes int64
+	Mistag       int
+	MistagBytes  int64
+
 	// Settled counts groups the generators found again that `apply` or
 	// `prune` has already acted on. They are left exactly as the acting run
 	// recorded them, and judged by nobody.
@@ -189,8 +208,9 @@ type Summary struct {
 // Run executes every generator, merges their groups by signature so the
 // same pair found by two generators accumulates evidence in one group
 // instead of duplicating it, judges each merged group against p, applies
-// any operator decision, and replaces the ledger's candidate groups for
-// this run. Never talks to Stash on its own — generators that need the live
+// any operator decision, holds the group against its canonical runtimes
+// where it has them (judgeCanonical), and replaces the ledger's candidate
+// groups for this run. Never talks to Stash on its own — generators that need the live
 // server (phash) carry their own client; Run itself reads only what sync
 // already mirrored.
 func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Summary, error) {
@@ -251,6 +271,9 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if err := applyDecision(ctx, l, &groups[i]); err != nil {
 			return Summary{}, err
 		}
+		if err := p.judgeCanonical(ctx, l, &groups[i]); err != nil {
+			return Summary{}, err
+		}
 	}
 
 	if err := l.ReplaceGroups(ctx, runID, groups); err != nil {
@@ -263,13 +286,56 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	summary.Duration = time.Since(start)
 
 	if err := l.FinishRun(ctx, runID, ledger.RunSummary{
-		Notes: fmt.Sprintf("certain %d, conflicted %d, dismissed %d, probable %d, rejected %d",
-			summary.Certain, summary.Conflicted, summary.Dismissed, summary.Probable, summary.Rejected),
+		Notes: fmt.Sprintf("certain %d, conflicted %d, dismissed %d, probable %d, rejected %d, partial %d, mistag %d",
+			summary.Certain, summary.Conflicted, summary.Dismissed, summary.Probable, summary.Rejected,
+			summary.Partial, summary.Mistag),
 	}); err != nil {
 		return Summary{}, fmt.Errorf("evidence: finishing run: %w", err)
 	}
 
 	return summary, nil
+}
+
+// judgeCanonical holds a group against its scenes' canonical runtimes, the
+// way Rejudge does and through the same judgeAgainstCanonicals, and lets that
+// answer replace the one Judge reached from durations alone.
+//
+// REBUILD.md §4.2 lists canonical_duration among the generators, and says
+// what it changes: "with a canonical runtime the question changes" — a copy
+// within the trimmed threshold competes on quality, a shorter one is
+// `partial`, a longer one `mistag`. That has to hold whichever command ran
+// last. The two thresholds cross over: Tolerance's min(2%, 120s) is wider
+// than Trimmed's min(5%, 90s) for anything past 75 minutes, so a scan blind
+// to canonicals wrote a group `rejudge` had called `partial` back as
+// `certain`, dropped the rows naming its complete copy, and left `plan` to
+// choose between a scene and its cut on quality.
+//
+// The judgement is made afresh rather than carried over from the last run:
+// the stored rows name scene ids, durations and canonicals as they were, and
+// a sync since may have changed any of them.
+//
+// It reaches the verdicts Rejudge reads and no others. `dismissed` is the
+// operator's, and `probable` has no shared stash_id behind it — a canonical
+// fetched by title says nothing about whether two such scenes are one. A
+// group the operator confirmed is `certain` by now and is judged like any
+// other; a `rejected` one must have its conflict settled first.
+func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group) error {
+	switch g.Verdict {
+	case Certain, Conflicted, Rejected:
+	default:
+		return nil
+	}
+	j, err := judgeAgainstCanonicals(ctx, l, *g, g.Verdict == Rejected, p.trimmed())
+	if err != nil {
+		return err
+	}
+	if j.State != canonJudged {
+		return nil
+	}
+	g.Reason = standingReason(*g, j.Verdict, j.Reason)
+	g.Verdict = j.Verdict
+	g.Evidence = append(g.Evidence, j.Evidence...)
+	return nil
 }
 
 // mergeGroup folds g into index by signature: a first sighting is copied in
@@ -358,6 +424,12 @@ func summarize(groups []Group) Summary {
 		case Rejected:
 			s.Rejected++
 			s.RejectedBytes += g.Reclaimable
+		case ledger.VerdictPartial:
+			s.Partial++
+			s.PartialBytes += g.Reclaimable
+		case ledger.VerdictMistag:
+			s.Mistag++
+			s.MistagBytes += g.Reclaimable
 		}
 	}
 	return s

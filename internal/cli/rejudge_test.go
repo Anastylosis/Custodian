@@ -43,11 +43,12 @@ func TestFormatRejudgeZeroOmitsExamples(t *testing.T) {
 }
 
 func TestFormatRejudgeReportsUnjudgedGroups(t *testing.T) {
-	got := formatRejudge(evidence.RejudgeSummary{Unjudged: 2})
+	got := formatRejudge(evidence.RejudgeSummary{Unjudged: 2, Reverted: 1})
 	want := "rejudge\n" +
 		"  -> certain:  0\n" +
 		"  -> partial:  0\n" +
 		"  -> mistag:   0\n" +
+		"  back to review, canonical runtimes no longer on file: 1\n" +
 		"  left alone, a scene has no live primary file or no duration: 2 — run `custodian sync`\n" +
 		"  duration:    0s\n"
 	if got != want {

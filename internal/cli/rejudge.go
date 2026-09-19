@@ -20,11 +20,18 @@ func newRejudgeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rejudge",
 		Short: "Re-classify groups against their canonical runtimes",
-		Long: `Runs evidence.Rejudge over every live "conflicted", "certain" and
-"rejected" group that now has a canonical duration for all of its scenes
-(fetched by "custodian canon"): all scenes matching moves a group to certain,
-one matching and the rest shorter moves it to partial, and any scene longer
-than canonical — or sources disagreeing on it — moves it to mistag.
+		Long: `Runs evidence.Rejudge over every live group a canonical runtime can speak
+to — "conflicted", "certain" and "rejected", and the "partial" and "mistag"
+an earlier judgement left — that now has a canonical duration for all of its
+scenes (fetched by "custodian canon"): all scenes matching moves a group to
+certain, one matching and the rest shorter moves it to partial, and any scene
+longer than canonical — or sources disagreeing on it — moves it to mistag.
+
+"custodian scan" makes the same judgement with the canonicals it finds on
+file; rejudge is how runtimes fetched since, or a different threshold, reach
+the groups without a rescan. A "partial" or "mistag" whose canonical runtimes
+no longer count — a stash_id corrected in Stash, an answer withdrawn — goes
+back to "conflicted" (or "rejected") for review rather than staying plannable.
 
 A "rejected" group is only reconsidered when the stash-box's own answers show
 its two entries are one scene — runtimes that agree, and titles that are not
@@ -72,6 +79,9 @@ func formatRejudge(s evidence.RejudgeSummary) string {
 	fmt.Fprintf(&b, "  -> mistag:   %d\n", s.ToMistag)
 	if s.Resolved > 0 {
 		fmt.Fprintf(&b, "  conflicts settled by the stash-box: %d\n", s.Resolved)
+	}
+	if s.Reverted > 0 {
+		fmt.Fprintf(&b, "  back to review, canonical runtimes no longer on file: %d\n", s.Reverted)
 	}
 	if s.Unjudged > 0 {
 		fmt.Fprintf(&b, "  left alone, a scene has no live primary file or no duration: %d — run `custodian sync`\n", s.Unjudged)

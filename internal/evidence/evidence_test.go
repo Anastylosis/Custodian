@@ -388,3 +388,158 @@ func TestRunLeavesSettledGroupsOutOfTheSummary(t *testing.T) {
 		t.Errorf("quarantined groups = %d, want 1 (the rescan overwrote it)", len(after))
 	}
 }
+
+// scan's min(2%, 120s) and the trimmed min(5%, 90s) cross over past ~75
+// minutes: 105s apart at 100 minutes agrees for scan and is a cut scene for
+// the canonical. A scan that knew nothing of canonicals wrote the group back
+// as `certain`, without the evidence that says which copy is complete, and
+// `plan` then chose between them on quality.
+func TestRunJudgesAGroupAgainstItsCanonicalsTheWayRejudgeDoes(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 6000, 1_000_000, "h1", sid),
+		fixtureScene("2", 5895, 4_000_000, "h2", sid),
+	})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 6000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 6000)
+	policy := Policy{Tolerance: DefaultTolerance, Trimmed: DefaultTrimmed}
+
+	for pass := 1; pass <= 2; pass++ {
+		summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, policy)
+		if err != nil {
+			t.Fatalf("Run %d: %v", pass, err)
+		}
+		if summary.Partial != 1 || summary.Certain != 0 {
+			t.Fatalf("Run %d summary = %+v, want the group partial, not certain", pass, summary)
+		}
+		if summary.PartialBytes != 1_000_000 {
+			t.Errorf("Run %d PartialBytes = %d, want 1000000", pass, summary.PartialBytes)
+		}
+		groups, err := l.Groups(ctx, ledger.GroupFilter{})
+		if err != nil {
+			t.Fatalf("Groups: %v", err)
+		}
+		if len(groups) != 1 || groups[0].Verdict != ledger.VerdictPartial {
+			t.Fatalf("Run %d groups = %+v, want one partial", pass, groups)
+		}
+		if got := CompleteSceneIDs(groups[0]); len(got) != 1 || got[0] != "1" {
+			t.Errorf("Run %d CompleteSceneIDs = %v, want [1]", pass, got)
+		}
+		if !hasEvidenceKind(&groups[0], "shared_stash_id") {
+			t.Errorf("Run %d lost the generator's own evidence: %+v", pass, groups[0].Evidence)
+		}
+
+		// scan and rejudge are the same judgement, so neither undoes the other.
+		sum, err := Rejudge(ctx, l, DefaultTrimmed)
+		if err != nil {
+			t.Fatalf("Rejudge %d: %v", pass, err)
+		}
+		if sum.ToCertain+sum.ToPartial+sum.ToMistag+sum.Reverted != 0 {
+			t.Errorf("Rejudge %d after scan moved something: %+v", pass, sum)
+		}
+	}
+
+	last, err := l.LastRun(ctx)
+	if err != nil {
+		t.Fatalf("LastRun: %v", err)
+	}
+	if !strings.Contains(last.Notes, "partial 1") {
+		t.Errorf("last run Notes = %q, want the partial counted", last.Notes)
+	}
+}
+
+// A scan that finds the plan's evidence unchanged keeps the plan.
+func TestRunKeepsAPartialGroupsPlanAcrossAnIdleRescan(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 6000, 1_000_000, "h1", sid),
+		fixtureScene("2", 245, 4_000_000, "h2", sid),
+	})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 6000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 6000)
+	policy := Policy{Tolerance: DefaultTolerance}
+
+	if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, policy); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := l.SetChoice(ctx, "h1+h2", "1", []string{"2"}, []Step{{Rule: "completeness", Outcome: "eligible: 1"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+	if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, policy); err != nil {
+		t.Fatalf("Run again: %v", err)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictPartial})
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("partial groups = %+v, %v, want one", groups, err)
+	}
+	if groups[0].Keeper != "1" {
+		t.Errorf("Keeper = %q, want 1: nothing about the group changed", groups[0].Keeper)
+	}
+}
+
+// The operator's word still outranks the generators, and a dismissed or
+// review-only group is not the canonical judgement's to move.
+func TestRunLeavesDismissedAndProbableGroupsToTheirOwnVerdict(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 6000, 1_000_000, "h1", sid),
+		fixtureScene("2", 245, 4_000_000, "h2", sid),
+	})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 6000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 6000)
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "h1+h2", Kind: "not_duplicate", DecidedAt: time.Now().UTC().Format(time.RFC3339), Notes: "different scenes",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Dismissed != 1 || summary.Partial != 0 {
+		t.Errorf("summary = %+v, want the dismissal to stand", summary)
+	}
+}
+
+func TestRunCountsAMistagFromTheCanonicalJudgement(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 1400, 1_000_000, "h1", sid),
+		fixtureScene("2", 1400, 900_000, "h2", sid),
+	})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 1000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 1000)
+
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Mistag != 1 || summary.MistagBytes != 900_000 || summary.Certain != 0 {
+		t.Errorf("summary = %+v, want one mistag: both copies run longer than the entry says", summary)
+	}
+}
+
+func TestRunFailsWhenTheCanonicalsCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "h1", sid),
+		fixtureScene("2", 100, 900, "h2", sid),
+	})
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE canonical`); err != nil {
+		t.Fatalf("dropping canonical: %v", err)
+	}
+	if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance}); err == nil {
+		t.Fatal("Run should fail when the canonical table cannot be read")
+	}
+}

@@ -176,11 +176,21 @@ Verdicts:
 
 Only `certain` and `partial` groups are planned and applied by default.
 
+`partial` and `mistag` come from a canonical runtime, and `scan` reaches them
+itself for every group whose scenes all have one on file: the generators'
+verdict is then held against the canonicals exactly as `rejudge` would, under
+the same trimmed threshold. The two commands share the judgement, so neither
+undoes the other — which matters past 75 minutes, where `min(2%, 120s)` calls
+two runtimes 105 s apart agreeing and `min(5%, 90s)` calls one of them a cut
+scene. `dismissed` and `probable` groups are never judged this way.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--generators LIST` | all five | comma-separated generators to run |
 | `--tolerance-pct F` | 2 | duration tolerance as a percent of the longer runtime |
 | `--tolerance-seconds F` | 120 | flat seconds cap on that tolerance |
+| `--trimmed-pct F` | 5 | trimmed tolerance against a canonical runtime, as in `rejudge` |
+| `--trimmed-seconds F` | 90 | flat seconds cap on that tolerance |
 | `--ledger PATH` | — | ledger file to use |
 
 "Durations agree" means within `min(pct, seconds)`. The default `min(2%, 120s)`
@@ -223,9 +233,11 @@ records what it was looked up by: for a stash-box, the `stash_id` the scene
 carried on that endpoint at the time; for FSS, the scene's title and date.
 Custodian never judges a scene against an answer it cannot tie to the scene
 as it is *now*. Correct a `stash_id` in Stash (or retitle a scene FSS
-matched) and `sync`, and the old answer stops counting at once — `rejudge`
-treats the scene as having no canonical and leaves its group alone — and the
-next plain `canon` asks again, for the new id. No `--refresh` needed.
+matched) and `sync`, and the old answer stops counting at once — `scan` and
+`rejudge` treat the scene as having no canonical and leave its group alone, or
+send it back to review if it was `partial` or `mistag` on the strength of that
+answer — and the next plain `canon` asks again, for the new id. No `--refresh`
+needed.
 
 When a source is asked about a scene and has no match, whatever that source
 said about the scene before is removed (`removed N` in the report): an entry
@@ -277,8 +289,9 @@ ledger and reports how many scenes gained a `stash_id`.
 
 ### `custodian rejudge`
 
-Re-classifies every live `conflicted` and `certain` group whose scenes all
-have a canonical runtime:
+Re-classifies every live `conflicted`, `certain` and `rejected` group — and
+every `partial` and `mistag` an earlier judgement left — whose scenes all have
+a canonical runtime:
 
 - every scene matches canonical → `certain`
 - one matches and the rest are materially shorter → `partial`
@@ -298,6 +311,20 @@ duration. One whose file has left the ledger — deleted, or moved to another
 scene since the last `sync` — is left exactly as it was and counted on its own
 line: a missing file is not a short one, and must not make its scene the clip
 of a `partial`. Run `sync` and `scan` to bring the group up to date.
+
+`scan` makes this same judgement with whatever canonicals are on file when it
+runs. `rejudge` is how runtimes `canon` fetched since, or a different
+threshold, reach the groups without a rescan — including the ones already
+`partial` or `mistag`, which move again if the answer changed. A `partial`
+that stays `partial` with a different complete copy loses its keeper, like any
+changed verdict.
+
+A `partial` or `mistag` whose canonical runtimes no longer count — a
+`stash_id` corrected in Stash, an answer a source withdrew, a stash-box that
+no longer says two entries are one scene — has nothing left under it. It goes
+back to `conflicted` (or to `rejected`, when that is what `scan` had made of
+it) and is counted on its own line, rather than staying plannable; the next
+`scan` judges it from scratch.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
@@ -355,10 +382,10 @@ changes — `rejudge` moving it to `partial`, a `confirm` or `dismiss`, or a
 cleared, and `apply` skips it with "no keeper stored" until `plan` has run
 again. A `scan` that leaves the verdict where it was keeps the plan.
 
-`scan` writes its own verdict and knows nothing of canonical runtimes, so a
-group `rejudge` had moved returns to `conflicted` or `certain` on the next
-`scan` and stays there until `rejudge` runs again. After every `scan`, follow
-the chain through: `rejudge`, then `plan`.
+`scan` judges against the canonical runtimes on file the same way `rejudge`
+does, so a group `rejudge` moved to `partial` is still `partial` after the
+next `scan`, with its plan, as long as the runtimes behind it have not
+changed. Run `rejudge` after `canon`; run `plan` after either.
 
 ### `custodian apply`
 

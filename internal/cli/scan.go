@@ -16,6 +16,8 @@ import (
 var (
 	flagScanTolerancePct float64
 	flagScanToleranceSec float64
+	flagScanTrimmedPct   float64
+	flagScanTrimmedSec   float64
 	flagScanLedger       string
 	flagScanGenerators   string
 )
@@ -31,6 +33,11 @@ func newScanCmd() *cobra.Command {
 		Long: `Runs every evidence generator against the ledger, judges each group against
 the duration tolerance, and replaces the ledger's candidate groups for this run.
 
+A group whose scenes all have a canonical runtime on file (from "custodian
+canon") is then judged against it exactly as "custodian rejudge" would —
+certain, partial or mistag, under the same trimmed threshold — so a rescan
+never hands a clip back to "plan" as a quality contest.
+
 Every generator but phash reads only what "custodian sync" already mirrored.
 phash calls Stash's own findDuplicateScenes live — read-only, but it needs a
 reachable server; without stash.url configured it is skipped with a note.`,
@@ -38,6 +45,8 @@ reachable server; without stash.url configured it is skipped with a note.`,
 	}
 	cmd.Flags().Float64Var(&flagScanTolerancePct, "tolerance-pct", 2, "duration tolerance, percent of the longer duration")
 	cmd.Flags().Float64Var(&flagScanToleranceSec, "tolerance-seconds", 120, "duration tolerance, flat seconds cap")
+	cmd.Flags().Float64Var(&flagScanTrimmedPct, "trimmed-pct", evidence.DefaultTrimmed.Percent*100, "trimmed tolerance against a canonical runtime, percent of it (as in rejudge)")
+	cmd.Flags().Float64Var(&flagScanTrimmedSec, "trimmed-seconds", evidence.DefaultTrimmed.Seconds, "trimmed tolerance against a canonical runtime, flat seconds cap (as in rejudge)")
 	cmd.Flags().StringVar(&flagScanLedger, "ledger", "", ledgerFlagUsage)
 	cmd.Flags().StringVar(&flagScanGenerators, "generators", strings.Join(allGenerators, ","),
 		"comma-separated generators to run: stash_id, phash, multifile, filename, title_date")
@@ -51,10 +60,10 @@ func runScan(cmd *cobra.Command, _ []string) error {
 	}
 	defer cleanup()
 
-	policy := evidence.Policy{Tolerance: evidence.Tolerance{
-		Percent: flagScanTolerancePct / 100,
-		Seconds: flagScanToleranceSec,
-	}}
+	policy := evidence.Policy{
+		Tolerance: evidence.Tolerance{Percent: flagScanTolerancePct / 100, Seconds: flagScanToleranceSec},
+		Trimmed:   evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
+	}
 	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client)
 	for _, note := range notes {
 		fmt.Fprintln(cmd.OutOrStdout(), note)
@@ -121,6 +130,12 @@ func formatSummary(s evidence.Summary) string {
 	}
 	out += fmt.Sprintf("  certain:     %d (%s)\n", s.Certain, confirm.HumanBytes(s.CertainBytes))
 	out += fmt.Sprintf("  conflicted:  %d (%s)\n", s.Conflicted, confirm.HumanBytes(s.ConflictedBytes))
+	if s.Partial > 0 {
+		out += fmt.Sprintf("  partial:     %d (%s) — by canonical runtime: one copy complete, the rest shorter\n", s.Partial, confirm.HumanBytes(s.PartialBytes))
+	}
+	if s.Mistag > 0 {
+		out += fmt.Sprintf("  mistag:      %d (%s) — by canonical runtime: metadata to fix, nothing to delete\n", s.Mistag, confirm.HumanBytes(s.MistagBytes))
+	}
 	out += fmt.Sprintf("  probable:    %d (%s) — review only, plan does not choose a keeper yet\n", s.Probable, confirm.HumanBytes(s.ProbableBytes))
 	out += fmt.Sprintf("  rejected:    %d (%s)\n", s.Rejected, confirm.HumanBytes(s.RejectedBytes))
 	out += fmt.Sprintf("  dismissed:   %d (%s)\n", s.Dismissed, confirm.HumanBytes(s.DismissedBytes))

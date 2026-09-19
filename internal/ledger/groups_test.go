@@ -1459,3 +1459,149 @@ func TestSetOutcomeKeepsTheChoice(t *testing.T) {
 		}
 	}
 }
+
+// canonEvidence is the canonical_duration row evidence.Rejudge stores for one
+// scene, in the shape `plan` reads a partial group's complete copies from.
+func canonEvidence(sceneID, class string) Evidence {
+	return Evidence{Generator: "canonical_duration", Kind: "canonical_duration",
+		Detail: sceneID + ": stash-box: 1000s actual vs 1000s canonical (" + class + ")"}
+}
+
+// plannedPartial seeds a `partial` group whose complete copy is scene 1, and
+// has `plan` keep it.
+func plannedPartial(t *testing.T, l *Ledger) {
+	t.Helper()
+	ctx := context.Background()
+	plannedGroup(t, l, "sig-1", VerdictConflicted)
+	if err := l.UpdateVerdict(ctx, "sig-1", VerdictPartial, "scene 1 matches canonical; other(s) shorter",
+		[]Evidence{canonEvidence("1", "match"), canonEvidence("2", "shorter")}); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+	if err := l.SetChoice(ctx, "sig-1", "1", []string{"2"},
+		[]Step{{Rule: "completeness", Outcome: "eligible: 1"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+}
+
+// A `partial` group's keeper is chosen among the copies its canonical_duration
+// evidence calls complete. When a re-judge leaves the verdict at `partial` but
+// names a different complete copy — the canonical was corrected — the stored
+// keeper is the clip, and an unchanged verdict must not carry it to `apply`.
+func TestAPartialChoiceDoesNotOutliveTheEvidenceItWasMadeOn(t *testing.T) {
+	same := []Evidence{canonEvidence("1", "match"), canonEvidence("2", "shorter")}
+	swapped := []Evidence{canonEvidence("1", "shorter"), canonEvidence("2", "match")}
+
+	writers := map[string]func(l *Ledger, evs []Evidence) error{
+		"UpdateVerdict": func(l *Ledger, evs []Evidence) error {
+			return l.UpdateVerdict(context.Background(), "sig-1", VerdictPartial, "rejudged", evs)
+		},
+		"ReplaceGroups": func(l *Ledger, evs []Evidence) error {
+			ctx := context.Background()
+			runID, err := l.BeginRun(ctx, "scan", "")
+			if err != nil {
+				return err
+			}
+			return l.ReplaceGroups(ctx, runID, []Group{{
+				Signature: "sig-1", SceneIDs: []string{"1", "2"}, Verdict: VerdictPartial, Reason: "rescanned",
+				Evidence: append([]Evidence{{Generator: "stash_id", Kind: "shared_stash_id", Detail: "e sid"}}, evs...),
+			}})
+		},
+	}
+	for name, write := range writers {
+		t.Run(name+" same evidence keeps the plan", func(t *testing.T) {
+			l := newTestLedger(t)
+			plannedPartial(t, l)
+			if err := write(l, same); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if g := groupBySig(t, l, "sig-1"); g.Keeper != "1" || len(g.Steps) != 1 {
+				t.Errorf("keeper %q steps %+v, want the plan kept", g.Keeper, g.Steps)
+			}
+		})
+		t.Run(name+" changed evidence drops the plan", func(t *testing.T) {
+			l := newTestLedger(t)
+			plannedPartial(t, l)
+			if err := write(l, swapped); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			g := groupBySig(t, l, "sig-1")
+			if g.Keeper != "" || len(g.Steps) != 0 {
+				t.Errorf("keeper %q steps %+v, want both cleared: scene 1 is now the clip", g.Keeper, g.Steps)
+			}
+			if g.Verdict != VerdictPartial {
+				t.Errorf("Verdict = %q, want partial", g.Verdict)
+			}
+		})
+	}
+}
+
+// A `partial` rewritten with no canonical rows at all has lost its complete
+// copies as surely as one rewritten with different ones.
+func TestReplaceGroupsDropsAPartialChoiceWhenTheCanonicalRowsAreGone(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedPartial(t, l)
+
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []Group{{
+		Signature: "sig-1", SceneIDs: []string{"1", "2"}, Verdict: VerdictPartial, Reason: "rescanned",
+	}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	if g := groupBySig(t, l, "sig-1"); g.Keeper != "" || len(g.Steps) != 0 {
+		t.Errorf("keeper %q steps %+v, want both cleared", g.Keeper, g.Steps)
+	}
+}
+
+// A `certain` group's keeper is chosen on quality alone, so canonical rows
+// arriving under an unchanged verdict leave its plan where it was.
+func TestUpdateVerdictKeepsACertainChoiceWhenCanonicalRowsArrive(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	plannedGroup(t, l, "sig-1", VerdictCertain)
+
+	if err := l.UpdateVerdict(ctx, "sig-1", VerdictCertain, "seeded",
+		[]Evidence{canonEvidence("1", "match"), canonEvidence("2", "match")}); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+	if g := groupBySig(t, l, "sig-1"); g.Keeper != "1" || len(g.Steps) != 1 {
+		t.Errorf("keeper %q steps %+v, want the plan kept", g.Keeper, g.Steps)
+	}
+}
+
+func TestUpdateVerdictOnAnUnknownSignatureChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	if err := l.UpdateVerdict(ctx, "no-such-group", VerdictPartial, "moved", nil); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+	if _, found, err := l.GroupBySignature(ctx, "no-such-group"); err != nil || found {
+		t.Errorf("GroupBySignature = found %v, err %v; want no group conjured", found, err)
+	}
+}
+
+func TestUpdateVerdictFailsWhenItCannotReadTheGroupFirst(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name, table string
+	}{
+		{"the verdict", "candidate_group"},
+		{"the canonical rows", "candidate_evidence"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := newTestLedger(t)
+			plannedPartial(t, l)
+			if _, err := l.DB().ExecContext(ctx, `DROP TABLE `+c.table); err != nil {
+				t.Fatalf("dropping %s: %v", c.table, err)
+			}
+			if err := l.UpdateVerdict(ctx, "sig-1", VerdictPartial, "rejudged",
+				[]Evidence{canonEvidence("2", "match")}); err == nil {
+				t.Errorf("UpdateVerdict should fail when %s is missing", c.table)
+			}
+		})
+	}
+}

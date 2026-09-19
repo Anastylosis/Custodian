@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -117,16 +118,15 @@ const terminalVerdictList = `'` + VerdictQuarantined + `', '` + VerdictReclaimed
 // candidate_group not seen — wholesale for the run, the way TombstoneUnseen
 // treats scenes.
 //
-// The verdict written is the scan policy's own, and the evidence replaced is
-// all of it. A group evidence.Rejudge had moved — to `partial`, `mistag`, or
-// from `conflicted` to `certain` — therefore returns to what scan makes of
-// it, without its canonical_duration evidence, until `rejudge` runs again:
-// scan → canon → rejudge is the chain's order, the canonical evidence is a
-// re-judge of scan's verdict rather than a generator of its own (REBUILD.md
-// §4.2, "Phase 4b as built"), and Rejudge only re-reads groups carrying one
-// of scan's verdicts — a `partial` or `mistag` kept here would never be
-// looked at again, however the canonicals or thresholds changed since. What
-// must not survive that round trip is the keeper — see staleChoice.
+// The verdict and the evidence written are whatever the scan hands over, all
+// of it replaced. Nothing rejudge-derived is preserved here, deliberately: a
+// stored `partial` and its canonical_duration rows name scene ids, durations
+// and canonicals as they were when it was judged, and a sync since may have
+// changed any of them. evidence.Run instead makes the canonical judgement
+// again for every group it writes, through the code Rejudge uses, so the
+// group arrives here already `partial` or `mistag` with fresh rows — and a
+// scan can no longer turn a clip back into a `certain` quality contest. What
+// must not survive a changed judgement is the keeper — see staleChoice.
 func (l *Ledger) ReplaceGroups(ctx context.Context, runID int64, groups []Group) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -204,6 +204,7 @@ func scanTerminalSignatures(rows *sql.Rows, err error) (map[string]bool, error) 
 
 type groupStatements struct {
 	prior    *sql.Stmt
+	canon    *sql.Stmt
 	group    *sql.Stmt
 	delScene *sql.Stmt
 	insScene *sql.Stmt
@@ -223,6 +224,7 @@ func prepareGroupStatements(ctx context.Context, tx *sql.Tx) (*groupStatements, 
 		query string
 	}{
 		{&s.prior, `SELECT verdict, keeper FROM candidate_group WHERE signature = ?`},
+		{&s.canon, storedCanonicalEvidence},
 		// The trailing parameter says whether the stored keeper is stale;
 		// excluded carries no such column, so it rides in as a literal.
 		{&s.group, `INSERT INTO candidate_group(signature, verdict, reason, reclaimable, seen_run, gone_run)
@@ -248,7 +250,7 @@ func prepareGroupStatements(ctx context.Context, tx *sql.Tx) (*groupStatements, 
 }
 
 func (s *groupStatements) close() {
-	for _, stmt := range []*sql.Stmt{s.prior, s.group, s.delScene, s.insScene, s.delEv, s.insEv, s.delStep, s.insStep} {
+	for _, stmt := range []*sql.Stmt{s.prior, s.canon, s.group, s.delScene, s.insScene, s.delEv, s.insEv, s.delStep, s.insStep} {
 		if stmt != nil {
 			_ = stmt.Close()
 		}
@@ -322,6 +324,8 @@ func (s *groupStatements) upsertGroup(ctx context.Context, runID int64, g Group)
 //     `plan` restricts a `partial` group to its complete copies and nothing
 //     else — so a choice made while the group was `conflicted` may name the
 //     clip. An unchanged verdict keeps its plan: a plain rescan wipes nothing.
+//   - the group stays `partial` but its complete copies are not the ones the
+//     keeper was chosen among — see completeCopiesChanged.
 //   - the keeper is no longer a member. A signature is file oshashes and
 //     survives Stash re-creating a scene under a new id; the keeper is a
 //     scene id and does not, and `apply` makes a loser of every member that
@@ -344,13 +348,81 @@ func (s *groupStatements) staleChoice(ctx context.Context, g Group) (bool, error
 	if keeper.String == "" {
 		return false, nil
 	}
-	for _, id := range g.SceneIDs {
-		if id == keeper.String {
-			return false, nil
+	if !containsID(g.SceneIDs, keeper.String) {
+		return true, nil
+	}
+	return completeCopiesChanged(ctx, s.canon, g.Signature, g.Verdict, g.Evidence)
+}
+
+func containsID(ids []string, id string) bool {
+	for _, have := range ids {
+		if have == id {
+			return true
 		}
 	}
-	return true, nil
+	return false
 }
+
+// canonicalGenerator names the evidence rows a judgement against canonical
+// runtimes writes: one canonical_duration row per scene, and the
+// stash_id_resolved row of a settled conflict.
+const canonicalGenerator = "canonical_duration"
+
+// completeCopiesChanged reports whether a group staying `partial` is about
+// to have its canonical_duration evidence rewritten to something else. That
+// evidence is the list of complete copies `plan` restricted the keeper to,
+// so under an unchanged verdict it is the one thing that can still turn the
+// stored keeper into the clip: a canonical that was corrected, or a file
+// that was replaced, moves "match" from one scene to the other. Any
+// difference counts — working out whether the keeper happens to survive it
+// is `plan`'s job, and it is one command away.
+//
+// Only `partial` reads its evidence this way. A `certain` group's keeper is
+// chosen on quality alone, so its canonical rows coming or going changes
+// nothing about the choice.
+func completeCopiesChanged(ctx context.Context, stored *sql.Stmt, signature, verdict string, evidence []Evidence) (bool, error) {
+	if verdict != VerdictPartial {
+		return false, nil
+	}
+	rows, err := stored.QueryContext(ctx, signature)
+	if err != nil {
+		return false, fmt.Errorf("ledger: reading canonical_duration evidence for %s: %w", signature, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var have []string
+	for rows.Next() {
+		var detail string
+		if err := rows.Scan(&detail); err != nil {
+			return false, fmt.Errorf("ledger: scanning canonical_duration evidence for %s: %w", signature, err)
+		}
+		have = append(have, detail)
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("ledger: reading canonical_duration evidence for %s: %w", signature, err)
+	}
+
+	var want []string
+	for _, e := range evidence {
+		if e.Generator == canonicalGenerator {
+			want = append(want, e.Detail)
+		}
+	}
+	sort.Strings(have)
+	sort.Strings(want)
+	if len(have) != len(want) {
+		return true, nil
+	}
+	for i := range have {
+		if have[i] != want[i] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// storedCanonicalEvidence is completeCopiesChanged's read.
+const storedCanonicalEvidence = `SELECT detail FROM candidate_evidence WHERE signature = ? AND generator = '` + canonicalGenerator + `'`
 
 // ExistingSignatures returns every signature candidate_group has ever held
 // (live or gone) — what `scan` uses to report a generator's yield as new vs.
@@ -570,7 +642,8 @@ func (l *Ledger) SetOutcome(ctx context.Context, signature, verdict string, runI
 // scan uses to rebuild the whole candidate set from scratch every run.
 //
 // A verdict that actually changes takes the keeper and its steps with it, in
-// the same transaction. The choice was made under the old verdict's rules:
+// the same transaction — and so does a `partial` re-asserted on different
+// canonical_duration rows (completeCopiesChanged). The choice was made under the old verdict's rules:
 // `plan --verdict conflicted` picks on quality alone, and had the group then
 // moved to `partial` with that keeper intact, `apply` would have kept the
 // clip and quarantined the complete scene. Re-asserting the same verdict
@@ -582,22 +655,21 @@ func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Steps first: once the UPDATE has run, the old verdict is gone and
-	// there is nothing left to compare against.
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM candidate_step WHERE signature = ?1 AND EXISTS (
-			SELECT 1 FROM candidate_group WHERE signature = ?1 AND verdict <> ?2)`,
-		signature, verdict); err != nil {
-		return fmt.Errorf("ledger: clearing the stale choice for %s: %w", signature, err)
+	stale, err := staleUnderUpdate(ctx, tx, signature, verdict, evidence)
+	if err != nil {
+		return err
 	}
-	// SQLite evaluates every right-hand side against the row as it stood,
-	// so the CASE still sees the old verdict.
+	if stale {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM candidate_step WHERE signature = ?`, signature); err != nil {
+			return fmt.Errorf("ledger: clearing the stale choice for %s: %w", signature, err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE candidate_group SET
-			keeper = CASE WHEN verdict <> ?1 THEN NULL ELSE keeper END,
-			verdict = ?1, reason = ?2
-		 WHERE signature = ?3`,
-		verdict, reason, signature); err != nil {
+			keeper = CASE WHEN ?1 THEN NULL ELSE keeper END,
+			verdict = ?2, reason = ?3
+		 WHERE signature = ?4`,
+		stale, verdict, reason, signature); err != nil {
 		return fmt.Errorf("ledger: updating verdict for %s: %w", signature, err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -617,6 +689,31 @@ func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason s
 		return fmt.Errorf("ledger: committing UpdateVerdict: %w", err)
 	}
 	return nil
+}
+
+// staleUnderUpdate is UpdateVerdict's half of staleChoice: the verdict is
+// changing, or the group stays `partial` on different complete copies. It
+// reads the group before anything is written, while the old verdict and the
+// old evidence are still there to compare against.
+func staleUnderUpdate(ctx context.Context, tx *sql.Tx, signature, verdict string, evidence []Evidence) (bool, error) {
+	var prior string
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT verdict FROM candidate_group WHERE signature = ?`, signature).Scan(&prior); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("ledger: reading candidate_group %s before its update: %w", signature, err)
+	}
+	if prior != verdict {
+		return true, nil
+	}
+
+	stored, err := tx.PrepareContext(ctx, storedCanonicalEvidence)
+	if err != nil {
+		return false, fmt.Errorf("ledger: preparing the canonical_duration read for %s: %w", signature, err)
+	}
+	defer func() { _ = stored.Close() }()
+	return completeCopiesChanged(ctx, stored, signature, verdict, evidence)
 }
 
 func (l *Ledger) sumPrimaryFileSizes(ctx context.Context, sceneIDs []string) (int64, error) {
