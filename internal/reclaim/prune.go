@@ -309,6 +309,17 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 
+	// Refused before the losers are even read: a keeper with no file has
+	// nothing to be the better copy with, and the videos in quarantine may be
+	// the only ones left of this scene.
+	kf := keeper.PrimaryFile()
+	if kf == nil || kf.Path == "" {
+		pg.Skipped, pg.Reason = true, fmt.Sprintf(
+			"keeper %s has no file in Stash — its losers' videos are not deleted while it has none", g.Keeper)
+		return pg
+	}
+	keeperPath := kf.Path
+
 	if reason := p.collectLosers(ctx, g, &pg); reason != "" {
 		pg.Skipped, pg.Reason = true, reason
 		return pg
@@ -318,10 +329,6 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 
-	var keeperPath string
-	if pf := keeper.PrimaryFile(); pf != nil {
-		keeperPath = pf.Path
-	}
 	if err := p.mergeAndDelete(ctx, keeper.ID, keeperPath, &pg); err != nil {
 		pg.Errs = append(pg.Errs, err.Error())
 		return pg
@@ -425,8 +432,15 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 // delete that follows is the irreversible step, and deleting a video whose
 // folder could not even be looked at orphans whatever sat beside it. The
 // group's losers are deleted in one call, so one such loser holds the group.
+//
+// A missing keeper path fails too. It used to mean "no plan", which skipped
+// the look at the library along with it; the callers refuse such a group
+// first, and this is what holds if one ever does not.
 func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneGroup) ([]sidecar.PlannedMove, error) {
-	if p.opts.Sidecars == nil || keeperPath == "" {
+	if keeperPath == "" {
+		return nil, errors.New("nothing merged or deleted: the keeper has no file path to settle the losers' subtitles against")
+	}
+	if p.opts.Sidecars == nil {
 		return nil, nil
 	}
 	var out []sidecar.PlannedMove
@@ -527,6 +541,14 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 			keeperPath = f.Path
 			break
 		}
+	}
+	if keeperPath == "" {
+		// Every file the scene still holds is one apply moved away: what sits
+		// in quarantine is the last copy, and prune is not what removes that.
+		pg.Losers, pg.Bytes = nil, 0
+		pg.Skipped, pg.Reason = true, fmt.Sprintf(
+			"no file of scene %s is left outside quarantine — the quarantined files are its only copies and are not deleted", sceneID)
+		return pg
 	}
 	planned, err := p.planSidecars(ctx, keeperPath, &pg)
 	if err != nil {

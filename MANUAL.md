@@ -519,7 +519,10 @@ carry the quarantine tag:
    keeper already has is deleted with the video it belonged to.
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
-left alone.
+left alone. So is a group whose keeper no longer has a file in Stash — or, for
+a scene that held several copies of one file, whose kept copy is gone: what
+sits in quarantine may then be the last copy, and `prune` says so instead of
+deleting it.
 
 Step 4 is why `prune` is the right way to remove a quarantine. Stash does not
 index subtitles as files, so `deleteFiles` cannot see them: deleting the

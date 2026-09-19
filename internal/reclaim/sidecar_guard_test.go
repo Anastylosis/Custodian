@@ -425,3 +425,62 @@ func TestApplyLooksAtEveryLoserBeforeItMovesTheFirst(t *testing.T) {
 		t.Errorf("group = %+v, want it to name the loser it could not see", g)
 	}
 }
+
+// A keeper with no file gave prune no path to plan the losers' subtitles
+// against, and no plan used to mean no look at the library either: the merge
+// and the delete went ahead unchecked — deleting, here, the only copies left.
+func TestPruneRefusesAKeeperWithNoFile(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	f.mu.Lock()
+	emptied := f.scenes["10"]
+	emptied.Files = nil
+	f.scenes["10"] = emptied
+	f.mu.Unlock()
+	mv, _ := newRetiringMover(t) // nothing mounted: the look, had it happened, fails
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Fatalf("writes = %v, want the backup only", got)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "keeper 10 has no file") {
+		t.Errorf("group = %+v, want it refused for the keeper's missing file", g)
+	}
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
+}
+
+// The multifile shape of the same hole: the file the scene kept is gone, so
+// what sits in quarantine is the last copy.
+func TestMultifilePruneRefusesWhenTheKeptFileIsGone(t *testing.T) {
+	f, c, l, applyRep := multifileApplied(t, twoFileScene(), "f10b")
+	backdateRun(t, l, applyRep.RunID, 60*24*time.Hour)
+	f.mu.Lock()
+	sc := f.scenes["10"]
+	sc.Files = []stash.File{*findFile(sc.Files, "f10a")} // only the quarantined one
+	f.scenes["10"] = sc
+	f.mu.Unlock()
+	mv, _ := newRetiringMover(t)
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if slices.Contains(f.writes(), "deleteFiles") {
+		t.Fatalf("writes = %v, want no deleteFiles of the scene's last file", f.writes())
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "no file of scene 10 is left outside quarantine") {
+		t.Errorf("group = %+v, want it refused", g)
+	}
+	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
+}
+
+func TestPlanSidecarsRefusesWithoutAKeeperPath(t *testing.T) {
+	mv, _ := newRetiringMover(t)
+	p := &pruner{opts: PruneOptions{Sidecars: mv}}
+	pg := PruneGroup{Losers: []PruneLoser{{SceneID: "11", Path: "/data/_quarantine/clip.mp4"}}}
+	if _, err := p.planSidecars(t.Context(), "", &pg); err == nil {
+		t.Fatal("planSidecars with no keeper path returned no error: that reads as “nothing to settle”")
+	}
+}
