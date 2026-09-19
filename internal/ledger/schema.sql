@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS run (
 
 -- Operator overrides, keyed by the set of file oshashes (falls back to
 -- stash_id), never by scene id: scene ids die on merge and change on
--- rescan. No logic reads this yet beyond Put/Get.
+-- rescan. evidence.Run reads them back on every scan; a negative one also
+-- lives on as decision_pair rows.
 CREATE TABLE IF NOT EXISTS decision (
   key        TEXT PRIMARY KEY,
   kind       TEXT NOT NULL,
@@ -125,6 +126,22 @@ CREATE TABLE IF NOT EXISTS decision (
   decided_at TEXT NOT NULL,
   notes      TEXT NOT NULL DEFAULT ''
 );
+
+-- The pairs a "not a duplicate" decision rules apart: every two members of
+-- the group it was made on, each named as the group's signature names it (a
+-- primary file's oshash, or scene:<id> where there is none), a < b. The
+-- decision's own key stops matching the moment the group gains or loses a
+-- member; these rows are how the ruling follows the two files into whatever
+-- group they turn up in next. Owned by their decision: written with it,
+-- removed with it.
+CREATE TABLE IF NOT EXISTS decision_pair (
+  a            TEXT NOT NULL,
+  b            TEXT NOT NULL,
+  decision_key TEXT NOT NULL,
+  PRIMARY KEY(a, b, decision_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_decision_pair_key ON decision_pair(decision_key);
 
 -- Every write Custodian made: what, when, from and to. A row is inserted
 -- BEFORE the write is sent, with ok NULL, and stamped 1 or 0 once the server

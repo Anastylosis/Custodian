@@ -399,35 +399,61 @@ func unionSceneIDs(a, b []string) []string {
 // ruled on its signature: dismissed when they said it is not a duplicate,
 // certain when they confirmed it is. Both survive a rescan because the
 // signature is the group's file hashes, not its position in a run.
+//
+// A signature is the whole membership, though, and it changes whenever a
+// copy arrives or leaves. A confirmation lapsing then is intended — that
+// these files are one scene says nothing about a new one (REBUILD.md §4.1).
+// A "not a duplicate" must not lapse: the two files the operator told apart
+// would be judged from scratch inside the larger group, and one of them
+// quarantined. So a group holding any pair an earlier decision ruled apart
+// (ledger.VetoedPair) is dismissed too, its reason naming that decision —
+// and that outranks a confirmation of the group itself, because being wrong
+// in this direction costs nothing and `groups restore` lifts it. The group
+// is dismissed whole rather than split around the pair: which of the two a
+// third copy belongs with is exactly what nobody has looked at yet.
 func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) error {
 	d, ok, err := l.GetDecision(ctx, g.Signature)
 	if err != nil {
 		return fmt.Errorf("evidence: reading decision for %s: %w", g.Signature, err)
 	}
-	if !ok {
-		return nil
-	}
-	switch d.Kind {
-	case "not_duplicate", "dismiss":
+	if ok && d.Vetoes() {
 		g.Verdict = Dismissed
-	case "duplicate":
-		// `groups confirm` refuses a one-scene group, so this is a decision
-		// recorded against the signature when it meant something else — the
-		// primary file's oshash, before a merge put a second file beside it.
-		// Confirming two scenes are one says nothing about these two files.
-		if hasEvidenceKind(g, "multifile_mismatch") {
-			return nil
-		}
-		g.Verdict = Certain
-	default:
+		g.Reason = decisionReason(d)
 		return nil
 	}
-	reason := d.Notes
-	if reason == "" {
-		reason = d.Value
+
+	veto, vetoed, err := l.VetoedPair(ctx, g.Signature)
+	if err != nil {
+		return fmt.Errorf("evidence: reading vetoed pairs for %s: %w", g.Signature, err)
 	}
-	g.Reason = reason
+	if vetoed {
+		g.Verdict = Dismissed
+		g.Reason = ledger.VetoReason(veto)
+		return nil
+	}
+
+	if !ok || d.Kind != "duplicate" {
+		return nil
+	}
+	// `groups confirm` refuses a one-scene group, so this is a decision
+	// recorded against the signature when it meant something else — the
+	// primary file's oshash, before a merge put a second file beside it.
+	// Confirming two scenes are one says nothing about these two files.
+	if hasEvidenceKind(g, "multifile_mismatch") {
+		return nil
+	}
+	g.Verdict = Certain
+	g.Reason = decisionReason(d)
 	return nil
+}
+
+// decisionReason is what a group says about the decision it carries: the
+// operator's note, or the decision's value where they left none.
+func decisionReason(d ledger.Decision) string {
+	if d.Notes != "" {
+		return d.Notes
+	}
+	return d.Value
 }
 
 func summarize(groups []Group) Summary {

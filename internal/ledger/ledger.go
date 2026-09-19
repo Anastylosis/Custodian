@@ -19,7 +19,7 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 8
+const currentSchemaVersion = 9
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
@@ -105,6 +105,12 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 		// the column exists to check. A row from before it has an empty key
 		// and reads as unknown until `canon` fetches it again.
 		if err := l.addColumnIfMissing(ctx, "canonical", "lookup_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+
+	if current < 9 {
+		if err := l.migrateDecisionPairs(ctx); err != nil {
 			return err
 		}
 	}

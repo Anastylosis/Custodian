@@ -42,12 +42,23 @@ func newGroupsCmd() *cobra.Command {
 // falling back to a shared stash_id — and never on scene ids, because scene
 // ids die on a merge and change on a rescan. So a dismissal survives both,
 // and `scan` re-applies it to the group it rebuilds.
+//
+// A dismissal also outlives the signature. The signature is the whole
+// membership, and a new copy arriving changes it; the ledger therefore keeps
+// the ruling pair by pair as well, and any group holding two files that were
+// ruled apart is dismissed with them (ledger.VetoedPair).
 func newDismissCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dismiss <signature>",
 		Short: "Mark a group not a duplicate, permanently",
 		Long: `Records the decision against the group's file hashes, so it survives a
 rescan and a merge, and moves the group to the dismissed verdict now.
+
+The ruling covers every two files of the group, and follows them: a group
+that gains or loses a member, or another group holding two of the same files,
+is dismissed as well — now if it is already listed, otherwise by the scan
+that finds it — with a reason naming this decision. "custodian groups
+restore" on this group's signature lifts all of it.
 
 Take the signature from "custodian groups"; the printed prefix is enough as
 long as it is unique.`,
@@ -71,7 +82,12 @@ keeper and "custodian apply" quarantines the losers. Use it on a group the
 generators left in conflicted or probable that you have checked yourself.
 
 Like dismiss, the decision is recorded against the group's file hashes, so a
-rescan keeps it. "custodian groups restore" undoes either one.
+rescan keeps it. "custodian groups restore" undoes either one. Unlike a
+dismissal it covers exactly these files: once a copy joins or leaves, the new
+group is judged on its own evidence.
+
+A group holding two files an earlier dismissal ruled apart is refused; restore
+that dismissal first.
 
 Take the signature from "custodian groups"; the printed prefix is enough as
 long as it is unique.`,
@@ -95,15 +111,39 @@ func runConfirm(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(g.SceneIDs) < 2 {
-		return fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
-			shortSignature(g.Signature), len(g.SceneIDs))
-	}
-
 	reason := flagConfirmReason
 	if reason == "" {
 		reason = "confirmed by the operator"
 	}
+	if err := confirmGroup(ctx, l, g, reason); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(),
+		"confirmed %s: %s — run `custodian plan` to choose its keeper\n",
+		shortSignature(g.Signature), reason)
+	return nil
+}
+
+// confirmGroup records that g is a real duplicate and moves it to certain.
+//
+// It refuses a group holding two files an earlier dismissal ruled apart. The
+// next scan would dismiss the group again whatever is recorded here —
+// evidence.applyDecision lets a vetoed pair outrank a confirmation — so
+// accepting it would only open a window in which `plan` and `apply` act on a
+// group the ledger already says no to. A dismissal of g itself is not in the
+// way: confirming is how the operator changes their mind about it.
+func confirmGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) error {
+	if len(g.SceneIDs) < 2 {
+		return fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
+			shortSignature(g.Signature), len(g.SceneIDs))
+	}
+	if veto, vetoed, err := l.VetoedPair(ctx, g.Signature); err != nil {
+		return err
+	} else if vetoed {
+		return fmt.Errorf("%s holds two files already ruled not duplicates of each other (%s) — `custodian groups restore %s` first if that no longer holds",
+			shortSignature(g.Signature), decisionNote(veto), veto.Key)
+	}
+
 	if err := l.PutDecision(ctx, ledger.Decision{
 		Key:       g.Signature,
 		Kind:      "duplicate",
@@ -112,13 +152,18 @@ func runConfirm(cmd *cobra.Command, args []string) error {
 	}); err != nil {
 		return err
 	}
-	if err := l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil); err != nil {
-		return err
+	return l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil)
+}
+
+// decisionNote is a decision's reason as the operator gave it.
+func decisionNote(d ledger.Decision) string {
+	if d.Notes != "" {
+		return d.Notes
 	}
-	fmt.Fprintf(cmd.OutOrStdout(),
-		"confirmed %s: %s — run `custodian plan` to choose its keeper\n",
-		shortSignature(g.Signature), reason)
-	return nil
+	if d.Value != "" {
+		return d.Value
+	}
+	return "no reason recorded"
 }
 
 func newRestoreCmd() *cobra.Command {
@@ -149,19 +194,34 @@ func runDismiss(cmd *cobra.Command, args []string) error {
 	if reason == "" {
 		reason = "dismissed by the operator"
 	}
+	also, err := dismissGroup(ctx, l, g, reason)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "dismissed %s: %s\n", shortSignature(g.Signature), reason)
+	if also > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "  and %d other group(s) holding two of the same files\n", also)
+	}
+	return nil
+}
+
+// dismissGroup records that g is not a duplicate, moves it to dismissed, and
+// takes with it every other live group holding two of g's files — generators
+// overlap, so the pair just ruled apart can be sitting in a second group
+// under another signature, `certain`. It reports how many of those it moved.
+func dismissGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) (int, error) {
 	if err := l.PutDecision(ctx, ledger.Decision{
 		Key:       g.Signature,
 		Kind:      "not_duplicate",
 		DecidedAt: time.Now().UTC().Format(time.RFC3339),
 		Notes:     reason,
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	if err := l.UpdateVerdict(ctx, g.Signature, ledger.VerdictDismissed, reason, nil); err != nil {
-		return err
+		return 0, err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "dismissed %s: %s\n", shortSignature(g.Signature), reason)
-	return nil
+	return l.DismissVetoedGroups(ctx)
 }
 
 func runRestore(cmd *cobra.Command, args []string) error {
@@ -176,17 +236,30 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok, err := l.GetDecision(ctx, g.Signature); err != nil {
-		return err
-	} else if !ok {
-		return fmt.Errorf("%s carries no decision to restore", shortSignature(g.Signature))
-	}
-	if err := l.DeleteDecision(ctx, g.Signature); err != nil {
+	if err := restoreGroup(ctx, l, g); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(),
 		"restored %s — run `custodian scan` to judge it again\n", shortSignature(g.Signature))
 	return nil
+}
+
+// restoreGroup deletes the decision recorded on g, and with it the pairs it
+// ruled apart. A group dismissed for somebody else's pair has no decision of
+// its own, so the refusal names the one that would have to go.
+func restoreGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group) error {
+	if _, ok, err := l.GetDecision(ctx, g.Signature); err != nil {
+		return err
+	} else if !ok {
+		if veto, vetoed, err := l.VetoedPair(ctx, g.Signature); err != nil {
+			return err
+		} else if vetoed {
+			return fmt.Errorf("%s carries no decision of its own — it is dismissed for a pair ruled apart on another group; `custodian groups restore %s` lifts that",
+				shortSignature(g.Signature), veto.Key)
+		}
+		return fmt.Errorf("%s carries no decision to restore", shortSignature(g.Signature))
+	}
+	return l.DeleteDecision(ctx, g.Signature)
 }
 
 // resolveSignature accepts either a full signature or the truncated prefix

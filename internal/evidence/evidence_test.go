@@ -263,6 +263,166 @@ func TestRunWithNoGeneratorsProducesNoGroups(t *testing.T) {
 	}
 }
 
+// The operator ruled two files not duplicates of each other. A third copy
+// arriving is the normal workload, and it changes the group's signature — so
+// the ruling, looked up by exact signature only, stopped applying and the
+// pair was judged from scratch inside the larger group.
+func TestRunKeepsANotDuplicateRulingWhenTheGroupGainsAMember(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 100, 900, "d2", sid),
+	})
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d1+d2", Kind: "not_duplicate",
+		DecidedAt: "2024-01-01T00:00:00Z", Notes: "two takes of one scene",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+
+	seedScenes(t, l, []stash.Scene{fixtureScene("3", 100, 800, "d0", sid)})
+	summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if summary.Certain != 0 || summary.Dismissed != 1 {
+		t.Fatalf("summary = %+v, want the larger group dismissed, not certain", summary)
+	}
+
+	g, found, err := l.GroupBySignature(ctx, "d0+d1+d2")
+	if err != nil || !found {
+		t.Fatalf("GroupBySignature = %v, %v", found, err)
+	}
+	if g.Verdict != Dismissed {
+		t.Errorf("Verdict = %q, want dismissed", g.Verdict)
+	}
+	for _, want := range []string{"two takes of one scene", "d1+d2"} {
+		if !strings.Contains(g.Reason, want) {
+			t.Errorf("Reason = %q, want it to name the earlier ruling (%q)", g.Reason, want)
+		}
+	}
+}
+
+// threeCopies seeds three scenes under one stash_id — the group d0+d1+d2.
+func threeCopies(t *testing.T, l *ledger.Ledger) {
+	t.Helper()
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 100, 900, "d2", sid),
+		fixtureScene("3", 100, 800, "d0", sid),
+	})
+}
+
+func runStashID(t *testing.T, l *ledger.Ledger) Summary {
+	t.Helper()
+	summary, err := Run(context.Background(), l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return summary
+}
+
+// A ruling on three files rules every two of them apart, so it also holds
+// once one of them has left the library and the other two regroup.
+func TestRunKeepsANotDuplicateRulingWhenTheGroupLosesAMember(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 100, 900, "d2", sid),
+	})
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d0+d1+d2", Kind: "not_duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "three takes",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+
+	if summary := runStashID(t, l); summary.Certain != 0 || summary.Dismissed != 1 {
+		t.Errorf("summary = %+v, want the remaining pair dismissed", summary)
+	}
+}
+
+// The operator's "no" about two files outranks their "yes" about a group
+// that holds them: being wrong that way round deletes nothing.
+func TestRunLetsAVetoedPairOutrankAConfirmationOfTheGroup(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	threeCopies(t, l)
+	for _, d := range []ledger.Decision{
+		{Key: "d1+d2", Kind: "not_duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "two takes"},
+		{Key: "d0+d1+d2", Kind: "duplicate", DecidedAt: "2024-02-01T00:00:00Z", Notes: "checked by hand"},
+	} {
+		if err := l.PutDecision(ctx, d); err != nil {
+			t.Fatalf("PutDecision: %v", err)
+		}
+	}
+
+	if summary := runStashID(t, l); summary.Certain != 0 || summary.Dismissed != 1 {
+		t.Errorf("summary = %+v, want the group dismissed for its vetoed pair", summary)
+	}
+}
+
+// `groups restore` on the ruling lifts it everywhere it reached.
+func TestRunJudgesTheGroupAgainOnceTheRulingIsRestored(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	threeCopies(t, l)
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d1+d2", Kind: "not_duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "two takes",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+	if summary := runStashID(t, l); summary.Dismissed != 1 {
+		t.Fatalf("summary = %+v, want the group dismissed first", summary)
+	}
+
+	if err := l.DeleteDecision(ctx, "d1+d2"); err != nil {
+		t.Fatalf("DeleteDecision: %v", err)
+	}
+	if summary := runStashID(t, l); summary.Certain != 1 || summary.Dismissed != 0 {
+		t.Errorf("summary = %+v, want the group judged on its evidence again", summary)
+	}
+}
+
+// A confirmation is about exactly the files it was made on (REBUILD.md
+// §4.1): that two copies are one scene says nothing about a third.
+func TestRunDoesNotCarryAConfirmationIntoALargerGroup(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{
+		fixtureScene("1", 100, 1000, "d1", sid),
+		fixtureScene("2", 4000, 900, "d2", sid),
+		fixtureScene("3", 100, 800, "d0", sid),
+	})
+	if err := l.PutDecision(ctx, ledger.Decision{
+		Key: "d1+d2", Kind: "duplicate", DecidedAt: "2024-01-01T00:00:00Z", Notes: "checked by hand",
+	}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+
+	if summary := runStashID(t, l); summary.Certain != 0 || summary.Conflicted != 1 {
+		t.Errorf("summary = %+v, want the larger group left to its own evidence", summary)
+	}
+}
+
+// A veto that cannot be read must stop the scan, not read as "none".
+func TestRunFailsWhenVetoedPairsCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	threeCopies(t, l)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE decision_pair`); err != nil {
+		t.Fatalf("dropping decision_pair: %v", err)
+	}
+	if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance}); err == nil {
+		t.Fatal("Run should fail when the vetoed pairs cannot be read")
+	}
+}
+
 // TestRunAppliesConfirmedDecision is the mirror of the dismissal case: a
 // group the generators would leave unsettled must come back as certain once
 // the operator has confirmed it, because the decision is keyed on the file

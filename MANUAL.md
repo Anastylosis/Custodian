@@ -708,13 +708,31 @@ scene ids — scene ids die on a merge and change on a rescan, so a decision
 keyed on one would not survive the thing it was made about. Every `scan`
 re-reads these decisions and re-dismisses the group it rebuilds.
 
+A dismissal is also kept **pair by pair**. A group's signature is its whole
+membership, and a new copy arriving — the normal workload — changes it; the
+two files you told apart would otherwise be judged from scratch inside the
+larger group. So any group holding two files a dismissal ruled apart is
+`dismissed` as well, whatever the rest of its evidence says and even if that
+group was itself confirmed: at once for groups already listed (`dismiss`
+reports how many), and by the `scan` that finds it otherwise. Its reason names
+the decision it comes from. The group is dismissed whole, not split: which of
+the two a third copy belongs with is what nobody has looked at yet. Dismissals
+recorded by an older custodian are converted the first time the ledger is
+opened, and the live groups they reach are dismissed then.
+
 `confirm` is its mirror, for the other half of a review: it moves a group to
 `certain`, where `plan` chooses a keeper and `apply` quarantines the losers.
 Without it a group the generators left in `conflicted` or `probable` has no
 route through the chain, since `apply` acts only on `certain` and `partial`.
-It refuses a group holding a single scene, which has no keeper to choose.
+It refuses a group holding a single scene, which has no keeper to choose, and
+one holding two files an earlier dismissal ruled apart — `restore` that
+dismissal first. A confirmation covers exactly the files it was made on: once
+a copy joins or leaves, the new group is judged on its own evidence.
 
-`restore` clears either decision so the group is judged again on the next scan.
+`restore` clears either decision so the group is judged again on the next
+scan — and, for a dismissal, every group it had reached. Run it on the group
+the decision was made on; a group dismissed for another group's pair has no
+decision of its own, and the refusal names the signature to restore instead.
 
 The signature argument accepts the truncated prefix `groups` prints, ellipsis
 and all, as long as it is unique; an ambiguous prefix is refused rather than
@@ -1007,7 +1025,8 @@ as soon as `sync` sees the new one; `canon` fetches the right entry's.
 **To dismiss a group permanently**, run
 `custodian groups dismiss <signature>`. The decision is keyed on the set of
 file hashes rather than scene ids, so it survives a merge or a rescan — scene
-ids do not.
+ids do not — and it follows every two of those files into any group they turn
+up in later.
 
 ## Sidecar files (subtitles)
 
@@ -1062,6 +1081,7 @@ command reads it the same way — the chain (`apply`, `prune`, `undo`, `file`),
 | `auto` (or empty) | `ssh` when `sidecars.ssh.host` is set, otherwise `local` |
 | `local` | this machine's filesystem — a mount, a mapped drive, or the NAS itself |
 | `ssh` | SFTP to `sidecars.ssh.host`; a missing host or user is refused at startup |
+| `stash` | through the custodian-fs Stash plugin, over the GraphQL connection Custodian already has — no mount, no SSH account. See [Stash-plugin access](#stash-plugin-access-access-stash) |
 | `off` (or `none`) | Custodian does not touch the library's files |
 
 Case and surrounding spaces do not matter. Anything else — `lcoal`, `sftp` —
@@ -1274,7 +1294,7 @@ it. `phash` and `filename` cover some of the rest.
 
 **A group you disagree with keeps coming back.** `custodian groups dismiss
 <signature>`. Decisions are keyed on the set of file oshashes, so a dismissal
-survives a rescan.
+survives a rescan, and a copy arriving later does not reopen it.
 
 **Everything is `conflicted`.** The default duration tolerance is
 `min(2%, 120s)`. Two copies of the same scene from different sources often

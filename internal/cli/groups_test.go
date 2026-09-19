@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -180,5 +181,179 @@ func TestConfirmRefusesASingleSceneGroup(t *testing.T) {
 	// The guard runConfirm applies before writing anything.
 	if _, ok, err := l.GetDecision(ctx, "solo"); err != nil || ok {
 		t.Errorf("no decision should exist for a refused confirm: found %v, err %v", ok, err)
+	}
+}
+
+// seedDecisionGroups writes two overlapping live groups — the same two files
+// found once on their own and once with a third copy — the way two generators
+// leave them.
+func seedDecisionGroups(t *testing.T, l *ledger.Ledger) {
+	t.Helper()
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
+		{Signature: "h1+h2", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictCertain},
+		{Signature: "h0+h1+h2", SceneIDs: []string{"1", "2", "3"}, Verdict: ledger.VerdictCertain},
+		{Signature: "h3+h4", SceneIDs: []string{"4", "5"}, Verdict: ledger.VerdictProbable},
+	}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+}
+
+func mustGroup(t *testing.T, l *ledger.Ledger, signature string) ledger.Group {
+	t.Helper()
+	g, found, err := l.GroupBySignature(context.Background(), signature)
+	if err != nil || !found {
+		t.Fatalf("GroupBySignature(%s) = %v, %v", signature, found, err)
+	}
+	return g
+}
+
+// Dismissing two files has to reach the other group they sit in — and keep
+// reaching it: confirm refuses that group, and restore on it says which
+// decision is in the way.
+func TestDismissReachesEveryGroupHoldingThePair(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	seedDecisionGroups(t, l)
+
+	also, err := dismissGroup(ctx, l, mustGroup(t, l, "h1+h2"), "two takes")
+	if err != nil {
+		t.Fatalf("dismissGroup: %v", err)
+	}
+	if also != 1 {
+		t.Errorf("dismissGroup moved %d other group(s), want 1", also)
+	}
+	if g := mustGroup(t, l, "h1+h2"); g.Verdict != ledger.VerdictDismissed || g.Reason != "two takes" {
+		t.Errorf("h1+h2 = %q (%s), want dismissed with the operator's reason", g.Verdict, g.Reason)
+	}
+	larger := mustGroup(t, l, "h0+h1+h2")
+	if larger.Verdict != ledger.VerdictDismissed || !strings.Contains(larger.Reason, "two takes") {
+		t.Errorf("h0+h1+h2 = %q (%s), want dismissed for the pair", larger.Verdict, larger.Reason)
+	}
+	if g := mustGroup(t, l, "h3+h4"); g.Verdict != ledger.VerdictProbable {
+		t.Errorf("h3+h4 = %q, want it untouched", g.Verdict)
+	}
+
+	err = confirmGroup(ctx, l, larger, "checked by hand")
+	if err == nil || !strings.Contains(err.Error(), "groups restore h1+h2") || !strings.Contains(err.Error(), "two takes") {
+		t.Errorf("confirmGroup on a group holding a vetoed pair = %v, want a refusal naming the decision", err)
+	}
+	if _, ok, _ := l.GetDecision(ctx, "h0+h1+h2"); ok {
+		t.Error("a refused confirm left a decision behind")
+	}
+	if g := mustGroup(t, l, "h0+h1+h2"); g.Verdict != ledger.VerdictDismissed {
+		t.Errorf("h0+h1+h2 = %q after a refused confirm, want dismissed", g.Verdict)
+	}
+
+	err = restoreGroup(ctx, l, larger)
+	if err == nil || !strings.Contains(err.Error(), "groups restore h1+h2") {
+		t.Errorf("restoreGroup on a group with no decision of its own = %v, want it to name the one in the way", err)
+	}
+
+	if err := restoreGroup(ctx, l, mustGroup(t, l, "h1+h2")); err != nil {
+		t.Fatalf("restoreGroup: %v", err)
+	}
+	if _, ok, _ := l.GetDecision(ctx, "h1+h2"); ok {
+		t.Error("restoreGroup left the decision behind")
+	}
+	if err := confirmGroup(ctx, l, larger, "checked by hand"); err != nil {
+		t.Errorf("confirmGroup after the restore: %v", err)
+	}
+	if g := mustGroup(t, l, "h0+h1+h2"); g.Verdict != ledger.VerdictCertain || g.Reason != "checked by hand" {
+		t.Errorf("h0+h1+h2 = %q (%s), want it confirmed", g.Verdict, g.Reason)
+	}
+}
+
+// Confirming is how the operator changes their mind about a group they
+// dismissed: its own decision is not in its way, and its pairs go with it.
+func TestConfirmReplacesTheGroupsOwnDismissal(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	seedDecisionGroups(t, l)
+	if _, err := dismissGroup(ctx, l, mustGroup(t, l, "h3+h4"), "looked different"); err != nil {
+		t.Fatalf("dismissGroup: %v", err)
+	}
+
+	if err := confirmGroup(ctx, l, mustGroup(t, l, "h3+h4"), "looked again"); err != nil {
+		t.Fatalf("confirmGroup: %v", err)
+	}
+	if d, ok, _ := l.GetDecision(ctx, "h3+h4"); !ok || d.Kind != "duplicate" {
+		t.Errorf("decision = %+v, %v; want the confirmation", d, ok)
+	}
+	if _, vetoed, err := l.VetoedPair(ctx, "h3+h4+h5"); err != nil || vetoed {
+		t.Errorf("VetoedPair = %v, %v; want the withdrawn dismissal to veto nothing", vetoed, err)
+	}
+}
+
+func TestRestoreRefusesAGroupWithNoDecision(t *testing.T) {
+	l := newPlanTestLedger(t)
+	seedDecisionGroups(t, l)
+	err := restoreGroup(context.Background(), l, mustGroup(t, l, "h3+h4"))
+	if err == nil || !strings.Contains(err.Error(), "carries no decision to restore") {
+		t.Errorf("restoreGroup = %v, want the plain refusal", err)
+	}
+}
+
+func TestConfirmGroupRefusesASingleScene(t *testing.T) {
+	l := newPlanTestLedger(t)
+	err := confirmGroup(context.Background(), l, ledger.Group{Signature: "solo", SceneIDs: []string{"9904"}}, "why")
+	if err == nil || !strings.Contains(err.Error(), "nothing to choose a keeper from") {
+		t.Errorf("confirmGroup = %v, want the single-scene refusal", err)
+	}
+}
+
+func TestDecisionNote(t *testing.T) {
+	cases := map[string]ledger.Decision{
+		"two takes":          {Notes: "two takes", Value: "ignored"},
+		"operator call":      {Value: "operator call"},
+		"no reason recorded": {},
+	}
+	for want, d := range cases {
+		if got := decisionNote(d); got != want {
+			t.Errorf("decisionNote(%+v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+// The decision helpers must not swallow a ledger that cannot answer.
+func TestDecisionCommandsReportLedgerFailures(t *testing.T) {
+	ctx := context.Background()
+	g := ledger.Group{Signature: "h1+h2", SceneIDs: []string{"1", "2"}}
+
+	l := newPlanTestLedger(t)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE decision_pair`); err != nil {
+		t.Fatalf("dropping decision_pair: %v", err)
+	}
+	if err := confirmGroup(ctx, l, g, "why"); err == nil {
+		t.Error("confirmGroup should fail when vetoed pairs cannot be read")
+	}
+	if _, err := dismissGroup(ctx, l, g, "why"); err == nil {
+		t.Error("dismissGroup should fail when the pairs cannot be stored")
+	}
+	if err := restoreGroup(ctx, l, g); err == nil {
+		t.Error("restoreGroup should fail when vetoed pairs cannot be read")
+	}
+
+	l = newPlanTestLedger(t)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE decision`); err != nil {
+		t.Fatalf("dropping decision: %v", err)
+	}
+	if err := restoreGroup(ctx, l, g); err == nil {
+		t.Error("restoreGroup should fail when the decision cannot be read")
+	}
+	if err := confirmGroup(ctx, l, g, "why"); err == nil {
+		t.Error("confirmGroup should fail when the decision cannot be written")
+	}
+
+	l = newPlanTestLedger(t)
+	if _, err := l.DB().ExecContext(ctx, `DROP TABLE candidate_evidence`); err != nil {
+		t.Fatalf("dropping candidate_evidence: %v", err)
+	}
+	if _, err := dismissGroup(ctx, l, g, "why"); err == nil {
+		t.Error("dismissGroup should fail when the verdict cannot be written")
 	}
 }
