@@ -6,7 +6,7 @@ require (
 	github.com/Anastylosis/stash-go v0.10.0
 	github.com/Anastylosis/subtitlematch v0.2.0
 	github.com/charmbracelet/bubbletea v1.3.10
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/pkg/sftp v1.13.12
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/crypto v0.59.0
