@@ -3,7 +3,7 @@ module github.com/Anastylosis/Custodian
 go 1.26.0
 
 require (
-	github.com/Anastylosis/stash-go v0.10.0
+	github.com/Anastylosis/stash-go v0.11.0
 	github.com/Anastylosis/subtitlematch v0.2.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
