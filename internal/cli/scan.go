@@ -72,7 +72,11 @@ func runScan(cmd *cobra.Command, _ []string) error {
 		Tolerance: evidence.Tolerance{Percent: flagScanTolerancePct / 100, Seconds: flagScanToleranceSec},
 		Trimmed:   evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
 	}
-	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client)
+	oldDirs, err := l.QuarantineDirs(context.Background())
+	if err != nil {
+		return err
+	}
+	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client, oldDirs)
 	if err := phashReachable(context.Background(), gens, client); err != nil {
 		return err
 	}
@@ -93,7 +97,7 @@ func runScan(cmd *cobra.Command, _ []string) error {
 // phash is skipped (with a note, not an error) when stash.url isn't
 // configured — every other generator only reads the ledger. An unknown name
 // is also a note rather than a hard failure, so a typo doesn't blank the run.
-func buildGenerators(names []string, cfg *config.Config, client *stash.Client) ([]evidence.Generator, []string) {
+func buildGenerators(names []string, cfg *config.Config, client *stash.Client, oldDirs []string) ([]evidence.Generator, []string) {
 	var gens []evidence.Generator
 	var notes []string
 	for _, raw := range names {
@@ -104,7 +108,7 @@ func buildGenerators(names []string, cfg *config.Config, client *stash.Client) (
 		case "stash_id":
 			gens = append(gens, evidence.StashIDGenerator{})
 		case "multifile":
-			gens = append(gens, evidence.MultifileGenerator{Rules: multifileRules(cfg)})
+			gens = append(gens, evidence.MultifileGenerator{Rules: multifileRules(cfg, oldDirs)})
 		case "filename":
 			gens = append(gens, evidence.FilenameGenerator{})
 		case "title_date":
@@ -130,8 +134,8 @@ func buildGenerators(names []string, cfg *config.Config, client *stash.Client) (
 // scene's files by: the ones `plan` runs with, plus the configured
 // quarantine directory, which lies inside the library root and would
 // otherwise pass organize.Filed's "is it under the base dir?" as filed.
-func multifileRules(cfg *config.Config) keeper.Rules {
-	return keeperRules(cfg)
+func multifileRules(cfg *config.Config, oldDirs []string) keeper.Rules {
+	return keeperRules(cfg, oldDirs)
 }
 
 // formatSummary renders an evidence.Summary as the plain-text lines `scan` prints.

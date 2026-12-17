@@ -54,6 +54,9 @@ type Rules struct {
 	// QuarantineDir is the configured quarantine directory, in the server's
 	// path notation. A file inside it is never filed. Empty means none.
 	QuarantineDir string
+	// OldQuarantineDirs are earlier quarantine dirs (ledger.QuarantineDirs),
+	// treated as the current one.
+	OldQuarantineDirs []string
 	// Cuts are scenes whose file a canonical judgement found shorter
 	// (ledger.CutScenes); none of them is ever the keeper.
 	Cuts map[string]string
@@ -150,10 +153,22 @@ func (r Rules) FiledPredicate() func(string) bool {
 	if under == nil {
 		under = func(string) bool { return true }
 	}
-	quarantine := r.QuarantineDir
 	return func(path string) bool {
-		return under(path) && !hasStagingPrefix(path, prefixes) && !insideDir(path, quarantine)
+		return under(path) && !hasStagingPrefix(path, prefixes) && r.quarantineOf(path) == ""
 	}
+}
+
+// quarantineOf is the quarantine dir, current or earlier, holding p, or "".
+func (r Rules) quarantineOf(p string) string {
+	if insideDir(p, r.QuarantineDir) {
+		return r.QuarantineDir
+	}
+	for _, d := range r.OldQuarantineDirs {
+		if insideDir(p, d) {
+			return d
+		}
+	}
+	return ""
 }
 
 // insideDir reports whether p lies inside dir, at a path boundary — so
@@ -220,7 +235,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	pool := ids
 	var outside []string
 	for _, id := range ids {
-		if !insideDir(files[id].Path, r.QuarantineDir) {
+		if r.quarantineOf(files[id].Path) == "" {
 			outside = append(outside, id)
 		}
 	}
@@ -275,14 +290,15 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	// A file in quarantine may be deleted by hand; it must never be the copy kept.
 	var excluded *Step
 	var in []string
+	where := r.QuarantineDir
 	for _, id := range ids {
-		if insideDir(files[id].Path, r.QuarantineDir) {
-			in = append(in, id)
+		if d := r.quarantineOf(files[id].Path); d != "" {
+			in, where = append(in, id), d
 		}
 	}
 	if len(in) > 0 {
 		excluded = &Step{Rule: "location", Outcome: "excluded: " + strings.Join(in, ", "),
-			Detail: "file inside " + r.QuarantineDir}
+			Detail: "file inside " + where}
 	}
 	pool = outside
 	var completeness *Step

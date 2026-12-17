@@ -610,7 +610,9 @@ something it did not judge:
   by the ledger, not the path, so a changed `quarantine_dir` cannot turn the
   old quarantine into library: prune or undo that group first.
 - the copy to keep sits in the quarantine directory or in any earlier one an
-  `apply` moved files into (a scene Stash re-created there after an outage).
+  `apply` moved files into and `undo` did not take them back from (a scene
+  Stash re-created there after an outage). `plan` and `scan` rank those
+  folders as quarantine too, so a re-plan picks another copy.
 
 A skipped group says what to re-run (`sync`, then `scan`).
 

@@ -190,7 +190,7 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 			return rep, fmt.Errorf("canonical: %s (%d answers kept): %w", src.Name(), len(canons), err)
 		}
 
-		sr := SourceReport{Source: src.Name(), LookedUp: len(scenes), Matched: len(canons)}
+		sr := SourceReport{Source: src.Name(), LookedUp: len(scenes) - len(unasked), Matched: len(canons)}
 		if ac, ok := src.(ambiguityCounter); ok {
 			sr.Ambiguous = ac.Ambiguous()
 		}

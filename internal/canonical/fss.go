@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/textmatch"
@@ -151,7 +152,7 @@ func dedupeRows(rows []fssRow) []fssRow {
 	seen := make(map[key]bool, len(rows))
 	out := rows[:0]
 	for _, r := range rows {
-		k := key{textmatch.Key(r.Title), r.Date, r.Duration, r.HasDuration}
+		k := key{textmatch.Key(r.Title), utcDay(r.Date), r.Duration, r.HasDuration}
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, r)
@@ -295,6 +296,15 @@ func filterByDate(rows []fssRow, sceneDate string) []fssRow {
 		}
 	}
 	return out
+}
+
+// utcDay is a date's day in UTC: the db and an export may write one instant
+// in two zones.
+func utcDay(s string) string {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC().Format(time.DateOnly)
+	}
+	return dateOnly(s)
 }
 
 func dateOnly(s string) string {

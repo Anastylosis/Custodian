@@ -3,9 +3,10 @@ package ledger
 import (
 	"context"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
+
+	"github.com/Anastylosis/Custodian/internal/pathmap"
 )
 
 // PhashGapFile is one live file with no phash: enough to hand its scene id
@@ -231,12 +232,15 @@ func (l *Ledger) moveDestinations(ctx context.Context) (map[string]bool, error) 
 	return out, rows.Err()
 }
 
-// QuarantineDirs is every folder an apply run has moved a file into: earlier
-// quarantine dirs stay quarantine after quarantine_dir changes.
+// QuarantineDirs is every folder an apply run moved a file into and undo did
+// not take it back from: earlier quarantine dirs stay quarantine after
+// quarantine_dir changes. Paths are in Stash's notation.
 func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
 	rows, err := l.db.QueryContext(ctx,
 		`SELECT DISTINCT m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
-		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != ''`)
+		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != '' AND m.ok = 1
+		   AND NOT EXISTS (SELECT 1 FROM mutation_log u WHERE u.kind = 'undo:move' AND u.ok = 1
+		     AND u.target = m.target AND u.from_value = m.to_value AND u.id > m.id)`)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: querying quarantine dirs: %w", err)
 	}
@@ -248,7 +252,7 @@ func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
 		if err := rows.Scan(&to); err != nil {
 			return nil, fmt.Errorf("ledger: scanning quarantine dir row: %w", err)
 		}
-		if d := path.Dir(to); !seen[d] {
+		if d := pathmap.Dir(to); !seen[d] {
 			seen[d] = true
 			out = append(out, d)
 		}
