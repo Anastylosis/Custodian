@@ -595,7 +595,22 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 		lr.Errs = append(lr.Errs, err.Error())
 		return lr
 	case !found:
-		lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined")
+		// Gone before apply did anything to it (deleted by hand): nothing to
+		// reverse, and the group can still be released.
+		applied, err := u.l.AppliedFiles(ctx, g.Signature)
+		if err != nil {
+			lr.Errs = append(lr.Errs, err.Error())
+			return lr
+		}
+		touched := slices.ContainsFunc(applied, func(f ledger.AppliedFile) bool { return f.SceneID == sceneID })
+		for _, m := range u.pending("tag", "scene "+sceneID) {
+			touched = touched || runs[m.RunID] || m.RunID == g.AppliedRun
+		}
+		if touched {
+			lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined")
+		} else {
+			lr.Notes = append(lr.Notes, "scene is gone from Stash; apply had not reached it, so there is nothing to reverse")
+		}
 		return lr
 	}
 	pf := sc.PrimaryFile()

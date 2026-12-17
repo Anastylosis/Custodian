@@ -227,7 +227,7 @@ func prepareGroupStatements(ctx context.Context, tx *sql.Tx) (*groupStatements, 
 		dst   **sql.Stmt
 		query string
 	}{
-		{&s.prior, `SELECT verdict, keeper FROM candidate_group WHERE signature = ?`},
+		{&s.prior, `SELECT verdict, keeper, gone_run IS NOT NULL FROM candidate_group WHERE signature = ?`},
 		{&s.canon, storedCanonicalEvidence},
 		// The trailing parameter says whether the stored keeper is stale;
 		// excluded carries no such column, so it rides in as a literal.
@@ -340,13 +340,16 @@ func (s *groupStatements) upsertGroup(ctx context.Context, runID int64, g Group)
 func (s *groupStatements) staleChoice(ctx context.Context, g Group) (bool, error) {
 	var verdict string
 	var keeper sql.NullString
-	switch err := s.prior.QueryRowContext(ctx, g.Signature).Scan(&verdict, &keeper); {
+	var wasGone bool
+	switch err := s.prior.QueryRowContext(ctx, g.Signature).Scan(&verdict, &keeper, &wasGone); {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("ledger: reading candidate_group %s before its upsert: %w", g.Signature, err)
 	}
-	if verdict != g.Verdict {
+	// A group the scan had dropped comes back without the keeper chosen then:
+	// the groups planned while it was gone may have decided its copies.
+	if verdict != g.Verdict || wasGone {
 		return true, nil
 	}
 	if keeper.String == "" {

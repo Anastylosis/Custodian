@@ -473,3 +473,38 @@ func (l *Ledger) QuarantinedWith(ctx context.Context, sceneID, signature string)
 	}
 	return "", nil
 }
+
+// LastFiles returns, per scene, the files the ledger last saw on it, gone or
+// not: where a loser deleted by hand last was, and how long it ran.
+func (l *Ledger) LastFiles(ctx context.Context, sceneIDs []string) (map[string][]AppliedFile, error) {
+	out := map[string][]AppliedFile{}
+	if len(sceneIDs) == 0 {
+		return out, nil
+	}
+	placeholders, args := inClause(sceneIDs)
+	rows, err := l.db.QueryContext(ctx, `SELECT scene_id, id, path, duration FROM file WHERE scene_id IN (`+placeholders+`) ORDER BY scene_id, id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading last files: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var f AppliedFile
+		if err := rows.Scan(&f.SceneID, &f.FileID, &f.Path, &f.Duration); err != nil {
+			return nil, err
+		}
+		out[f.SceneID] = append(out[f.SceneID], f)
+	}
+	return out, rows.Err()
+}
+
+// FileLivesOn returns the live scene and path the ledger last saw a file on,
+// if that scene is not the one given.
+func (l *Ledger) FileLivesOn(ctx context.Context, fileID, sceneID string) (string, string, error) {
+	var scene, path string
+	err := l.db.QueryRowContext(ctx, `SELECT f.scene_id, f.path FROM file f JOIN scene s ON s.id = f.scene_id
+		WHERE f.id = ? AND f.scene_id <> ? AND f.gone_run IS NULL AND s.gone_run IS NULL`, fileID, sceneID).Scan(&scene, &path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return scene, path, err
+}
