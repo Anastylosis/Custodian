@@ -241,7 +241,7 @@ Two sources, both optional; configure whichever you have:
 | `--endpoint URL` | `sources.stash_box_endpoint` | which stash-box to ask |
 | `--fss-db PATH` | `sources.fss.db` | FSS's SQLite database |
 | `--fss-json DIR` | `sources.fss.json_dir` | directory of FSS's `*.json` exports |
-| `--verdict NAME` | `conflicted,rejected` | which groups' scenes need a runtime |
+| `--verdict NAME` | `conflicted,rejected,quarantined` | which groups' scenes need a runtime |
 | `--limit N` | 0 | cap how many scenes are looked up |
 | `--refresh` | off | ask again about scenes that already have a good answer |
 
@@ -424,10 +424,14 @@ canonical runtime is never the copy kept**. The mark is on the file itself,
 so it survives rescans, rejudges, answers going stale or withdrawn, a new
 copy joining the group, and every `groups` ruling: `plan` leaves the file out
 of the keeper choice (and chooses none if no other copy is left), and `apply`
-and `prune` refuse a stored keeper that has been marked since. It is cleared
-only when a judgement on answers that all still count, with none awaiting a
-refetch, finds the file complete. A marked file can still be quarantined as a
-loser.
+and `prune` refuse a stored keeper that has been marked since. The mark is
+per file and per scene, and remembers the answer the file fell short of: it is
+cleared only when that same source, answering again, shows the file complete
+at the default trimmed line — never because the stricter answer went away, and
+never by a looser `--trimmed-*` on the command line. A marked file can still
+be quarantined as a loser. If you have checked the file and the runtime is
+what is wrong, `custodian groups complete <scene-id>` lifts the mark and keeps
+it off that file.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
@@ -593,7 +597,9 @@ sidecars moved, and the tag added.
 ### `custodian prune`
 
 The only irreversible step, and it runs on nothing that was not first
-quarantined and logged. **Dry run by default.**
+quarantined and logged. **Dry run by default.** Run `canon` and `rejudge`
+first: they judge quarantined groups' files against runtimes fetched since
+`apply`, and a keeper found shorter is then refused here.
 
 For every group `apply` quarantined more than `--age` ago, whose losers still
 carry the quarantine tag:

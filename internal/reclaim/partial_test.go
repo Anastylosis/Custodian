@@ -786,7 +786,7 @@ func TestApplyAndPruneRefuseAKeeperMarkedACut(t *testing.T) {
 	f, c := newFakeStash(t, scenes...)
 	l := newLedger(t)
 	seedGroups(t, l, planned{sig1, "10", scenes})
-	if err := l.MarkCut(t.Context(), "10", "found shorter", 0); err != nil {
+	if err := l.MarkCut(t.Context(), "10", ledger.CutMark{Detail: "found shorter"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
@@ -801,7 +801,7 @@ func TestApplyAndPruneRefuseAKeeperMarkedACut(t *testing.T) {
 	}
 
 	pf, pc, pl := oldQuarantine(t)
-	if err := pl.MarkCut(t.Context(), "10", "found shorter", 0); err != nil {
+	if err := pl.MarkCut(t.Context(), "10", ledger.CutMark{Detail: "found shorter"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	prep, err := Prune(t.Context(), pc, pl, PruneOptions{Commit: true, BackupDir: t.TempDir()})

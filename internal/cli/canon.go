@@ -28,7 +28,7 @@ func newCanonCmd() *cobra.Command {
 		Use:   "canon",
 		Short: "Fetch canonical runtimes from a stash-box or an FSS catalogue",
 		Long: `Finds scenes belonging to a live group with one of the given verdicts
-(conflicted and rejected by default) that carry no usable canonical duration,
+(conflicted, rejected and quarantined by default) that carry no usable canonical duration,
 asks the configured source(s) about them, and stores whatever each source
 found.
 
@@ -57,7 +57,7 @@ verdicts; canon itself only fetches and stores.`,
 	cmd.Flags().StringVar(&flagCanonEndpoint, "endpoint", "", "stash-box endpoint (default: sources.stash_box_endpoint, or the server's only configured one)")
 	cmd.Flags().StringVar(&flagCanonFSSDB, "fss-db", "", "path to FSS's sqlite database (default: sources.fss.db)")
 	cmd.Flags().StringVar(&flagCanonFSSJSON, "fss-json", "", "directory of FSS's *.json exports (default: sources.fss.json_dir)")
-	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected", "comma-separated verdicts whose scenes need a canonical")
+	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected,quarantined", "comma-separated verdicts whose scenes need a canonical")
 	cmd.Flags().IntVar(&flagCanonLimit, "limit", 0, "limit the number of scenes looked up (0 = no limit)")
 	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a usable canonical, replacing it (or removing it, if the source no longer matches)")
 	cmd.Flags().StringVar(&flagCanonLedger, "ledger", "", ledgerFlagUsage)

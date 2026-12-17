@@ -32,7 +32,7 @@ func newGroupsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&flagGroupsLimit, "limit", 0, "limit the number of groups printed (0 = no limit)")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 
-	cmd.AddCommand(newDismissCmd(), newConfirmCmd(), newRestoreCmd())
+	cmd.AddCommand(newDismissCmd(), newConfirmCmd(), newRestoreCmd(), newCompleteCmd())
 	return cmd
 }
 
@@ -386,4 +386,40 @@ func shortSignature(sig string) string {
 		return sig
 	}
 	return string(r[:n]) + "…"
+}
+
+var flagCompleteReason string
+
+func newCompleteCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "complete <scene-id>",
+		Short: "Record that a scene's file is complete although a canonical runtime called it short",
+		Long: `Lifts the cut mark on the scene's current file and keeps it off: plan may
+choose that file as a keeper again. Use it when you have checked the file and
+the canonical runtime is the one that is wrong (a release with extra footage,
+an entry for another cut). It covers this file only; a replaced file is judged
+afresh.`,
+		Args: cobra.ExactArgs(1),
+		RunE: runComplete,
+	}
+	cmd.Flags().StringVar(&flagCompleteReason, "reason", "", "why, recorded with the decision")
+	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
+	return cmd
+}
+
+func runComplete(cmd *cobra.Command, args []string) error {
+	_, l, _, cleanup, err := loadLedgerAndClient(flagGroupsLedger)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	reason := flagCompleteReason
+	if reason == "" {
+		reason = "checked by the operator"
+	}
+	if err := l.MarkComplete(context.Background(), args[0], reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "scene %s's file recorded complete: %s — run `custodian plan`\n", args[0], reason)
+	return nil
 }

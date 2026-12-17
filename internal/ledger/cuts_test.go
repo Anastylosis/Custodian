@@ -46,3 +46,22 @@ func TestUpgradeSeedsCutsAndCarriesOldHolds(t *testing.T) {
 		t.Errorf("held = %v, %v; want the old hold carried as a row", held, err)
 	}
 }
+
+// The operator's word that a file is complete lifts its mark and keeps
+// judgements from marking that file again.
+func TestMarkCompleteKeepsAFileUnmarked(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	if err := l.MarkCut(ctx, "7", CutMark{Source: "stash-box", Canon: 6000, Detail: "short"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkComplete(ctx, "7", "extra footage in the entry", "2026-12-17T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkCut(ctx, "7", CutMark{Source: "stash-box", Canon: 6000, Detail: "short again"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if cuts, err := l.CutScenes(ctx, []string{"7"}); err != nil || len(cuts) != 0 {
+		t.Errorf("cuts = %v, %v; want none after the operator's word", cuts, err)
+	}
+}

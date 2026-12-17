@@ -93,7 +93,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 	var sum RejudgeSummary
 
 	var groups []ledger.Group
-	for _, v := range []string{Conflicted, Certain, Rejected, ledger.VerdictPartial, ledger.VerdictMistag} {
+	for _, v := range []string{Conflicted, Certain, Rejected, ledger.VerdictPartial, ledger.VerdictMistag, ledger.VerdictQuarantined} {
 		gs, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
@@ -107,6 +107,20 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 	}
 
 	for _, g := range groups {
+		if g.Verdict == ledger.VerdictQuarantined {
+			// Applied already, so its verdict is not rejudge's; but a keeper
+			// found shorter since must be marked before prune deletes for it.
+			j, err := judgeAgainstCanonicals(ctx, l, g, false, trimmed)
+			if err != nil {
+				return RejudgeSummary{}, err
+			}
+			if j.State == canonJudged {
+				if err := recordCuts(ctx, l, j, false, awaiting, 0); err != nil {
+					return RejudgeSummary{}, err
+				}
+			}
+			continue
+		}
 		base, err := scanVerdict(ctx, l, g)
 		if err != nil {
 			return RejudgeSummary{}, err
@@ -344,8 +358,10 @@ type canonicalJudgement struct {
 	Evidence []Evidence
 	// Resolved says the judgement went through a settled stash_id conflict.
 	Resolved bool
-	// Judgements is each scene's class, when the group got that far.
+	// Judgements is each scene's class, when the group got that far, and
+	// Canons the rows it was judged on.
 	Judgements []sceneJudgement
+	Canons     map[string][]ledger.Canonical
 }
 
 // judgeAgainstCanonicals is the judgement `scan` and `rejudge` share, so the
@@ -387,7 +403,7 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 	}
 
 	verdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
-	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason, Judgements: judgements}
+	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason, Judgements: judgements, Canons: canons}
 	for _, res := range resolutions {
 		j.Evidence = append(j.Evidence, res.evidence())
 		j.Resolved = true
@@ -547,6 +563,7 @@ type sceneJudgement struct {
 	Actual  float64
 	Canon   float64
 	Source  string
+	Origin  string
 	Class   class
 }
 
@@ -683,7 +700,7 @@ func worstClass(id string, actual float64, cs []ledger.Canonical, t Trimmed) sce
 	rank := map[class]int{classMatch: 0, classShorter: 1, classLonger: 2}
 	var worst sceneJudgement
 	for i, c := range cs {
-		j := sceneJudgement{SceneID: id, Actual: actual, Canon: c.Duration, Source: c.Source, Class: classify(actual, c.Duration, t)}
+		j := sceneJudgement{SceneID: id, Actual: actual, Canon: c.Duration, Source: c.Source, Origin: c.Origin, Class: classify(actual, c.Duration, t)}
 		if i == 0 || rank[j.Class] > rank[worst.Class] {
 			worst = j
 		}
@@ -793,12 +810,30 @@ func recordCuts(ctx context.Context, l *ledger.Ledger, j canonicalJudgement, dec
 		var err error
 		switch {
 		case s.Class == classShorter:
-			err = l.MarkCut(ctx, s.SceneID, fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", s.Actual, s.Canon, orUnknown(s.Source)), runID)
+			err = l.MarkCut(ctx, s.SceneID, ledger.CutMark{Source: s.Source, Origin: s.Origin, Canon: s.Canon,
+				Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", s.Actual, s.Canon, orUnknown(s.Source))}, runID)
 		case s.Class == classMatch && decide && !awaiting[s.SceneID]:
-			err = l.ClearCut(ctx, s.SceneID)
+			err = clearIfAnswered(ctx, l, s, j.Canons[s.SceneID])
 		}
 		if err != nil {
 			return fmt.Errorf("evidence: %w", err)
+		}
+	}
+	return nil
+}
+
+// clearIfAnswered lifts a mark only on the word of the source that set it: a
+// row from that source (and endpoint, where the mark knows it) on which the
+// file matches at the default trimmed line. The stricter answer going away,
+// or a looser threshold on the command line, is no such word.
+func clearIfAnswered(ctx context.Context, l *ledger.Ledger, s sceneJudgement, rows []ledger.Canonical) error {
+	m, ok, err := l.CutMarkOf(ctx, s.SceneID)
+	if err != nil || !ok {
+		return err
+	}
+	for _, c := range rows {
+		if c.Source == m.Source && (m.Origin == "" || c.Origin == m.Origin) && classify(s.Actual, c.Duration, DefaultTrimmed) == classMatch {
+			return l.ClearCut(ctx, s.SceneID)
 		}
 	}
 	return nil

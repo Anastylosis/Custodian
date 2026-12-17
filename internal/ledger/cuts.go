@@ -5,49 +5,109 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
-// primaryKeySQL is a scene's file_key: its live primary file's oshash, or
-// scene:<id> where it has none, as signatures spell it.
+// primaryKeySQL is a scene's file_key: its live primary file's oshash (the one
+// PrimaryFiles reads where an old ledger holds two), or scene:<id>.
 const primaryKeySQL = `COALESCE((SELECT NULLIF(f.oshash, '') FROM file f
-	WHERE f.scene_id = ? AND f.is_primary = 1 AND f.gone_run IS NULL), 'scene:' || ?)`
+	WHERE f.scene_id = ?1 AND f.is_primary = 1 AND f.gone_run IS NULL
+	ORDER BY f.seen_run DESC, f.id DESC LIMIT 1), 'scene:' || ?1)`
 
-// MarkCut records that sceneID's primary file was found shorter than its
-// canonical runtime.
-func (l *Ledger) MarkCut(ctx context.Context, sceneID, detail string, runID int64) error {
-	_, err := l.db.ExecContext(ctx, `INSERT INTO cut_suspect(file_key, scene_id, detail, run_id)
-		VALUES(`+primaryKeySQL+`, ?, ?, ?)
-		ON CONFLICT(file_key) DO UPDATE SET scene_id = excluded.scene_id, detail = excluded.detail, run_id = excluded.run_id`,
-		sceneID, sceneID, sceneID, detail, nullableRun(runID))
+// cutKeysSQL also matches a mark made before the file had an oshash.
+const cutKeysSQL = `scene_id = ?1 AND file_key IN (` + primaryKeySQL + `, 'scene:' || ?1)`
+
+// CutMark is the answer a scene's file was found shorter than.
+type CutMark struct {
+	Source, Origin, Detail string
+	Canon                  float64
+}
+
+// MarkCut records that sceneID's primary file fell short of the given answer.
+// A stricter answer replaces a laxer one; the operator's word that the file
+// is complete (MarkComplete) stops marking altogether.
+func (l *Ledger) MarkCut(ctx context.Context, sceneID string, m CutMark, runID int64) error {
+	if ok, err := l.markedComplete(ctx, sceneID); err != nil || ok {
+		return err
+	}
+	_, err := l.db.ExecContext(ctx, `INSERT INTO cut_suspect(file_key, scene_id, source, origin, canon, detail, run_id)
+		VALUES(`+primaryKeySQL+`, ?1, ?2, ?3, ?4, ?5, ?6)
+		ON CONFLICT(file_key, scene_id) DO UPDATE SET source = excluded.source, origin = excluded.origin,
+		  canon = excluded.canon, detail = excluded.detail, run_id = excluded.run_id
+		WHERE excluded.canon >= cut_suspect.canon`,
+		sceneID, m.Source, m.Origin, m.Canon, m.Detail, nullableRun(runID))
 	if err != nil {
 		return fmt.Errorf("ledger: marking scene %s a cut: %w", sceneID, err)
 	}
 	return nil
 }
 
-// ClearCut lifts the mark on sceneID's primary file.
+// CutMarkOf returns the mark on sceneID's file, if any.
+func (l *Ledger) CutMarkOf(ctx context.Context, sceneID string) (CutMark, bool, error) {
+	var m CutMark
+	err := l.db.QueryRowContext(ctx, `SELECT source, origin, canon, detail FROM cut_suspect WHERE `+cutKeysSQL+`
+		ORDER BY canon DESC LIMIT 1`, sceneID).Scan(&m.Source, &m.Origin, &m.Canon, &m.Detail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CutMark{}, false, nil
+	}
+	if err != nil {
+		return CutMark{}, false, fmt.Errorf("ledger: reading the cut mark on scene %s: %w", sceneID, err)
+	}
+	return m, true, nil
+}
+
+// ClearCut lifts the mark on sceneID's file for that scene only.
 func (l *Ledger) ClearCut(ctx context.Context, sceneID string) error {
-	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE file_key = `+primaryKeySQL, sceneID, sceneID); err != nil {
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL, sceneID); err != nil {
 		return fmt.Errorf("ledger: clearing the cut mark on scene %s: %w", sceneID, err)
 	}
 	return nil
 }
 
-// CutScenes maps each of sceneIDs whose primary file is marked a cut to the
-// mark's detail.
+// CutScenes maps each of sceneIDs whose file is marked to the mark's detail.
 func (l *Ledger) CutScenes(ctx context.Context, sceneIDs []string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, id := range sceneIDs {
-		var detail string
-		err := l.db.QueryRowContext(ctx, `SELECT detail FROM cut_suspect WHERE file_key = `+primaryKeySQL, id, id).Scan(&detail)
-		if err == nil {
-			out[id] = detail
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("ledger: reading the cut mark on scene %s: %w", id, err)
+		m, ok, err := l.CutMarkOf(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out[id] = m.Detail
 		}
 	}
 	return out, nil
+}
+
+// MarkComplete records the operator's word that sceneID's current file is
+// complete whatever its canonical runtime says, and lifts its mark.
+func (l *Ledger) MarkComplete(ctx context.Context, sceneID, reason, decidedAt string) error {
+	key, err := l.completeKey(ctx, sceneID)
+	if err != nil {
+		return err
+	}
+	if err := l.PutDecision(ctx, Decision{Key: key, Kind: "complete", DecidedAt: decidedAt, Notes: reason}); err != nil {
+		return err
+	}
+	return l.ClearCut(ctx, sceneID)
+}
+
+func (l *Ledger) markedComplete(ctx context.Context, sceneID string) (bool, error) {
+	key, err := l.completeKey(ctx, sceneID)
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := l.GetDecision(ctx, key)
+	return ok, err
+}
+
+func (l *Ledger) completeKey(ctx context.Context, sceneID string) (string, error) {
+	var fileKey string
+	if err := l.db.QueryRowContext(ctx, `SELECT `+primaryKeySQL, sceneID).Scan(&fileKey); err != nil {
+		return "", fmt.Errorf("ledger: reading the file of scene %s: %w", sceneID, err)
+	}
+	return "complete:" + fileKey + ":" + sceneID, nil
 }
 
 func nullableRun(id int64) any {
@@ -57,31 +117,43 @@ func nullableRun(id int64) any {
 	return id
 }
 
-// seedCuts marks, on upgrade, every scene a live group's stored judgement
-// already found shorter, and turns the hold older builds wrote only as a
-// reason into the row later builds read.
+// seedCuts marks, on upgrade, every scene any stored judgement found shorter
+// — in a group since gone too, which is where the old hold leaked — and turns
+// a hold older builds wrote only as a reason into the row later builds read.
 func (l *Ledger) seedCuts(ctx context.Context) error {
 	rows, err := l.db.QueryContext(ctx, `
-		SELECT e.detail FROM candidate_evidence e
-		JOIN candidate_group g ON g.signature = e.signature AND g.gone_run IS NULL
-		WHERE e.generator = 'canonical_duration' AND e.detail LIKE '%(shorter)'`)
+		SELECT detail FROM candidate_evidence
+		WHERE generator = 'canonical_duration' AND detail LIKE '%(shorter)'`)
 	if err != nil {
 		return fmt.Errorf("ledger: reading stored judgements: %w", err)
 	}
-	var ids []string
+	type seed struct {
+		id string
+		m  CutMark
+	}
+	var seeds []seed
 	for rows.Next() {
 		var d string
 		if err := rows.Scan(&d); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		if id, _, ok := strings.Cut(d, ":"); ok {
-			ids = append(ids, id)
+		// "<scene>: <source>: <actual>s actual vs <canon>s canonical (shorter)"
+		parts := strings.SplitN(d, ": ", 3)
+		if len(parts) < 3 {
+			continue
 		}
+		m := CutMark{Source: parts[1], Detail: "found shorter before this ledger was upgraded: " + parts[2]}
+		if _, after, ok := strings.Cut(parts[2], " vs "); ok {
+			if c, err := strconv.ParseFloat(strings.TrimSuffix(strings.Fields(after)[0], "s"), 64); err == nil {
+				m.Canon = c
+			}
+		}
+		seeds = append(seeds, seed{parts[0], m})
 	}
 	_ = rows.Close()
-	for _, id := range ids {
-		if err := l.MarkCut(ctx, id, "found shorter before this ledger was upgraded", 0); err != nil {
+	for _, s := range seeds {
+		if err := l.MarkCut(ctx, s.id, s.m, 0); err != nil {
 			return err
 		}
 	}

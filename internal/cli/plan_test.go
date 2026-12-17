@@ -393,7 +393,7 @@ func TestChooseNeverKeepsAFileMarkedACut(t *testing.T) {
 	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{{Signature: "sig1", SceneIDs: []string{"9908", "9909"}, Verdict: ledger.VerdictCertain}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.MarkCut(ctx, "9908", "105s short", runID); err != nil {
+	if err := l.MarkCut(ctx, "9908", ledger.CutMark{Detail: "105s short"}, runID); err != nil {
 		t.Fatal(err)
 	}
 	groups, _ := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictCertain})
