@@ -266,7 +266,7 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 		}
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg, sidecar.WithStash(client))
+	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
 		fmt.Fprintf(out, "library:   cannot be opened: %v\n", err)
 		return 1

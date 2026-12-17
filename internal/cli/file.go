@@ -66,7 +66,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	// Lazy: whether there is anything to move is not known yet, and a run
 	// with nothing to move has no business needing the NAS. A setting that
 	// cannot be acted on is still refused here, before anything else.
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg, sidecar.Lazy(), sidecar.WithStash(client))
+	mover, moverCleanup, err := buildMover(ctx, cfg, client, sidecar.Lazy())
 	if err != nil {
 		return fmt.Errorf(doctorHint, err)
 	}

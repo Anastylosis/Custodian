@@ -10,7 +10,6 @@ import (
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
-	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/spf13/cobra"
 )
 
@@ -75,7 +74,7 @@ func runApply(cmd *cobra.Command, _ []string) error {
 		Limit:         flagApplyLimit,
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
 		return fmt.Errorf("sidecar access: %w", err)
 	}
@@ -214,7 +213,7 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		Limit:         flagPruneLimit,
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
 		return fmt.Errorf("sidecar access: %w", err)
 	}

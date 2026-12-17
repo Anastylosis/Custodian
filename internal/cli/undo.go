@@ -7,7 +7,6 @@ import (
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
-	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/spf13/cobra"
 )
 
@@ -80,7 +79,7 @@ func runUndo(cmd *cobra.Command, args []string) error {
 		QuarantineDir: pick(flagUndoQuarantine, cfg.Quarantine.Dir),
 	}
 
-	mover, moverCleanup, err := sidecar.Build(ctx, cfg)
+	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
 		return fmt.Errorf("sidecar access: %w", err)
 	}

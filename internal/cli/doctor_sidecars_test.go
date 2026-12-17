@@ -258,3 +258,16 @@ func TestDoctorProbeCountsEachPathSeparately(t *testing.T) {
 		}
 	}
 }
+
+// apply, prune and undo build their mover through buildMover, which hands the
+// Stash client to sidecars.access: stash.
+func TestBuildMoverReachesTheStashPlugin(t *testing.T) {
+	mover, cleanup, err := buildMover(context.Background(), stashSidecarsConfig(), pluginGraphQLStub(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("buildMover(access: stash): %v", err)
+	}
+	defer cleanup()
+	if mover == nil {
+		t.Fatal("buildMover returned no mover")
+	}
+}
