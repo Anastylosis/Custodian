@@ -245,8 +245,13 @@ func (mv *Mover) Find(ctx context.Context, video string, size int64) (FileState,
 	}
 	want := norm.NFC.String(base)
 	for _, e := range entries {
-		if !e.IsDir && e.Name == base {
-			return sized(e), nil
+		if e.Name == base || norm.NFC.String(e.Name) == want {
+			if e.IsDir {
+				return FileAbsent, nil // a folder by that name is not the video
+			}
+			if e.Name == base {
+				return sized(e), nil
+			}
 		}
 	}
 	caseVariant := false

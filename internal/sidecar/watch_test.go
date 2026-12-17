@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
@@ -126,4 +128,23 @@ type sameErrFS struct{ *vfs.Mem }
 
 func (sameErrFS) ReadDir(context.Context, string) ([]vfs.Entry, error) {
 	return nil, errors.New("refused by the plugin: no message")
+}
+
+// A folder by the video's name is not the video.
+func TestFindDoesNotTakeAFolderForTheVideo(t *testing.T) {
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "1.mp4")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mv, err := NewMover(vfs.NewLocal(), mp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := mv.Find(context.Background(), dir, 0); err != nil || st != FileAbsent {
+		t.Errorf("Find = %v, %v; want absent", st, err)
+	}
 }

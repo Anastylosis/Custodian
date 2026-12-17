@@ -53,13 +53,18 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		if moved, ok := lastMoved(ctx, mover, l, e, err); ok {
+			// The subtitles an earlier run failed to bring are still at the old path.
+			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+			total += len(left)
 			e = moved
 			moves, err = mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		}
 		if st := atTarget(ctx, mover, l, e, err); st == sidecar.FileOther {
+			watch.Observe(nil) // the library answered
 			notes = append(notes, fmt.Sprintf("%s: another file of that name is at %s", e.CurrentPath, e.TargetPath))
 			continue
 		} else if st == sidecar.FilePresent {
+			watch.Observe(nil)
 			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			total += len(left)
 			continue
@@ -142,6 +147,10 @@ func lastMoved(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e En
 	}
 	last, ok, err := l.LastFileMove(ctx, e.FileID)
 	if err != nil || !ok || last == e.CurrentPath || last == e.TargetPath {
+		return e, false
+	}
+	// Another file the ledger knows there is that file, as at the target.
+	if taken, err := l.OtherLiveFileAt(ctx, last, e.FileID); err != nil || taken {
 		return e, false
 	}
 	if st, err := mover.Find(ctx, last, e.Size); err != nil || st != sidecar.FilePresent {
@@ -241,11 +250,22 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
+	var leftBehind []sidecar.PlannedMove
 	if moved, ok := lastMoved(ctx, a.mover, a.l, e, sideErr); ok {
+		// The subtitles an earlier run failed to bring are still at the old
+		// path; they go with this move, and the path is recorded only if they do.
+		var err error
+		if leftBehind, err = a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
+			return
+		}
 		e = moved
 		sideMoves, sideErr = a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 	}
 	st := atTarget(ctx, a.mover, a.l, e, sideErr)
+	if st != sidecar.FileAbsent {
+		a.watch.Observe(nil) // the library answered
+	}
 	if st == sidecar.FileOther {
 		// Not this machine failing to see the library: something else is there.
 		report.Failed++
@@ -293,7 +313,7 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	report.Succeeded++
 	// Recorded last: a run stopped among the subtitles leaves the old path,
 	// so the next one finds the video moved and brings what is left behind.
-	if a.moveSidecars(ctx, sideMoves, report) {
+	if a.moveSidecars(ctx, append(sideMoves, leftBehind...), report) {
 		a.recordPath(ctx, e, report)
 	}
 }
