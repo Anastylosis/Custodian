@@ -56,10 +56,9 @@ func (l *Ledger) CutMarkOf(ctx context.Context, sceneID string) (CutMark, bool, 
 	return m, true, nil
 }
 
-// ClearCutFrom lifts the row one answer put on sceneID's file, and a row
-// seeded without an endpoint for the same source.
+// ClearCutFrom lifts the row one answer (source, origin) put on sceneID's file.
 func (l *Ledger) ClearCutFrom(ctx context.Context, sceneID, source, origin string) error {
-	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL+` AND source = ?2 AND origin IN (?3, '')`,
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL+` AND source = ?2 AND origin = ?3`,
 		sceneID, source, origin); err != nil {
 		return fmt.Errorf("ledger: clearing the cut mark on scene %s: %w", sceneID, err)
 	}
@@ -200,4 +199,39 @@ func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// rebuildCutTable replaces a cut_suspect table of an earlier shape — keyed
+// without source and origin — with the current one, reporting whether it did.
+func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
+	rows, err := l.db.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
+	if err != nil {
+		return false, fmt.Errorf("ledger: reading cut_suspect: %w", err)
+	}
+	pk := 0
+	hasOrigin := false
+	for rows.Next() {
+		var cid, notnull, pkPos int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pkPos); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		if pkPos > 0 {
+			pk++
+		}
+		hasOrigin = hasOrigin || name == "origin"
+	}
+	_ = rows.Close()
+	if pk == 4 && hasOrigin {
+		return false, nil
+	}
+	if _, err := l.db.ExecContext(ctx, `DROP TABLE cut_suspect`); err != nil {
+		return false, fmt.Errorf("ledger: replacing cut_suspect: %w", err)
+	}
+	if _, err := l.db.ExecContext(ctx, schemaSQL); err != nil {
+		return false, fmt.Errorf("ledger: recreating cut_suspect: %w", err)
+	}
+	return true, nil
 }

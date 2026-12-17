@@ -74,6 +74,10 @@ func formatStats(stats ledger.Stats) string {
 		stats.GroupsQuarantined, confirm.HumanBytes(stats.QuarantinedBytes))
 	s += fmt.Sprintf("reclaimed:         %d groups (%s)\n",
 		stats.GroupsReclaimed, confirm.HumanBytes(stats.ReclaimedBytes))
+	if stats.CutMarks > 0 {
+		s += fmt.Sprintf("cut marks:         %d files never kept (%d whose answer is gone — check them, then `custodian groups complete <scene-id>`)\n",
+			stats.CutMarks, stats.CutMarksUnanswered)
+	}
 	if stats.LastSync != nil {
 		s += fmt.Sprintf("last sync:         %s (%s), %d changed\n",
 			stats.LastSync.StartedAt, stats.LastSync.Kind, stats.LastSync.ScenesSeen)

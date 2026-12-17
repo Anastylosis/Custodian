@@ -27,7 +27,7 @@ func TestUpgradeSeedsCutsAndCarriesOldHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DELETE FROM schema_version WHERE version = 10`, `DELETE FROM cut_suspect`} {
+	for _, q := range []string{`DELETE FROM schema_version WHERE version >= 10`, `DELETE FROM cut_suspect`} {
 		if _, err := l.DB().Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -70,5 +70,50 @@ func TestMarkCompleteKeepsAFileUnmarked(t *testing.T) {
 	}
 	if cuts, err := l.CutScenes(ctx, []string{"7"}); err != nil || len(cuts) != 0 {
 		t.Errorf("cuts = %v, %v; want none after the operator's word", cuts, err)
+	}
+}
+
+// A ledger an earlier build stamped v10 with an older cut_suspect shape gets
+// the current table, re-seeded, rather than failing on every mark.
+func TestUpgradeRebuildsAnOlderCutTable(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "custodian.ledger.sqlite")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP TABLE cut_suspect`,
+		`CREATE TABLE cut_suspect (file_key TEXT NOT NULL, scene_id TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', canon REAL NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '', run_id INTEGER, PRIMARY KEY (file_key, scene_id))`,
+		`DELETE FROM schema_version WHERE version >= 11`,
+		`INSERT INTO schema_version(version) VALUES(10)`,
+	} {
+		if _, err := l.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = l.Close()
+	l, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	if err := l.MarkCut(ctx, "1", CutMark{Source: "stash-box", Origin: "https://sb", Canon: 6000}, 0); err != nil {
+		t.Errorf("MarkCut on the rebuilt table: %v", err)
+	}
+}
+
+func TestStatsCountsCutMarksAndTheUnanswered(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	if err := l.MarkCut(ctx, "1", CutMark{Source: "stash-box", Origin: "https://sb", Canon: 6000}, 0); err != nil {
+		t.Fatal(err)
+	}
+	st, err := l.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CutMarks != 1 || st.CutMarksUnanswered != 1 {
+		t.Errorf("CutMarks = %d, unanswered %d; want 1 and 1", st.CutMarks, st.CutMarksUnanswered)
 	}
 }

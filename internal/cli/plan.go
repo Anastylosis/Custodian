@@ -57,6 +57,10 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
+	// The keeper choice reads the cut marks; bring them up to the runtimes on file.
+	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
+		return err
+	}
 	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: flagPlanVerdict})
 	if err != nil {
 		return err

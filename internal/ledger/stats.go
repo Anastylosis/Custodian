@@ -32,8 +32,12 @@ type Stats struct {
 	ReclaimedBytes          int64
 	ProbableBytes           int64
 	RejectedBytes           int64
-	LastSync                *Run // most recent full/incremental run
-	LastScan                *Run // most recent scan run
+	// CutMarks counts files marked as cuts; CutMarksUnanswered those whose
+	// marking answer is no longer on file, which only `groups complete` lifts.
+	CutMarks           int
+	CutMarksUnanswered int
+	LastSync           *Run // most recent full/incremental run
+	LastScan           *Run // most recent scan run
 }
 
 // Stats computes the current library summary from the ledger.
@@ -86,6 +90,15 @@ func (l *Ledger) Stats(ctx context.Context) (Stats, error) {
 		 JOIN candidate_group g ON g.signature = ce.signature AND g.gone_run IS NULL
 		 WHERE ce.kind = 'multifile'`).Scan(&st.GroupsMultifile); err != nil {
 		return Stats{}, fmt.Errorf("ledger: counting multifile candidate_groups: %w", err)
+	}
+
+	if err := l.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(DISTINCT file_key || char(31) || scene_id) FROM cut_suspect),
+		(SELECT COUNT(DISTINCT m.file_key || char(31) || m.scene_id) FROM cut_suspect m
+		 WHERE NOT EXISTS (SELECT 1 FROM canonical c WHERE c.scene_id = m.scene_id AND c.source = m.source
+		   AND (m.origin = '' OR c.origin = m.origin) AND c.duration > 0 AND `+canonicalTrusted+`))`).
+		Scan(&st.CutMarks, &st.CutMarksUnanswered); err != nil {
+		return Stats{}, fmt.Errorf("ledger: counting cut marks: %w", err)
 	}
 
 	lastSync, err := l.LastRunOfKind(ctx, "full", "incremental")

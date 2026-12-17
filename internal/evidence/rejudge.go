@@ -801,25 +801,21 @@ func MarkScenes(ctx context.Context, l *ledger.Ledger, runID int64) error {
 	if err != nil {
 		return fmt.Errorf("evidence: %w", err)
 	}
-	canons, err := l.Canonicals(ctx, ids)
+	canons, files, err := measured(ctx, l, ids)
 	if err != nil {
-		return fmt.Errorf("evidence: %w", err)
-	}
-	canons = usableCanonicals(canons)
-	files, err := l.PrimaryFiles(ctx, ids)
-	if err != nil {
-		return fmt.Errorf("evidence: %w", err)
+		return err
 	}
 	for _, id := range ids {
 		f, ok := files[id]
 		if !ok || f.Duration <= 0 {
 			continue
 		}
+		// A mark seeded at upgrade names no endpoint, so no answer can show it
+		// is that endpoint's; it stays until `groups complete`.
 		for _, c := range canons[id] {
 			switch classify(f.Duration, c.Duration, DefaultTrimmed) {
 			case classShorter:
-				err = l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Canon: c.Duration,
-					Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", f.Duration, c.Duration, orUnknown(c.Source))}, runID)
+				err = markFrom(ctx, l, id, f.Duration, c, "", runID)
 			case classMatch:
 				err = l.ClearCutFrom(ctx, id, c.Source, c.Origin)
 			}
@@ -828,7 +824,72 @@ func MarkScenes(ctx context.Context, l *ledger.Ledger, runID int64) error {
 			}
 		}
 	}
+	return markAcrossGroups(ctx, l, canons, files, runID)
+}
+
+// markAcrossGroups measures each copy in a group plan can act on against
+// every copy's answers too: those groups are tied by a stash_id, a settled
+// conflict or the operator, so a runtime one copy has is the scene's, and a
+// copy with none of its own could otherwise never be found short. It only
+// marks; it runs after the per-scene pass, so its marks stand.
+func markAcrossGroups(ctx context.Context, l *ledger.Ledger, canons map[string][]ledger.Canonical, files map[string]ledger.PrimaryFile, runID int64) error {
+	for _, v := range []string{Certain, ledger.VerdictPartial, ledger.VerdictQuarantined} {
+		groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
+		if err != nil {
+			return fmt.Errorf("evidence: %w", err)
+		}
+		for _, g := range groups {
+			for _, id := range g.SceneIDs {
+				f, ok := files[id]
+				if !ok || f.Duration <= 0 {
+					continue
+				}
+				for _, other := range g.SceneIDs {
+					if other == id {
+						continue
+					}
+					for _, c := range canons[other] {
+						if classify(f.Duration, c.Duration, DefaultTrimmed) == classShorter {
+							if err := markFrom(ctx, l, id, f.Duration, c, " of scene "+other, runID); err != nil {
+								return fmt.Errorf("evidence: %w", err)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func markFrom(ctx context.Context, l *ledger.Ledger, id string, actual float64, c ledger.Canonical, whose string, runID int64) error {
+	return l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Canon: c.Duration,
+		Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s%s)", actual, c.Duration, orUnknown(c.Source), whose)}, runID)
+}
+
+// measured reads the usable canonicals and primary files of ids in chunks,
+// below SQLite's limit on bound variables.
+func measured(ctx context.Context, l *ledger.Ledger, ids []string) (map[string][]ledger.Canonical, map[string]ledger.PrimaryFile, error) {
+	canons := map[string][]ledger.Canonical{}
+	files := map[string]ledger.PrimaryFile{}
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(start+500, len(ids))]
+		c, err := l.Canonicals(ctx, chunk)
+		if err != nil {
+			return nil, nil, fmt.Errorf("evidence: %w", err)
+		}
+		for k, v := range usableCanonicals(c) {
+			canons[k] = v
+		}
+		f, err := l.PrimaryFiles(ctx, chunk)
+		if err != nil {
+			return nil, nil, fmt.Errorf("evidence: %w", err)
+		}
+		for k, v := range f {
+			files[k] = v
+		}
+	}
+	return canons, files, nil
 }
 
 // awaitingCap keeps a group out of `certain` while one of its scenes has an

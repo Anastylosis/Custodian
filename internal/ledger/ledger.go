@@ -21,7 +21,7 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 10
+const currentSchemaVersion = 11
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
@@ -147,9 +147,16 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 		}
 	}
 
-	if current < 10 {
-		if err := l.seedCuts(ctx); err != nil {
+	if current < 11 {
+		// Builds before this one stamped v10 with other cut_suspect shapes.
+		rebuilt, err := l.rebuildCutTable(ctx)
+		if err != nil {
 			return err
+		}
+		if current < 10 || rebuilt {
+			if err := l.seedCuts(ctx); err != nil {
+				return err
+			}
 		}
 	}
 

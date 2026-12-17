@@ -425,15 +425,21 @@ so it survives rescans, rejudges, answers going stale or withdrawn, a new
 copy joining the group, and every `groups` ruling: `plan` leaves the file out
 of the keeper choice (and chooses none if no other copy is left), and `apply`
 and `prune` refuse a stored keeper that has been marked since. `scan`,
-`rejudge`, `apply` and `prune` all measure every file in a group against each
-runtime on file for its scene, however far the group itself could be judged,
-always at the default trimmed line. Each answer marks for itself: a file short
+`rejudge`, `plan`, `apply` and `prune` all measure every file in a group
+against each runtime on file for its scene, however far the group itself
+could be judged, always at the default trimmed line — and, in a group `plan`
+can act on (`certain`, `partial`, quarantined), against every other copy's
+runtimes too, so a copy with no runtime of its own is still measured. Dry runs
+do this as well: it writes the marks to the ledger, nothing to Stash. Each answer marks for itself: a file short
 of a stash-box entry stays marked until that entry, answering again, shows it
 complete — never because the entry went away, because another source is more
 lenient, or because of a looser `--trimmed-*` on the command line. A marked file can still
-be quarantined as a loser. If you have checked the file and the runtime is
-what is wrong, `custodian groups complete <scene-id>` lifts the mark and keeps
-it off that file; it needs the file's oshash, so it cannot cover a later file.
+be quarantined as a loser. Marks carried over from before this rule name no
+endpoint and are never lifted automatically. `status` counts the marks, and
+those whose answer is no longer on file; if you have checked such a file and
+the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
+mark and keeps it off that file. It needs the file's oshash, so it cannot cover
+a later file.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
