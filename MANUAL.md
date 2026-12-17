@@ -443,10 +443,14 @@ the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
 mark and keeps it off that file. It needs the file's oshash, so it cannot cover
 a later file; `--undo` withdraws it and puts back the marks it lifted. A file
 Stash never probed (no duration) is marked against any runtime on file, and
-is not kept while another copy has a duration. `apply` and `prune` also hold
-the keeper's file as Stash has it now to the group's runtimes, so a probe since
-the last `sync` is not missed. `plan` refuses `--verdict quarantined` and
-`reclaimed`: those groups' keepers are what `prune` and `undo` read.
+is not kept while another copy has a duration; copies with no duration are
+never called alike, so such a group is `conflicted` at scan. `apply` and
+`prune` also read every copy as Stash has it now: a copy with no duration
+holds the group until Stash probes it, and a keeper shorter than a runtime on
+file or than another copy (at the trimmed line) is refused unless that file
+was marked `groups complete`. `plan` refuses `--verdict quarantined` and
+`reclaimed`, and leaves such groups alone under any other filter: their
+keepers are what `prune` and `undo` read.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
@@ -764,9 +768,13 @@ shares, and symbols such as emoji, are stripped either way.
 has moved it. Its subtitles are noted as pending before the video moves, and
 cleared as each one follows; one that cannot move (a permission, a share gone
 for a moment) stays pending, and every later `file` run — with `--commit`,
-even one with no video to move — brings it beside wherever its video is then.
-One that has vanished, or whose place beside the video is taken, is reported
-and dropped. The dry run lists what is pending.
+even one with no video to move, after a `YES` — brings it beside wherever its
+video is then. It waits while the video is not at the ledger's path with the
+ledger's size (a share not mounted, a file moved since: run `custodian sync`),
+and while the subtitle's folder lists nothing. One that has vanished from a
+folder that still lists files, or whose place beside the video is taken, is
+reported and dropped, as is one whose file has left the library. The dry run
+lists what is pending.
 
 A file the ledger still has at an old path but that already sits at its
 target under exactly that name (and size, where both are known), and no other
@@ -1530,7 +1538,9 @@ in a single call. Dry runs apply the same rules, so the place to find out is
 before `--commit`.
 
 Fix the mount, the connection or `path_map`, confirm with `custodian doctor`,
-and run the command again: it picks up where the stop left it.
+and run the command again: it picks up where the stop left it. For `file`,
+if files were moved outside custodian (or by an older build that kept their
+old path), run `custodian sync --full` first.
 
 After a run that moved subtitles, run a Stash scan over the affected folders
 so the captions are re-attached.

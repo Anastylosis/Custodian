@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -419,9 +420,6 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if reason, err := cutKeeperReason(ctx, a.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {
 		return out, reason, err
 	}
-	if reason, err := liveShortReason(ctx, a.l, keeper, g.SceneIDs); err != nil || reason != "" {
-		return out, reason, err
-	}
 	out.keeper = keeper
 
 	for _, id := range g.SceneIDs {
@@ -449,6 +447,17 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	}
 	if !signatureMatches(g.Signature, out.scenes()) {
 		return freshGroup{}, staleSignatureReason, nil
+	}
+	others := map[string]float64{}
+	for _, s := range out.losers {
+		if pf := s.PrimaryFile(); pf != nil {
+			others[s.ID] = pf.Duration
+		} else {
+			others[s.ID] = 0
+		}
+	}
+	if reason, err := liveShortReason(ctx, a.l, keeper, g.SceneIDs, others, ""); err != nil || reason != "" {
+		return freshGroup{}, reason, err
 	}
 	return out, "", nil
 }
@@ -1432,30 +1441,56 @@ func cutKeeperReason(ctx context.Context, l *ledger.Ledger, keeper string, scene
 }
 
 // liveShortReason holds the keeper's file as Stash has it now — the ledger's
-// duration can be older than a probe — to the group's runtimes on file: a
-// file with no duration, or shorter than one at the default trimmed line, is
-// not kept.
-func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene, sceneIDs []string) (string, error) {
+// duration can be older than a probe — to the group's runtimes on file and to
+// the other copies as Stash has them (scene id → duration): a copy with no
+// duration cannot be compared, and a keeper shorter than a runtime or a copy at
+// the default trimmed line is not kept, unless the operator marked that file
+// complete.
+func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene, sceneIDs []string, others map[string]float64, undoSig string) (string, error) {
+	var d float64
+	var oshash string
+	if pf := keeper.PrimaryFile(); pf != nil {
+		d = pf.Duration
+		oshash, _ = pf.Fingerprint("oshash")
+	}
+	if d <= 0 {
+		return fmt.Sprintf("keeper %s's file has no duration in Stash, so it cannot be compared with its group — let Stash probe it%s", keeper.ID, wayOut(undoSig)), nil
+	}
+	ids := slices.Sorted(maps.Keys(others))
+	for _, id := range ids {
+		if others[id] <= 0 {
+			return fmt.Sprintf("scene %s's file has no duration in Stash, so keeper %s cannot be compared with it — let Stash probe it%s", id, keeper.ID, wayOut(undoSig)), nil
+		}
+	}
+	complete, err := l.CompleteFor(ctx, oshash, keeper.ID)
+	if err != nil || complete {
+		return "", err
+	}
+	short := func(canon float64) bool { return d < canon-math.Min(0.05*canon, 90) }
 	canons, err := l.Canonicals(ctx, sceneIDs)
 	if err != nil {
 		return "", err
 	}
-	var d float64
-	if pf := keeper.PrimaryFile(); pf != nil {
-		d = pf.Duration
-	}
-	for _, rows := range canons {
-		for _, c := range rows {
-			if c.Duration <= 0 {
-				continue
-			}
-			if d <= 0 {
-				return fmt.Sprintf("keeper %s's file has no duration in Stash, so it cannot be held to the %.0fs runtime on file — let Stash probe it", keeper.ID, c.Duration), nil
-			}
-			if d < c.Duration-math.Min(0.05*c.Duration, 90) {
-				return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs runtime on file (%s) — run `custodian sync`, then `custodian plan`", keeper.ID, d, c.Duration, c.Source), nil
+	for _, id := range slices.Sorted(maps.Keys(canons)) {
+		for _, c := range canons[id] {
+			if c.Duration > 0 && short(c.Duration) {
+				return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs runtime on file (%s)%s", keeper.ID, d, c.Duration, c.Source, wayOut(undoSig)), nil
 			}
 		}
 	}
+	for _, id := range ids {
+		if short(others[id]) {
+			return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of scene %s's %.0fs%s", keeper.ID, d, id, others[id], wayOut(undoSig)), nil
+		}
+	}
 	return "", nil
+}
+
+// wayOut is the next step after a refusal: before apply, sync and plan again;
+// after it, undo — plan leaves an applied group alone.
+func wayOut(undoSig string) string {
+	if undoSig != "" {
+		return " — its losers are not deleted; `custodian undo " + undoSig + "` returns them (or `custodian groups complete` if the keeper is whole)"
+	}
+	return " — run `custodian sync`, then `custodian plan` (or `custodian groups complete` if the keeper is whole)"
 }

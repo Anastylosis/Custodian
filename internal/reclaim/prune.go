@@ -105,6 +105,8 @@ type PruneLoser struct {
 	FileID  string
 	Path    string
 	Bytes   int64
+	// Duration is the file's as Stash has it now.
+	Duration float64
 }
 
 // Counts summarises a PruneReport: groups reclaimed, skipped, failed, and the
@@ -373,15 +375,6 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			"keeper %s's file has changed since apply (it is not one of the files this group was judged on) — its losers are not deleted; check the keeper, then `custodian undo %s` returns them", g.Keeper, g.Signature)
 		return pg
 	}
-	if reason, err := liveShortReason(ctx, p.l, keeper, g.SceneIDs); err != nil || reason != "" {
-		pg.Skipped, pg.Reason = true, reason
-		if err != nil {
-			pg.Reason = err.Error()
-		} else {
-			pg.Reason += "; its losers are not deleted"
-		}
-		return pg
-	}
 	if reason, err := cutKeeperReason(ctx, p.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {
 		pg.Skipped, pg.Reason = true, reason
 		if err != nil {
@@ -401,6 +394,16 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	gone, reason := p.collectLosers(ctx, g, rows, &pg)
 	if reason == "" {
 		reason = p.collectLeftovers(ctx, g, keeper, gone, rows, &pg)
+	}
+	if reason == "" {
+		others := map[string]float64{}
+		for _, lo := range pg.Losers {
+			others[lo.SceneID] = lo.Duration
+		}
+		var err error
+		if reason, err = liveShortReason(ctx, p.l, keeper, g.SceneIDs, others, g.Signature); err != nil {
+			reason = err.Error()
+		}
 	}
 	if reason != "" {
 		pg.Skipped, pg.Reason = true, reason
@@ -487,7 +490,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledge
 				id, p.opts.Tag, pf.Path, p.opts.QuarantineDir)
 		}
 		pg.Losers = append(pg.Losers, PruneLoser{
-			SceneID: id, FileID: pf.ID, Path: pf.Path, Bytes: pf.Size,
+			SceneID: id, FileID: pf.ID, Path: pf.Path, Bytes: pf.Size, Duration: pf.Duration,
 		})
 		pg.Bytes += pf.Size
 	}

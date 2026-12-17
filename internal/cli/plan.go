@@ -112,6 +112,9 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 		if len(groups[i].SceneIDs) < 2 {
 			continue // a multifile group: scan already chose the file to keep
 		}
+		if v := groups[i].Verdict; v == ledger.VerdictQuarantined || v == ledger.VerdictReclaimed {
+			continue // acted on: its keeper is what prune and undo read
+		}
 		gr := rules
 		cuts, err := l.CutScenes(ctx, groups[i].SceneIDs)
 		if err != nil {

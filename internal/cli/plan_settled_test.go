@@ -34,8 +34,11 @@ func TestPlanLeavesAQuarantinedGroupAlone(t *testing.T) {
 	files, _ := l.PrimaryFiles(ctx, allSceneIDs(groups))
 	cfg := &config.Config{}
 	cfg.Quarantine.Dir = "/data/_q"
-	if _, _, err := choose(ctx, l, groups, files, cfg); !errors.Is(err, ledger.ErrSettledGroup) {
-		t.Fatalf("choose = %v, want the settled group refused", err)
+	if _, _, err := choose(ctx, l, groups, files, cfg); err != nil {
+		t.Fatalf("choose: %v", err)
+	}
+	if err := l.SetChoice(ctx, "sig1", "2", []string{"1"}, nil); !errors.Is(err, ledger.ErrSettledGroup) {
+		t.Errorf("SetChoice on a quarantined group = %v, want ErrSettledGroup", err)
 	}
 	re, _ := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictQuarantined})
 	t.Logf("after plan --verdict quarantined: keeper=%q steps=%+v", re[0].Keeper, re[0].Steps)

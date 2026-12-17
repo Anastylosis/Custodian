@@ -125,6 +125,10 @@ func (p Policy) durationConflict(g *Group) (conflicted bool, worstDetail string)
 		if !ok {
 			continue
 		}
+		if a <= 0 || b <= 0 {
+			// Never probed: no measure can call the copies alike.
+			return true, "a copy has no duration (never probed): " + e.Detail
+		}
 		longest := math.Max(a, b)
 		spread := math.Abs(a - b)
 		limit := math.Min(p.Tolerance.Percent*longest, p.Tolerance.Seconds)

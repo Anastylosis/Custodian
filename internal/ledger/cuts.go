@@ -294,3 +294,14 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
 	}
 	return true, tx.Commit()
 }
+
+// CompleteFor reports whether the operator marked the file with this oshash
+// complete for the scene — read against the file as Stash has it now, so a
+// file swapped in since is not covered.
+func (l *Ledger) CompleteFor(ctx context.Context, oshash, sceneID string) (bool, error) {
+	if oshash == "" {
+		return false, nil
+	}
+	_, ok, err := l.GetDecision(ctx, "complete:"+oshash+":"+sceneID)
+	return ok, err
+}

@@ -567,7 +567,7 @@ func scene(id, path string, size int64, opts ...func(*stash.Scene)) stash.Scene 
 		ID: id,
 		Files: []stash.File{{
 			ID: "f" + id, Basename: baseOf(path), Path: path, Size: size,
-			Width: 1920, Height: 1080,
+			Width: 1920, Height: 1080, Duration: 1800,
 		}},
 	}
 	for _, o := range opts {
