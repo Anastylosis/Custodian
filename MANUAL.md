@@ -395,8 +395,9 @@ A `partial` or `mistag` whose canonical runtimes no longer count — a
 `stash_id` corrected in Stash, an answer a source withdrew, a stash-box that
 no longer says two entries are one scene — has nothing left under it. It goes
 back to `conflicted` (or to `rejected`, when that is what `scan` had made of
-it) and is counted on its own line, rather than staying plannable; the next
-`scan` judges it from scratch.
+it) and is counted on its own line, rather than staying plannable. A `canon`
+that fetches every scene's answer again, then `rejudge`, judges it again;
+where a scene gets no answer, the next `scan` judges it from scratch.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

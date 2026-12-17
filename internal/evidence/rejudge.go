@@ -213,7 +213,7 @@ func revert(was string, g ledger.Group, base string) (verdict, reason string, ev
 		detail, _ := stashIDConflictReason(&g)
 		return Rejected, detail, nil
 	}
-	return Conflicted, "canonical runtime no longer on file for every scene — was " + was + "; run `custodian canon`, then `custodian rejudge`", nil
+	return Conflicted, "canonical runtime no longer on file for every scene — was " + was + "; run `custodian canon`, then `custodian rejudge` (or `scan` if canon finds nothing)", nil
 }
 
 // standingReason keeps the reason a group already has when a canonical
