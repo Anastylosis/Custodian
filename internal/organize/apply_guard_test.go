@@ -144,6 +144,32 @@ func TestExecuteStillMovesAVideoWhoseFolderCannotBeRead(t *testing.T) {
 	}
 }
 
+// Many videos in one unreadable folder are one failure, not a backend gone:
+// the run must not stop there, or every rerun would stop at the same folder.
+func TestExecuteKeepsGoingThroughOneUnreadableFolderOfManyVideos(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := &errDirFS{Mem: vfs.NewMem("/locked/a.mp4", "/locked/b.mp4", "/locked/c.mp4", "/locked/d.mp4"),
+		dir: "/locked", err: errors.New("permission denied")}
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatalf("pathmap.New: %v", err)
+	}
+	mover, err := sidecar.NewMover(fs, mp, nil)
+	if err != nil {
+		t.Fatalf("NewMover: %v", err)
+	}
+
+	report, err := Execute(context.Background(), client, l,
+		manyPlan("/locked/a.mp4", "/locked/b.mp4", "/locked/c.mp4", "/locked/d.mp4"), mover, Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := movedIDs(f); got != "f1,f2,f3,f4" || report.Stopped != "" {
+		t.Fatalf("moved %q, stopped %q; want all four moved and no stop", got, report.Stopped)
+	}
+}
+
 // The dry-run preview walks the same paths; over a dead connection it must
 // say so once, not once per file.
 func TestPreviewSidecarsStopsAtADeadBackend(t *testing.T) {

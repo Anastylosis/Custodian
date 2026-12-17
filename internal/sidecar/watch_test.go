@@ -26,8 +26,13 @@ func TestWatch(t *testing.T) {
 		{"an ordinary error is noted, not acted on", []step{
 			{ordinary, false, false}, {ordinary, false, false}, {nil, false, false}, {ordinary, false, false},
 		}},
-		{"three ordinary errors in a row are a backend gone", []step{
-			{ordinary, false, false}, {ordinary, false, false}, {ordinary, true, true},
+		{"one unreadable folder never stops the run", []step{
+			{ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false},
+		}},
+		{"three folders failing in a row are a backend gone", []step{
+			{errors.New("list /lib/a: input/output error"), false, false},
+			{errors.New("list /lib/b: input/output error"), false, false},
+			{errors.New("list /lib/c: input/output error"), true, true},
 		}},
 		{"a dead backend stops the run at once", []step{{nil, false, false}, {down, true, true}}},
 		{"one stale path skips that video only", []step{{notVisible, true, false}, {nil, false, false}}},

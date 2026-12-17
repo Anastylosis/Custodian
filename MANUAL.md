@@ -1421,7 +1421,7 @@ and what they do about a failure depends on what it says:
 | What the look reports | What happens to that video | What happens to the run |
 |---|---|---|
 | One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
-| Three videos **in a row** cannot be looked beside | the third is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there |
+| Three different folders **in a row** cannot be read | the third video is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there |
 | The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
 | Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |
 | The **backend is gone** (the SSH connection dropped, the Stash plugin stopped answering) | left as it was | **stops** before the next video |
