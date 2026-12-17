@@ -566,7 +566,7 @@ mutation log is untouched. Re-run with --commit to act on this plan.
 | `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
 | `--quarantine-dir PATH` | `quarantine.dir` | where losers' files go, in the server's path notation |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
-| `--limit N` | 0 | cap how many groups are acted on; held groups do not count |
+| `--limit N` | 0 | cap how many groups are quarantined from, scene and multifile groups together; held groups do not count; mistag tagging is capped at N on its own |
 
 The quarantine directory is flat, so a loser keeps its own filename there only
 while no other file in it has the same name **without the extension**,

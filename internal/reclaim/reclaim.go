@@ -226,7 +226,7 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 		}
 		rep.Groups = append(rep.Groups, gr)
 	}
-	acted = 0
+	// One budget for both: --limit N quarantines from at most N groups.
 	for i, g := range multifiles {
 		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
