@@ -12,6 +12,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -167,7 +168,7 @@ func atTarget(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Ent
 // subtitles nothing could then follow.
 //
 // mover may be nil, which disables sidecar handling entirely.
-func Execute(ctx context.Context, client *stash.Client, l *ledger.Ledger, plan *ApplyPlan, mover *sidecar.Mover, opts Options) (*ApplyReport, error) {
+func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *ApplyPlan, mover *sidecar.Mover, opts Options) (*ApplyReport, error) {
 	if client == nil || l == nil || plan == nil {
 		return nil, errors.New("organize.Execute: nil dependency")
 	}
@@ -219,7 +220,7 @@ func Execute(ctx context.Context, client *stash.Client, l *ledger.Ledger, plan *
 
 // applier carries the state one Execute call shares across entries.
 type applier struct {
-	client *stash.Client
+	client server.Server
 	l      *ledger.Ledger
 	mover  *sidecar.Mover
 	commit bool

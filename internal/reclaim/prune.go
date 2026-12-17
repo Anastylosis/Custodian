@@ -11,6 +11,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -232,7 +233,7 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 // group older than Age whose losers still carry the tag, merge them into the
 // keeper — which carries their play history across — and delete their files.
 // A loser someone un-tagged has been rescued, and its group is left alone.
-func Prune(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts PruneOptions) (PruneReport, error) {
+func Prune(ctx context.Context, client server.Server, l *ledger.Ledger, opts PruneOptions) (PruneReport, error) {
 	if client == nil || l == nil {
 		return PruneReport{}, errors.New("reclaim: a Stash client and a ledger are both required")
 	}
@@ -266,7 +267,7 @@ func Prune(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Pru
 }
 
 type pruner struct {
-	client *stash.Client
+	client server.Server
 	l      *ledger.Ledger
 	opts   PruneOptions
 	runID  int64

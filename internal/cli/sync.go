@@ -9,6 +9,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/mirror"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
 )
@@ -106,15 +107,15 @@ func newStashClient(cfg *config.Config) *stash.Client {
 // caller MUST defer.
 // loadLedgerAndClient opens the ledger for a command that may write it, under
 // the run lock; loadLedgerForReading opens it without.
-func loadLedgerAndClient(ledgerOverride string) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
+func loadLedgerAndClient(ledgerOverride string) (*config.Config, *ledger.Ledger, server.Server, func(), error) {
 	return openLedgerAndClient(ledgerOverride, true)
 }
 
-func loadLedgerForReading(ledgerOverride string) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
+func loadLedgerForReading(ledgerOverride string) (*config.Config, *ledger.Ledger, server.Server, func(), error) {
 	return openLedgerAndClient(ledgerOverride, false)
 }
 
-func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
+func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *ledger.Ledger, server.Server, func(), error) {
 	cfgPath := flagConfigPath
 	if cfgPath == "" {
 		cfgPath = config.DefaultConfigPath()

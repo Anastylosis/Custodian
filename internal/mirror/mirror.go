@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -76,7 +77,7 @@ type Report struct {
 // failing. Such a run keeps its upserts, but "not seen" does not mean "gone"
 // — it tombstones nothing — and it does not move the high-water mark past a
 // scene it may have skipped.
-func Sync(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
+func Sync(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
 	start := time.Now()
 	perPage := opts.PerPage
 	if perPage <= 0 {
@@ -312,7 +313,7 @@ func (t *tally) reconcile() error {
 
 // syncPages pages through every scene matching filter, upserting each page
 // in its own ledger transaction and adding it to seen.
-func syncPages(ctx context.Context, client *stash.Client, l *ledger.Ledger, runID int64,
+func syncPages(ctx context.Context, client server.Server, l *ledger.Ledger, runID int64,
 	filter stash.SceneFilter, perPage int, progress func(done, total int), seen *tally) error {
 	for page := 1; ; page++ {
 		records, total, err := client.FindScenes(ctx, filter, page, perPage)

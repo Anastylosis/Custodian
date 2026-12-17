@@ -10,9 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	stash "github.com/Anastylosis/stash-go"
-
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
@@ -28,13 +27,13 @@ var ErrAccessOff = errors.New("sidecars.access is off")
 type Option func(*options)
 
 type options struct {
-	stash *stash.Client
+	stash server.Server
 	lazy  bool
 }
 
 // WithStash hands over the Stash client the run already holds, for a backend
 // that reaches the files through Stash itself rather than beside it.
-func WithStash(c *stash.Client) Option {
+func WithStash(c server.Server) Option {
 	return func(o *options) { o.stash = c }
 }
 
@@ -68,7 +67,7 @@ var dialSSH = func(ctx context.Context, c vfs.SSHConfig) (vfs.FS, error) {
 // dialSSH, it is a variable so tests can hand the dispatcher a fake Runner —
 // one backed by a real fsplugin.Handler over a temp directory, or a scripted
 // one — without a Stash connection to dial through.
-var newExecuteRunner = func(c *stash.Client) stashfs.Runner {
+var newExecuteRunner = func(c server.Server) stashfs.Runner {
 	if c == nil {
 		return nil // not a nil *Client inside a non-nil Runner
 	}

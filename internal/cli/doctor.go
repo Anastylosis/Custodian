@@ -13,6 +13,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/doctor"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/stashfs"
 	stash "github.com/Anastylosis/stash-go"
@@ -150,7 +151,7 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 // runDoctorGenerate is `custodian doctor --generate-phashes`: collects the
 // scene ids of live files with no phash and, in commit mode, sends them
 // through Stash's generate task.
-func runDoctorGenerate(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, client *stash.Client) error {
+func runDoctorGenerate(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, client server.Server) error {
 	out := cmd.OutOrStdout()
 
 	if !flagDoctorCommit {
@@ -231,7 +232,7 @@ func formatGenerateReport(rep doctor.GenerateReport) string {
 // number of failures. client is only used by sidecars.access: stash, to talk
 // to the custodian-fs plugin and to open the backend built on it — the local
 // and ssh backends never see it.
-func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client *stash.Client) int {
+func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client server.Server) int {
 	out := cmd.OutOrStdout()
 
 	if !cfg.Sidecars.Enabled {
@@ -300,7 +301,7 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 // one that answered a different protocol generation than this custodian
 // speaks — two different fixes, and both would otherwise show up only as
 // "library: cannot be opened" once the sample-path check below got to them.
-func doctorStashPlugin(ctx context.Context, out io.Writer, client *stash.Client) int {
+func doctorStashPlugin(ctx context.Context, out io.Writer, client server.Server) int {
 	fs := stashfs.New(client, stashfs.DefaultPluginID)
 	info, err := fs.Probe(ctx)
 	switch {

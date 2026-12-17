@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	stash "github.com/Anastylosis/stash-go"
-
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
@@ -52,7 +51,7 @@ func localDirCandidate(p string) (string, bool) {
 // not to touch the library's files, and a command whose whole job is to do so
 // has nothing it may do; reading this machine's disk instead would look for a
 // NAS's folders where they are not.
-func openLibraryFS(ctx context.Context, cfg *config.Config, client *stash.Client) (vfs.FS, func(), error) {
+func openLibraryFS(ctx context.Context, cfg *config.Config, client server.Server) (vfs.FS, func(), error) {
 	fs, cleanup, err := sidecar.OpenFS(ctx, cfg, sidecar.WithStash(client))
 	if errors.Is(err, sidecar.ErrAccessOff) {
 		return nil, cleanup, fmt.Errorf("%w, and this command has to reach the library's files — set it to auto, local, ssh or stash", err)

@@ -23,6 +23,7 @@ import (
 	keeperpkg "github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -96,7 +97,7 @@ func DefaultBackupDir() string {
 // that `plan` has chosen a keeper for, and tags every scene in a live
 // `mistag` group, in the order REBUILD.md §4.4 lays down. Without
 // Options.Commit it computes and reports the whole plan and sends nothing.
-func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
+func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
 	if client == nil || l == nil {
 		return Report{}, errors.New("reclaim: a Stash client and a ledger are both required")
 	}
@@ -155,7 +156,7 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 // under, the tags it ensured once, and the quarantine names already claimed —
 // by this run and by every one before it.
 type applier struct {
-	client      *stash.Client
+	client      server.Server
 	l           *ledger.Ledger
 	opts        Options
 	runID       int64
@@ -717,7 +718,7 @@ func (a *applier) ownTags(ctx context.Context) (*ownTags, error) {
 }
 
 // tagID finds a tag by name, else by alias; "" when there is none.
-func tagID(ctx context.Context, c *stash.Client, name string) (string, error) {
+func tagID(ctx context.Context, c server.Server, name string) (string, error) {
 	id, found, err := c.FindTag(ctx, name)
 	if err == nil && !found {
 		id, _, err = c.FindTagByAlias(ctx, name)

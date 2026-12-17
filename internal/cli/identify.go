@@ -9,7 +9,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/identify"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/mirror"
-	stash "github.com/Anastylosis/stash-go"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -121,7 +121,7 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 // resolveIdentifyEndpoint picks the stash-box for --via stash-box:
 // --endpoint, then sources.stash_box_endpoint, then the server's only
 // configured stash-box — the same fallback canon.go's stashBoxSource uses.
-func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client *stash.Client) (string, error) {
+func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client server.Server) (string, error) {
 	if endpoint := pick(flagIdentifyEndpoint, cfg.Sources.StashBoxEndpoint); endpoint != "" {
 		return endpoint, nil
 	}

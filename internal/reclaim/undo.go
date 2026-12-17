@@ -11,6 +11,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -268,7 +269,7 @@ func writeMultifileUndo(b *strings.Builder, g MultifileUndoReport, dryRun bool) 
 // rows the log actually holds rather than the ones a finished apply would have
 // left: a group apply broke off part-way is undone as far as it was done.
 // Dry-run default.
-func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts UndoOptions) (UndoReport, error) {
+func Undo(ctx context.Context, client server.Server, l *ledger.Ledger, opts UndoOptions) (UndoReport, error) {
 	if client == nil || l == nil {
 		return UndoReport{}, errors.New("reclaim: a Stash client and a ledger are both required")
 	}
@@ -369,7 +370,7 @@ func mutationHistory(ctx context.Context, l *ledger.Ledger) ([]ledger.Mutation, 
 // undoer carries the state one Undo run accumulates: the run it logs under
 // and the quarantine tag id it has already resolved.
 type undoer struct {
-	client *stash.Client
+	client server.Server
 	l      *ledger.Ledger
 	opts   UndoOptions
 	runID  int64

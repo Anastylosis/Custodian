@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -136,7 +137,7 @@ type Report struct {
 // Identify runs one route and, with Options.Commit, acts on what it finds.
 // Without it, every Stash call it makes is read-only: scrapeSceneURL,
 // scrapeMultiScenes, findScene. Nothing is written.
-func Identify(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
+func Identify(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
 	if client == nil || l == nil {
 		return Report{}, fmt.Errorf("identify: a Stash client and a ledger are both required")
 	}
@@ -157,7 +158,7 @@ func Identify(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts 
 	return rep, err
 }
 
-func identifyByURL(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
+func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
 	rep := Report{Via: "url", DryRun: !opts.Commit}
 
 	ids, err := l.ScenesWithURLNoStashID(ctx, opts.Limit)
@@ -216,7 +217,7 @@ func identifyByURL(ctx context.Context, client *stash.Client, l *ledger.Ledger, 
 	return rep, nil
 }
 
-func identifyByStashBox(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {
+func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
 	rep := Report{Via: "stash-box", Endpoint: opts.Endpoint, DryRun: !opts.Commit}
 	if opts.Endpoint == "" {
 		return rep, fmt.Errorf("identify: --via stash-box needs --endpoint")
@@ -315,7 +316,7 @@ func withinTrimmedTolerance(a, b float64) bool {
 // scrapeURLsForScene tries sc's URLs in order and stops at the first one
 // the scraper answers. Errors on individual URLs are recorded but do not
 // stop the walk; a scene with no successful scrape gets scraped == nil.
-func scrapeURLsForScene(ctx context.Context, client *stash.Client, sc *stash.Scene) (URLResult, *stash.ScrapedScene) {
+func scrapeURLsForScene(ctx context.Context, client server.Server, sc *stash.Scene) (URLResult, *stash.ScrapedScene) {
 	res := URLResult{SceneID: sc.ID, Current: scalarsOfScene(sc)}
 	for _, u := range sc.URLs {
 		if u == "" {
@@ -387,7 +388,7 @@ func performerNamesOf(s *stash.ScrapedScene) []string {
 // scrapeSceneURL asks Stash's URL scraper about one URL, read-only. A nil
 // result with no error means the scraper had nothing for this URL, which is
 // the ordinary answer for a page it doesn't recognise, not a failure.
-func scrapeSceneURL(ctx context.Context, client *stash.Client, url string) (*stash.ScrapedScene, error) {
+func scrapeSceneURL(ctx context.Context, client server.Server, url string) (*stash.ScrapedScene, error) {
 	scraped, found, err := client.ScrapeSceneURL(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("identify: %w", err)
@@ -402,7 +403,7 @@ func scrapeSceneURL(ctx context.Context, client *stash.Client, url string) (*sta
 // exactly those scenes, and waits for the job — the identity decision stays
 // Stash's own. In dry-run mode doMutation sends nothing, so the job is
 // never started and rep's job fields stay empty.
-func runIdentifyJob(ctx context.Context, client *stash.Client, l *ledger.Ledger, runID int64, opts Options, sceneIDs []string, rep *Report) {
+func runIdentifyJob(ctx context.Context, client server.Server, l *ledger.Ledger, runID int64, opts Options, sceneIDs []string, rep *Report) {
 	var sources []string
 	if opts.Endpoint != "" {
 		sources = []string{opts.Endpoint}
@@ -432,7 +433,7 @@ func runIdentifyJob(ctx context.Context, client *stash.Client, l *ledger.Ledger,
 }
 
 // waitForJob polls FindJob until the job reaches a terminal state.
-func waitForJob(ctx context.Context, client *stash.Client, jobID string, pollInterval time.Duration) (*stash.Job, error) {
+func waitForJob(ctx context.Context, client server.Server, jobID string, pollInterval time.Duration) (*stash.Job, error) {
 	if pollInterval <= 0 {
 		pollInterval = defaultPollInterval
 	}

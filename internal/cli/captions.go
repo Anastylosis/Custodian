@@ -6,12 +6,11 @@ import (
 	"os"
 	"time"
 
-	stash "github.com/Anastylosis/stash-go"
-
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/subs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
@@ -97,7 +96,7 @@ type captionsEnv struct {
 	dir   string
 }
 
-func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client *stash.Client) (
+func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client server.Server) (
 	env *captionsEnv, cleanup func(), err error,
 ) {
 	out := cmd.OutOrStdout()

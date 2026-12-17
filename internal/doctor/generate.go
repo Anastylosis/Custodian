@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -51,7 +52,7 @@ type GenerateReport struct {
 // never pick these scenes up — they are re-fetched by id instead.
 //
 // A dry run only reports the count and a few sample paths; nothing is sent.
-func GeneratePhashes(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts GenerateOptions) (GenerateReport, error) {
+func GeneratePhashes(ctx context.Context, client server.Server, l *ledger.Ledger, opts GenerateOptions) (GenerateReport, error) {
 	files, err := l.PhashGapScenes(ctx)
 	if err != nil {
 		return GenerateReport{}, err
@@ -117,7 +118,7 @@ func dedupSceneIDs(files []ledger.PhashGapFile) []string {
 // log's own convention, then starts the job. mutID is 0 (never a valid row
 // id) when logging itself failed, so finishGenerateMutation knows not to
 // try to stamp it.
-func startGenerateJob(ctx context.Context, client *stash.Client, l *ledger.Ledger, sceneIDs []string) (jobID string, mutID int64, err error) {
+func startGenerateJob(ctx context.Context, client server.Server, l *ledger.Ledger, sceneIDs []string) (jobID string, mutID int64, err error) {
 	mutID, logErr := l.AppendMutation(ctx, ledger.Mutation{
 		Kind: "generate", Target: fmt.Sprintf("%d scenes", len(sceneIDs)),
 	})
@@ -154,7 +155,7 @@ func finishGenerateMutation(ctx context.Context, l *ledger.Ledger, mutID int64, 
 // calling progress after every poll if set. It polls once immediately
 // before the first wait, so a job that finishes fast is not held up by a
 // full interval.
-func waitForJob(ctx context.Context, client *stash.Client, jobID string, interval time.Duration, progress func(stash.Job)) (*stash.Job, error) {
+func waitForJob(ctx context.Context, client server.Server, jobID string, interval time.Duration, progress func(stash.Job)) (*stash.Job, error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -199,7 +200,7 @@ func pollInterval(d time.Duration) time.Duration {
 // under its own "generate" run — see GeneratePhashes' doc comment for why
 // this can't just be an incremental mirror.Sync. A scene gone from Stash
 // since the job started is simply skipped, not an error.
-func resyncScenes(ctx context.Context, client *stash.Client, l *ledger.Ledger, sceneIDs []string) (int, error) {
+func resyncScenes(ctx context.Context, client server.Server, l *ledger.Ledger, sceneIDs []string) (int, error) {
 	runID, err := l.BeginRun(ctx, "generate", "")
 	if err != nil {
 		return 0, err

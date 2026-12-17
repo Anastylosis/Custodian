@@ -11,7 +11,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/keeper"
-	stash "github.com/Anastylosis/stash-go"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -93,7 +93,7 @@ func runScan(cmd *cobra.Command, _ []string) error {
 // phash is skipped (with a note, not an error) when stash.url isn't
 // configured — every other generator only reads the ledger. An unknown name
 // is also a note rather than a hard failure, so a typo doesn't blank the run.
-func buildGenerators(names []string, cfg *config.Config, client *stash.Client) ([]evidence.Generator, []string) {
+func buildGenerators(names []string, cfg *config.Config, client server.Server) ([]evidence.Generator, []string) {
 	var gens []evidence.Generator
 	var notes []string
 	for _, raw := range names {
@@ -174,7 +174,7 @@ func formatSummary(s evidence.Summary) string {
 
 // phashReachable fails the scan when phash cannot reach Stash: a scan
 // replaces every group, so skipping it would retire the groups it found.
-func phashReachable(ctx context.Context, gens []evidence.Generator, client *stash.Client) error {
+func phashReachable(ctx context.Context, gens []evidence.Generator, client server.Server) error {
 	if client == nil || !slices.ContainsFunc(gens, func(g evidence.Generator) bool { return g.Name() == "phash" }) {
 		return nil
 	}

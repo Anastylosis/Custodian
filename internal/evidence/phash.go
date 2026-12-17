@@ -5,14 +5,14 @@ import (
 	"fmt"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
-	stash "github.com/Anastylosis/stash-go"
+	"github.com/Anastylosis/Custodian/internal/server"
 )
 
 // PhashGenerator emits groups from Stash's own findDuplicateScenes — the one
 // generator that reads the live server rather than only the ledger.
 // Read-only: it never writes anything to Stash.
 type PhashGenerator struct {
-	Client       *stash.Client
+	Client       server.Server
 	Distance     int
 	DurationDiff float64
 }

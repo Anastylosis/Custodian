@@ -11,7 +11,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
-	stash "github.com/Anastylosis/stash-go"
+	"github.com/Anastylosis/Custodian/internal/server"
 )
 
 // maxTopDirs caps how many directories PhashGap's report shows, most
@@ -48,7 +48,7 @@ type AgeGap struct {
 // and returns the gap report. Only a ledger query failure is returned as an
 // error; Stash being unreachable is recorded in Age.StashErr so the rest of
 // the report still comes back.
-func Check(ctx context.Context, client *stash.Client, l *ledger.Ledger, cfg *config.Config) (Report, error) {
+func Check(ctx context.Context, client server.Server, l *ledger.Ledger, cfg *config.Config) (Report, error) {
 	var rep Report
 
 	phash, err := l.PhashGap(ctx)
@@ -99,7 +99,7 @@ func Check(ctx context.Context, client *stash.Client, l *ledger.Ledger, cfg *con
 // scene count. A LibraryStats failure is recorded on the result rather than
 // returned, so an unreachable Stash degrades this one finding, not the
 // whole report.
-func ageGap(ctx context.Context, client *stash.Client, l *ledger.Ledger) (AgeGap, error) {
+func ageGap(ctx context.Context, client server.Server, l *ledger.Ledger) (AgeGap, error) {
 	var ag AgeGap
 
 	lastSync, err := l.LastFinishedRunOfKind(ctx, "full", "incremental")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -22,7 +23,7 @@ const stashBoxDelay = 200 * time.Millisecond
 // already carries for this endpoint — anything else returned for that scene
 // is a different candidate the operator hasn't linked, not the canonical.
 type StashBoxSource struct {
-	Client   *stash.Client
+	Client   server.Server
 	Endpoint string
 	// Delay overrides the pause between chunks. Zero uses stashBoxDelay;
 	// set to a negative value in tests to skip the wait entirely.

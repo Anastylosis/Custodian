@@ -8,7 +8,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/canonical"
 	"github.com/Anastylosis/Custodian/internal/config"
-	stash "github.com/Anastylosis/stash-go"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -107,7 +107,7 @@ func splitVerdicts(s string) []string {
 // configured; an empty --source runs every source that a flag or the
 // config makes available, silently skipping the rest. complete: the
 // configured set ran as configured.
-func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Client) (sources []canonical.Source, complete bool, err error) {
+func buildCanonSources(ctx context.Context, cfg *config.Config, client server.Server) (sources []canonical.Source, complete bool, err error) {
 	switch flagCanonSource {
 	case "stash-box":
 		src, err := stashBoxSource(ctx, cfg, client)
@@ -140,7 +140,7 @@ func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Cl
 // several, so no stash-box is part of the configured set.
 var errNoDefaultBox = errors.New("no default stash-box")
 
-func stashBoxSource(ctx context.Context, cfg *config.Config, client *stash.Client) (canonical.StashBoxSource, error) {
+func stashBoxSource(ctx context.Context, cfg *config.Config, client server.Server) (canonical.StashBoxSource, error) {
 	endpoint := pick(flagCanonEndpoint, cfg.Sources.StashBoxEndpoint)
 	if endpoint == "" {
 		boxes, err := client.StashBoxes(ctx)

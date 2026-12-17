@@ -13,6 +13,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/fsplugin"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
@@ -347,7 +348,7 @@ func (p pluginRunner) RunPluginOperation(ctx context.Context, _ string, args map
 func withRunner(t *testing.T, r stashfs.Runner) {
 	t.Helper()
 	prev := newExecuteRunner
-	newExecuteRunner = func(*stash.Client) stashfs.Runner { return r }
+	newExecuteRunner = func(server.Server) stashfs.Runner { return r }
 	t.Cleanup(func() { newExecuteRunner = prev })
 }
 

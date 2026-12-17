@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -19,7 +20,7 @@ import (
 // and a few in any real library do; an empty string is not a name, and
 // letting one into a matching vocabulary is the kind of value that matches
 // everything.
-func CreatorNames(ctx context.Context, client *stash.Client) ([]string, error) {
+func CreatorNames(ctx context.Context, client server.Server) ([]string, error) {
 	const perPage = 1000
 	var out []string
 
