@@ -292,7 +292,9 @@ func TestExecuteKeepsTheOldPathWhenASubtitleFails(t *testing.T) {
 
 type errRenameFS struct{ *vfs.Mem }
 
-func (e *errRenameFS) Rename(context.Context, string, string) error { return errors.New("permission denied") }
+func (e *errRenameFS) Rename(context.Context, string, string) error {
+	return errors.New("permission denied")
+}
 
 // The exact name is found even when a case variant is listed first.
 func TestHasFileFindsTheExactNameBehindACaseVariant(t *testing.T) {

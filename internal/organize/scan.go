@@ -19,7 +19,7 @@ type Entry struct {
 	FileID      string
 	CurrentPath string
 	TargetPath  string
-	Size        int64 // the file's size as the ledger has it, 0 if unknown
+	Size        int64  // the file's size as the ledger has it, 0 if unknown
 	Status      string // move|rename|already_correct|skip_no_metadata|conflict
 	Reason      string
 }

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/text/unicode/norm"
 	"strconv"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/vfs"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ErrVideoNotVisible is returned by Plan when the video it was asked about is
