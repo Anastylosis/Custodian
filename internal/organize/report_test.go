@@ -93,7 +93,7 @@ func TestPrintApplyReportCommitWithFailuresAndNotes(t *testing.T) {
 }
 
 func TestPreviewSidecarsNilMoverOrPlan(t *testing.T) {
-	if n, notes := PreviewSidecars(context.Background(), nil, nil); n != 0 || notes != nil {
+	if n, notes := PreviewSidecars(context.Background(), nil, nil, nil); n != 0 || notes != nil {
 		t.Errorf("nil plan/mover: got (%d, %v)", n, notes)
 	}
 }
@@ -105,7 +105,7 @@ func TestPreviewSidecarsCountsAcrossMovesAndRenames(t *testing.T) {
 		Moves:   []Entry{{CurrentPath: "/incoming/x.mp4", TargetPath: "/data/p/x.mp4"}},
 		Renames: []Entry{{CurrentPath: "/data/a/y.mp4", TargetPath: "/data/a/z.mp4"}},
 	}
-	n, notes := PreviewSidecars(context.Background(), plan, mover)
+	n, notes := PreviewSidecars(context.Background(), plan, mover, nil)
 	if n != 2 || len(notes) != 0 {
 		t.Fatalf("PreviewSidecars = (%d, %v), want (2, nil)", n, notes)
 	}

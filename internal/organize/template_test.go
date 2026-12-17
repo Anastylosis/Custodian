@@ -468,3 +468,13 @@ func TestComputeTargetPathRefusesALostFolderOrName(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeTargetPathNamesAMissingFolderField(t *testing.T) {
+	cfg := defaultCfg()
+	cfg.PathTemplate = "{studio}/{date}_{title}.{ext}"
+	cfg.RequiredFields = nil
+	_, reason := ComputeTargetPath(&stash.Scene{ID: "1", Title: "T", Date: "2024-01-02"}, &stash.File{Basename: "x.mp4", Height: 1080}, cfg)
+	if !strings.Contains(reason, "{studio} is missing") {
+		t.Errorf("reason = %q, want it to name the missing field", reason)
+	}
+}

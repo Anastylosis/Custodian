@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
 	"strconv"
 	"strings"
 
@@ -209,12 +210,12 @@ func (mv *Mover) Visible(ctx context.Context, video string) error {
 	return mv.confirmVisible(ctx, video, pathmap.Join(dirLocal, base))
 }
 
-// HasFile reports whether video is there under exactly that name: listed so,
-// or, when the listing spells it otherwise (a share handing names back in
-// another Unicode normalisation), found by the filesystem. A name differing
-// only in case is another file. Sizes are not compared: a listing reports a
-// symlink's own size.
-func (mv *Mover) HasFile(ctx context.Context, video string) (bool, error) {
+// HasFile reports whether video is there under exactly that name, with the
+// given size (0: unknown): listed so, or, when the listing spells it
+// otherwise (another Unicode normalisation), found by the filesystem. A name
+// differing only in case is another file, and so is one of another size; a
+// symlink's listed size is its own, so it is not compared.
+func (mv *Mover) HasFile(ctx context.Context, video string, size int64) (bool, error) {
 	if mv == nil {
 		return false, nil
 	}
@@ -228,11 +229,13 @@ func (mv *Mover) HasFile(ctx context.Context, video string) (bool, error) {
 		return false, namingDir(err, dirLocal)
 	}
 	for _, e := range entries {
-		switch {
-		case e.IsDir:
-		case e.Name == base:
-			return true, nil
-		case strings.EqualFold(e.Name, base):
+		if !e.IsDir && e.Name == base {
+			return e.Link || size == 0 || e.Size == size, nil
+		}
+	}
+	want := norm.NFC.String(base)
+	for _, e := range entries {
+		if !e.IsDir && strings.EqualFold(norm.NFC.String(e.Name), want) && norm.NFC.String(e.Name) != want {
 			return false, nil
 		}
 	}

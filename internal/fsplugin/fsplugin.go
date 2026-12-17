@@ -93,6 +93,7 @@ type Entry struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
+	Link  bool   `json:"link,omitempty"`
 }
 
 // Response is what every operation answers. A failure is a Response too, not
@@ -264,7 +265,7 @@ func (h *Handler) readDir(ctx context.Context, p string) (Response, error) {
 		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
 			size = fi.Size()
 		}
-		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: size})
+		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: size, Link: e.Type()&os.ModeSymlink != 0})
 	}
 	return Response{Entries: out}, nil
 }

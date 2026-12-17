@@ -197,6 +197,11 @@ func (c *Config) Validate() error {
 	if c.Scan.DurationDiffSeconds < 0 {
 		return fmt.Errorf("config: scan.duration_diff_seconds must be >= 0, got %v", c.Scan.DurationDiffSeconds)
 	}
+	for _, part := range strings.Split(c.Organize.PathTemplate, "/") {
+		if part == ".." {
+			return errors.New("config: organize.path_template must not contain \"..\" — it would file outside base_dir")
+		}
+	}
 	if c.Quarantine.Dir == "" {
 		return errors.New("config: quarantine.dir must not be empty — apply moves losers there")
 	}

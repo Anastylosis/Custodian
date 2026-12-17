@@ -45,6 +45,8 @@ type Entry struct {
 	Name  string
 	IsDir bool
 	Size  int64
+	// Link: the entry is a symlink, so Size is the link's own, not its target's.
+	Link bool
 }
 
 // FS is the minimum filesystem surface needed to relocate sidecar files and

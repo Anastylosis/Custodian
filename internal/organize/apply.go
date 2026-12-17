@@ -42,7 +42,7 @@ func BuildApplyPlan(entries []Entry) *ApplyPlan {
 // library should not stop the caller previewing the video moves. It stops
 // looking where Execute would stop moving, and says so — one note, not one per
 // remaining file over a connection that is gone.
-func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover) (int, []string) {
+func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover, l *ledger.Ledger) (int, []string) {
 	if mover == nil || plan == nil {
 		return 0, nil
 	}
@@ -52,7 +52,7 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover)
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-		if alreadyThere(ctx, mover, nil, e, err) {
+		if alreadyThere(ctx, mover, l, e, err) {
 			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			total += len(left)
 			continue
@@ -118,7 +118,7 @@ func alreadyThere(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e
 			return false
 		}
 	}
-	ok, err := mover.HasFile(ctx, e.TargetPath)
+	ok, err := mover.HasFile(ctx, e.TargetPath, e.Size)
 	return err == nil && ok
 }
 
@@ -220,8 +220,9 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
 			return
 		}
-		a.moveSidecars(ctx, left, report)
-		a.recordPath(ctx, e, report)
+		if a.moveSidecars(ctx, left, report) {
+			a.recordPath(ctx, e, report)
+		}
 		return
 	}
 	if a.watch.Observe(sideErr) {
@@ -251,8 +252,9 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	report.Succeeded++
 	// Recorded last: a run stopped among the subtitles leaves the old path,
 	// so the next one finds the video moved and brings what is left behind.
-	a.moveSidecars(ctx, sideMoves, report)
-	a.recordPath(ctx, e, report)
+	if a.moveSidecars(ctx, sideMoves, report) {
+		a.recordPath(ctx, e, report)
+	}
 }
 
 // recordPath writes a moved file's new path to the ledger, so the next plan
@@ -266,13 +268,16 @@ func (a *applier) recordPath(ctx context.Context, e Entry, report *ApplyReport) 
 	}
 }
 
-func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedMove, report *ApplyReport) {
+// moveSidecars moves the planned sidecars and reports whether every one was
+// settled. A run interrupted or failing among them leaves the old path in the
+// ledger, so the next run finds the video moved and brings the rest.
+func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedMove, report *ApplyReport) bool {
 	if len(sideMoves) == 0 {
-		return
+		return ctx.Err() == nil
 	}
 	if !a.commit {
 		report.SidecarsMoved += len(sideMoves) // dry-run preview only; nothing actually moved
-		return
+		return true
 	}
 
 	res := a.mover.Apply(ctx, sideMoves)
@@ -290,6 +295,7 @@ func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedM
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("FAILED %s → %s: %v", f.Move.SrcStash, f.Move.DstStash, f.Err))
 		a.logSidecar(ctx, f.Move.SrcStash, f.Move.DstStash, false, f.Err.Error())
 	}
+	return len(res.Failed) == 0 && ctx.Err() == nil
 }
 
 func (a *applier) logSidecar(ctx context.Context, from, to string, ok bool, note string) {

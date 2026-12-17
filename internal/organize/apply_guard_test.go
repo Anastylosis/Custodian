@@ -177,7 +177,7 @@ func TestPreviewSidecarsStopsAtADeadBackend(t *testing.T) {
 	fs := vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4")
 	fs.DownAfter = 1
 	n, notes := PreviewSidecars(context.Background(),
-		manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4"), testMover(t, fs))
+		manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4"), testMover(t, fs), nil)
 	if n != 1 {
 		t.Errorf("sidecars = %d, want the 1 found before the backend went down", n)
 	}
@@ -232,7 +232,8 @@ func TestExecuteBringsSubtitlesLeftBehindByAnEarlierRun(t *testing.T) {
 }
 
 // Only the file itself counts as already moved: a name differing in case, or
-// another file of a different size, leaves a missing video missing.
+// another file the ledger knows, leaves a missing video missing (a size check
+// is TestHasFileFindsTheExactNameBehindACaseVariant's).
 func TestExecuteDoesNotTakeAnotherFileForTheMovedOne(t *testing.T) {
 	_, client := newFakeStash(t)
 	l := newTestLedger(t)
@@ -259,5 +260,47 @@ func TestExecuteDoesNotTakeAFileTheLedgerKnowsForTheMovedOne(t *testing.T) {
 	}
 	if report.AlreadyThere != 0 || report.Failed != 1 {
 		t.Errorf("already there %d, failed %d; want the missing video reported missing", report.AlreadyThere, report.Failed)
+	}
+}
+
+// A run whose subtitle moves fail leaves the ledger's old path, so the next
+// run finds the video moved and brings what is left.
+func TestExecuteKeepsTheOldPathWhenASubtitleFails(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/a.mp4", "a.mp4", 1080)}}})
+	fs := &errRenameFS{Mem: vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt")}
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv, err := sidecar.NewMover(fs, mp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Execute(context.Background(), client, l, manyPlan("/incoming/a.mp4"), mv, Options{Commit: true}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	var p string
+	if err := l.DB().QueryRow(`SELECT path FROM file WHERE id = 'f1'`).Scan(&p); err != nil {
+		t.Fatal(err)
+	}
+	if p != "/incoming/a.mp4" {
+		t.Errorf("ledger path = %q, want the old one kept while a subtitle is left behind", p)
+	}
+}
+
+type errRenameFS struct{ *vfs.Mem }
+
+func (e *errRenameFS) Rename(context.Context, string, string) error { return errors.New("permission denied") }
+
+// The exact name is found even when a case variant is listed first.
+func TestHasFileFindsTheExactNameBehindACaseVariant(t *testing.T) {
+	mv := testMover(t, vfs.NewMem("/data/P/x_1080P.mp4", "/data/P/x_1080p.mp4"))
+	if ok, err := mv.HasFile(context.Background(), "/data/P/x_1080p.mp4", 0); err != nil || !ok {
+		t.Errorf("HasFile = %v, %v; want the exact file found", ok, err)
+	}
+	if ok, _ := mv.HasFile(context.Background(), "/data/P/x_1080p.mp4", 999); ok {
+		t.Error("HasFile accepted a file of another size")
 	}
 }

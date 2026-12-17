@@ -52,7 +52,7 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.Organiz
 	if rendered == "" {
 		return "", "template rendered to empty string"
 	}
-	if reason := lostComponent(cfg.PathTemplate, rendered); reason != "" {
+	if reason := lostComponent(cfg.PathTemplate, rendered, vars); reason != "" {
 		return "", reason
 	}
 
@@ -376,7 +376,7 @@ func capComponents(dir string) string {
 // lostComponent catches what sanitising emptied whatever field it came from:
 // a folder that vanished, which would file the scene a level up, or a
 // filename left with no name before its extension.
-func lostComponent(tmpl, rendered string) string {
+func lostComponent(tmpl, rendered string, vars map[string]string) string {
 	folders := func(p string) int {
 		d := path.Dir(p)
 		if d == "." || d == "/" {
@@ -385,6 +385,11 @@ func lostComponent(tmpl, rendered string) string {
 		return strings.Count(strings.Trim(d, "/"), "/") + 1
 	}
 	if folders(rendered) < folders(tmpl) {
+		for key, v := range vars {
+			if v == "" && strings.Contains(path.Dir(tmpl), "{"+key+"}") {
+				return "not fileable: {" + key + "} is missing, and it names a folder in path_template"
+			}
+		}
 		return "not fileable: a folder in path_template is empty after sanitising"
 	}
 	base := path.Base(rendered)

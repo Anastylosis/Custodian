@@ -561,7 +561,7 @@ func (s *SSH) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: e.Size()})
+		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: e.Size(), Link: e.Mode()&os.ModeSymlink != 0})
 	}
 	return out, nil
 }

@@ -1115,6 +1115,11 @@ path_template: "{studio}/{date} - {title}/{date}_{performer}-{title}_{resolution
 path_template: "{studio}/{date}_{performer}-{title}_{resolution}.{ext}"
 ```
 
+A scene with no studio is left where it is under these (`{studio} is
+missing`), not filed straight into `base_dir`; so is a scene whose
+`{performers}` folder is empty because it has more performers than
+`max_performers_in_filename`. `..` is refused in `path_template`.
+
 `base_dir` is also what the keeper's location tiebreak reads: a file already
 under it counts as filed.
 

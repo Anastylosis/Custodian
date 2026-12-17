@@ -81,7 +81,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		if err := mover.Connect(ctx); err != nil {
 			return fmt.Errorf(doctorHint, err)
 		}
-		n, notes := organize.PreviewSidecars(ctx, plan, mover)
+		n, notes := organize.PreviewSidecars(ctx, plan, mover, l)
 		fmt.Fprintf(out, "\nSidecars to move: %d  (via %s)\n", n, mover.Describe())
 		for _, note := range notes {
 			fmt.Fprintf(out, "  ⚠ %s\n", note)

@@ -121,6 +121,7 @@ type entry struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
+	Link  bool   `json:"link"`
 }
 
 // call runs one operation and turns a refusal into an error.
@@ -243,7 +244,7 @@ func (f *FS) ReadDir(ctx context.Context, dir string) ([]vfs.Entry, error) {
 	}
 	out := make([]vfs.Entry, 0, len(resp.Entries))
 	for _, e := range resp.Entries {
-		out = append(out, vfs.Entry{Name: e.Name, IsDir: e.IsDir, Size: e.Size})
+		out = append(out, vfs.Entry{Name: e.Name, IsDir: e.IsDir, Size: e.Size, Link: e.Link})
 	}
 	return out, nil
 }

@@ -107,3 +107,15 @@ func TestManualsConfigExampleLoads(t *testing.T) {
 		t.Errorf("MANUAL.md's config example does not load: %v", err)
 	}
 }
+
+func TestValidateRefusesDotDotInPathTemplate(t *testing.T) {
+	c, err := Load(filepath.Join(t.TempDir(), "none.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Stash.URL = "http://x"
+	c.Organize.PathTemplate = "../{performer}/{title}.{ext}"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "..") {
+		t.Errorf("Validate = %v, want .. refused", err)
+	}
+}

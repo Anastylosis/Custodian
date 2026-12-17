@@ -52,7 +52,7 @@ func (l *Local) ReadDir(ctx context.Context, dir string) ([]Entry, error) {
 		if fi, err := e.Info(); err == nil {
 			size = fi.Size()
 		}
-		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: size})
+		out = append(out, Entry{Name: e.Name(), IsDir: e.IsDir(), Size: size, Link: e.Type()&os.ModeSymlink != 0})
 	}
 	return out, nil
 }
