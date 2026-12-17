@@ -97,6 +97,8 @@ type PruneGroup struct {
 	Done      bool
 	// sent: a merge or delete went out for the group, so --limit counts it.
 	sent bool
+	// Settled says why a group with nothing left to delete was closed.
+	Settled string
 }
 
 // PruneLoser is one loser scene about to be merged away and its file deleted.
@@ -185,6 +187,10 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 	fmt.Fprintf(b, "group %s keeper %s (quarantined %s)\n", shortSignature(g.Signature), g.Keeper, g.AppliedAt)
 	if g.Skipped {
 		fmt.Fprintf(b, "  SKIPPED: %s\n\n", g.Reason)
+		return
+	}
+	if g.Settled != "" {
+		fmt.Fprintf(b, "  %s\n\n", g.Settled)
 		return
 	}
 	for _, id := range g.Rescued {
@@ -419,18 +425,34 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 	if len(pg.Losers)+len(pg.Leftovers) == 0 {
-		pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
-		return pg
-	}
-
-	if err := p.mergeAndDelete(ctx, keeper.ID, keeperPath, &pg); err != nil {
-		pg.Errs = append(pg.Errs, err.Error())
+		// Every loser is gone and nothing hangs off the keeper: a delete Stash
+		// finished though the client gave up, or a merge done by hand. Nothing
+		// is left to delete; the group is settled, the keeper held to them.
+		if len(gone) == 0 {
+			pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
+			return pg
+		}
+		pg.Settled = "the losers were already gone (merged earlier, or by hand); nothing to delete, the group is settled"
+		if p.opts.Commit {
+			durations, err := p.l.LastDurations(ctx, gone)
+			if err == nil {
+				err = p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, gone, p.runID)
+			}
+			if err == nil {
+				err = p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID)
+			}
+			if err != nil {
+				pg.Errs = append(pg.Errs, err.Error())
+				return pg
+			}
+		}
+		pg.Done = true
 		return pg
 	}
 
 	if p.opts.Commit {
-		// Detached: the files are gone, and the ledger has to say so whatever
-		// became of the run. The keeper stays held to the longest copy gone.
+		// Before the merge: once it is sent the losers cannot be read back,
+		// and the keeper stays held to the longest copy it absorbs.
 		var durations []float64
 		var merged []string
 		for _, lo := range append(slices.Clone(pg.Losers), pg.Leftovers...) {
@@ -441,7 +463,17 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		}
 		if err := p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, merged, p.runID); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
+			return pg
 		}
+	}
+	if err := p.mergeAndDelete(ctx, keeper.ID, keeperPath, &pg); err != nil {
+		pg.Errs = append(pg.Errs, err.Error())
+		return pg
+	}
+
+	if p.opts.Commit {
+		// Detached: the files are gone, and the ledger has to say so whatever
+		// became of the run.
 		if err := p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
 			return pg

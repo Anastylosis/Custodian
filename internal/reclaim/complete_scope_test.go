@@ -29,7 +29,7 @@ func TestPruneHoldsTheKeeperToLeftovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("done=%v reason=%q writes=%v", rep.Groups[0].Done, rep.Groups[0].Reason, f.writes())
-	if n := strings.Count(strings.Join(f.writes(), " "), "deleteFiles"); n != 1 || !strings.Contains(rep.Groups[0].Reason, "file f11") {
+	if n := strings.Count(strings.Join(f.writes(), " "), "deleteFiles"); n != 1 || !rep.Groups[0].Skipped {
 		t.Errorf("deleteFiles sent %d times, reason %q; want the 3600 s leftover kept", n, rep.Groups[0].Reason)
 	}
 }

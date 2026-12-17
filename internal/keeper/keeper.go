@@ -6,6 +6,8 @@ package keeper
 import (
 	"fmt"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -566,4 +568,41 @@ func Whole(d float64, runtimes []float64, complete bool, others []float64) bool 
 		}
 	}
 	return true
+}
+
+// LargestFirst orders groups for Overlaps: the larger of two overlapping
+// groups decides their shared copies.
+func LargestFirst(groups []ledger.Group) []int {
+	order := make([]int, len(groups))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return len(groups[order[a]].SceneIDs) > len(groups[order[b]].SceneIDs) })
+	return order
+}
+
+// Overlaps chooses groups in LargestFirst order. A group sharing two or more
+// scenes with one already given a keeper decides the same copies: it gets
+// none, or apply would find each group's keeper among the other's losers.
+type Overlaps struct{ decided []ledger.Group }
+
+// Choose is Choose, with the overlap rule.
+func (o *Overlaps) Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice {
+	for _, d := range o.decided {
+		var shared []string
+		for _, id := range g.SceneIDs {
+			if slices.Contains(d.SceneIDs, id) {
+				shared = append(shared, id)
+			}
+		}
+		if len(shared) >= 2 {
+			return Choice{Steps: []Step{{Rule: "overlap", Outcome: "no keeper",
+				Detail: fmt.Sprintf("scenes %s are also in group %s, which decides them", strings.Join(shared, ", "), d.Signature)}}}
+		}
+	}
+	c := Choose(g, files, r)
+	if c.Keeper != "" {
+		o.decided = append(o.decided, g)
+	}
+	return c
 }

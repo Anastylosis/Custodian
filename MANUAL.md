@@ -460,9 +460,13 @@ and `prune` against every copy as Stash has it now:
 - A keeper with no duration is never kept. While copies are being compared,
   a copy with no duration holds the group until Stash probes it.
 
-A scene can sit in two groups (it carries two endpoints' stash_ids). `apply`
+A scene can sit in two groups (it carries two endpoints' stash_ids). Groups
+sharing two or more scenes decide the same copies: `plan` lets the larger
+one choose and gives the other no keeper (rule `overlap`). `apply`
 quarantines a scene only when it is not the keeper of another unsettled
-group; overlapping groups are applied one at a time. `plan` refuses
+group, so groups sharing one scene are applied one at a time. When `prune`
+finds every loser already gone (a delete Stash finished though the client
+gave up, or a merge done by hand) it settles the group, sending nothing. `plan` refuses
 `--verdict quarantined` and `reclaimed`, and leaves such groups alone under
 any other filter: their keepers are what `prune` and `undo` read.
 
@@ -794,9 +798,10 @@ lists every pending subtitle, and with `--commit` (after a `YES`) stops
 tracking them; the files are not touched.
 
 Commands that may write the ledger take a run lock (`<ledger>.lock` beside
-it), so a second custodian run against the same ledger is refused until the
-first finishes; `status`, `log`, `doctor` and `groups` (listing) only read and
-take none. The OS releases the lock if a run dies.
+it — beside the real file, when the ledger path is a symlink), so a second
+custodian run against the same ledger is refused until the first finishes;
+`status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
+(listing) only read and take none. The OS releases the lock if a run dies.
 
 A file the ledger still has at an old path but that already sits at its
 target under exactly that name (and size, where both are known), and no other

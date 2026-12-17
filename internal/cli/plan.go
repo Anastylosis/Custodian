@@ -28,7 +28,7 @@ var (
 // reads the same way the rules run rather than in map-iteration order.
 // "completeness" leads a `partial` group's Steps but is never itself the
 // last (deciding) step unless it was the group's only eligible scene.
-var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "scene_id", "completeness", "cut"}
+var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "scene_id", "completeness", "cut", "overlap"}
 
 func newPlanCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -108,7 +108,8 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 	histogram := map[string]int{}
 	var total int64
 
-	for i := range groups {
+	var choices keeper.Overlaps
+	for _, i := range keeper.LargestFirst(groups) {
 		if len(groups[i].SceneIDs) < 2 {
 			continue // a multifile group: scan already chose the file to keep
 		}
@@ -127,7 +128,7 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 		if groups[i].Verdict == ledger.VerdictPartial {
 			gr.Eligible = evidence.CompleteSceneIDs(groups[i])
 		}
-		c := keeper.Choose(groups[i], files, gr)
+		c := choices.Choose(groups[i], files, gr)
 
 		var reclaimable int64
 		for _, loser := range c.Losers {

@@ -439,7 +439,7 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 			if err != nil {
 				return freshGroup{}, "", err
 			}
-			next := fmt.Sprintf("apply and prune that group first (or `custodian groups dismiss %s`)", other)
+			next := "apply and prune that group first"
 			if verdict == ledger.VerdictQuarantined {
 				next = fmt.Sprintf("prune that group first (or `custodian undo %s`)", other)
 			}

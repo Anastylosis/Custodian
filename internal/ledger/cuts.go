@@ -361,7 +361,7 @@ func (l *Ledger) MergedLengths(ctx context.Context, sceneIDs []string) (map[stri
 func (l *Ledger) KeeperElsewhere(ctx context.Context, sceneID, signature string) (string, string, error) {
 	var sig, verdict string
 	err := l.db.QueryRowContext(ctx, `SELECT signature, verdict FROM candidate_group
-		WHERE keeper = ? AND signature <> ? AND verdict NOT IN (?, ?, ?, ?) ORDER BY signature LIMIT 1`,
+		WHERE keeper = ? AND signature <> ? AND gone_run IS NULL AND verdict NOT IN (?, ?, ?, ?) ORDER BY signature LIMIT 1`,
 		sceneID, signature, VerdictDismissed, VerdictRejected, VerdictReclaimed, VerdictMistag).Scan(&sig, &verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
@@ -398,4 +398,27 @@ func (l *Ledger) Wholeness(ctx context.Context, ids []string) ([]float64, map[st
 	}
 	merged, err := l.MergedLengths(ctx, ids)
 	return runtimes, complete, merged, err
+}
+
+// LastDurations returns each scene's longest file duration the ledger last
+// saw, gone or not: what a copy merged away outside a prune ran.
+func (l *Ledger) LastDurations(ctx context.Context, sceneIDs []string) ([]float64, error) {
+	if len(sceneIDs) == 0 {
+		return nil, nil
+	}
+	placeholders, args := inClause(sceneIDs)
+	rows, err := l.db.QueryContext(ctx, `SELECT MAX(duration) FROM file WHERE scene_id IN (`+placeholders+`) GROUP BY scene_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading last durations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []float64
+	for rows.Next() {
+		var d float64
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

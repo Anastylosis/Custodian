@@ -219,16 +219,22 @@ func TestPruneSkipsAGoneKeeper(t *testing.T) {
 	}
 }
 
-func TestPruneSkipsWhenTheLosersAreAlreadyGone(t *testing.T) {
+func TestPruneSettlesAGroupWhoseLosersAreAlreadyGone(t *testing.T) {
 	f, c, l := oldQuarantine(t)
 	delete(f.scenes, "11")
 
-	rep, err := Prune(t.Context(), c, l, PruneOptions{})
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}
-	if !rep.Groups[0].Skipped || !strings.Contains(rep.Groups[0].Reason, "nothing left to reclaim") {
-		t.Errorf("group = %+v", rep.Groups[0])
+	g := rep.Groups[0]
+	if g.Skipped || g.Settled == "" || slices.Contains(f.writes(), "deleteFiles") || slices.Contains(f.writes(), "sceneMerge") {
+		t.Errorf("group = %+v, writes %v; want it settled with nothing sent", g, f.writes())
+	}
+	gs, _ := l.Groups(t.Context(), ledger.GroupFilter{Verdict: ledger.VerdictReclaimed})
+	merged, _ := l.MergedLengths(t.Context(), []string{"10"})
+	if len(gs) != 1 || merged["10"] <= 0 {
+		t.Errorf("reclaimed groups %d, merged %v; want the group settled and the keeper held to the gone copy", len(gs), merged)
 	}
 }
 
