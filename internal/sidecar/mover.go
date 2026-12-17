@@ -174,6 +174,30 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 	return out, nil
 }
 
+// Visible reports whether video (a Stash-space path) can be seen through the
+// backend: nil if so, ErrVideoNotVisible if not. The listing is asked first,
+// as in Plan, because the stash plugin refuses to stat anything but sidecars.
+func (mv *Mover) Visible(ctx context.Context, video string) error {
+	if mv == nil {
+		return nil
+	}
+	dir, base := pathmap.Dir(video), pathmap.Base(video)
+	dirLocal, err := mv.mp.ToLocal(dir)
+	if err != nil {
+		return err
+	}
+	entries, err := mv.fs.ReadDir(ctx, dirLocal)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir && strings.EqualFold(e.Name, base) {
+			return nil
+		}
+	}
+	return mv.confirmVisible(ctx, video, pathmap.Join(dirLocal, base))
+}
+
 // confirmVisible settles a video the directory listing did not show. The
 // listing is only a hint: a case-insensitive share is matched above, but one
 // that hands names back in a different Unicode normalisation than Stash

@@ -575,8 +575,9 @@ carry the quarantine tag:
 
 A loser someone un-tagged in Stash has been rescued, and its whole group is
 left alone. So is a group `apply` did not finish (a loser was never tagged, or
-its move failed) — undo it and apply it again — and a group whose keeper no
-longer has a file in Stash — or, for
+its move failed, even if Stash finished the move after Custodian gave up) —
+undo it and apply it again — and a group whose keeper no longer has a file in
+Stash, or, with sidecar access on, whose keeper's file is not on disk — or, for
 a scene that held several copies of one file, whose kept copy is gone: what
 sits in quarantine may then be the last copy, and `prune` says so instead of
 deleting it.

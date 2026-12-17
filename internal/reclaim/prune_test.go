@@ -510,3 +510,41 @@ func TestPruneSkipsAGroupWithNoApplyingRun(t *testing.T) {
 		t.Errorf("group = %+v", g)
 	}
 }
+
+// Stash can list a keeper whose file is gone from disk; its losers are then
+// the last copies and are not deleted.
+func TestPruneDeletesNothingWhenTheKeeperIsNotOnDisk(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	mv, _ := newRetiringMover(t, "/mnt/lib/_quarantine/worse.mp4")
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if g := rep.Groups[0]; g.Done || !strings.Contains(strings.Join(append([]string{g.Reason}, g.Errs...), " "), "keeper's file could not be confirmed") {
+		t.Fatalf("group = %+v, want it held for its keeper missing on disk", g)
+	}
+	if w := f.writes(); slices.Contains(w, "sceneMerge") || slices.Contains(w, "deleteFiles") {
+		t.Errorf("writes = %v, want neither a merge nor a delete", w)
+	}
+}
+
+// A move the client gave up on may still have finished in Stash; apply
+// stopped before the subtitles, so the group is held for undo.
+func TestPruneHoldsALoserWhoseMoveFailedEvenInsideQuarantine(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	if _, err := l.DB().Exec(`UPDATE mutation_log SET ok = 0 WHERE kind = 'move'`); err != nil {
+		t.Fatalf("failing the move row: %v", err)
+	}
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "custodian undo") {
+		t.Fatalf("group = %+v, want it held for undo", g)
+	}
+	if w := f.writes(); slices.Contains(w, "sceneMerge") || slices.Contains(w, "deleteFiles") {
+		t.Errorf("writes = %v, want neither a merge nor a delete", w)
+	}
+}

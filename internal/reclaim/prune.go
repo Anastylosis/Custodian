@@ -430,8 +430,9 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledge
 			return nil, fmt.Sprintf("loser %s holds %s, and file %s is not one the applying run quarantined — prune deletes only what apply logged",
 				id, pf.Path, pf.ID)
 		}
-		if !insideDir(pf.Path, p.opts.QuarantineDir) && (move.OK == nil || !*move.OK) {
-			// Tagged, and the move that should have followed failed.
+		if move.OK == nil || !*move.OK {
+			// Tagged, and the move failed: apply stopped before the subtitles,
+			// even if Stash finished the move after the client gave up.
 			unfinished = append(unfinished, id)
 			continue
 		}
@@ -445,7 +446,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledge
 		pg.Bytes += pf.Size
 	}
 	if len(unfinished) > 0 {
-		return nil, fmt.Sprintf("apply did not finish this group — scene(s) %s never reached quarantine; `custodian undo %s` reverses what it did, after which the group can be applied whole",
+		return nil, fmt.Sprintf("apply did not finish this group — scene(s) %s were not quarantined cleanly; `custodian undo %s` reverses what it did, after which the group can be applied whole",
 			strings.Join(unfinished, ", "), g.Signature)
 	}
 	if len(pg.Rescued) > 0 {
@@ -616,6 +617,11 @@ func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneG
 	}
 	if p.opts.Sidecars == nil {
 		return nil, nil
+	}
+	// The losers are the copies being deleted; the keeper must be on disk first.
+	if err := p.opts.Sidecars.Visible(ctx, keeperPath); err != nil {
+		p.watch.Observe(err)
+		return nil, fmt.Errorf("nothing merged or deleted: the keeper's file could not be confirmed on disk, so its losers are not deleted: %w", err)
 	}
 	var out []sidecar.PlannedMove
 	for _, l := range slices.Concat(pg.Losers, pg.Leftovers) {

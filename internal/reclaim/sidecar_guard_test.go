@@ -179,7 +179,7 @@ func pruneGroups(t *testing.T, n int) (*fakeStash, *stash.Client, *ledger.Ledger
 		}
 		all = append(all, scenes...)
 		groups[keeper] = scenes
-		losers = append(losers, fmt.Sprintf("/mnt/lib/_quarantine/worse%d.mp4", i))
+		losers = append(losers, fmt.Sprintf("/mnt/lib/_quarantine/worse%d.mp4", i), fmt.Sprintf("/mnt/lib/keep%d/best.mp4", i))
 	}
 	f, c := newFakeStash(t, all...)
 	l := newLedger(t)
@@ -196,7 +196,7 @@ func pruneGroups(t *testing.T, n int) (*fakeStash, *stash.Client, *ledger.Ledger
 func TestPruneStopsBeforeTheNextDeleteWhenTheBackendGoesDown(t *testing.T) {
 	f, c, l, losers := pruneGroups(t, 3)
 	mv, mem := newRetiringMover(t, losers...)
-	mem.DownAfter = 1
+	mem.DownAfter = 2 // the first group's keeper and loser listings
 
 	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv})
 	if !errors.Is(err, vfs.ErrBackendDown) {
