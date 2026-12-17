@@ -151,7 +151,7 @@ type fssRow struct {
 
 func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
 	// mode=ro: a mistyped path fails here instead of creating an empty db.
-	db, err := sql.Open("sqlite", "file:"+uriPath.Replace(path)+"?mode=ro")
+	db, err := sql.Open("sqlite", "file:"+ledger.URIPath(path)+"?mode=ro")
 	if err != nil {
 		return nil, fmt.Errorf("canonical: opening fss db %s: %w", path, err)
 	}
@@ -269,6 +269,3 @@ func dateOnly(s string) string {
 	}
 	return s
 }
-
-// uriPath escapes what a file: URI would read as its query or fragment.
-var uriPath = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")

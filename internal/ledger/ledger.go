@@ -23,6 +23,22 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+// schemaTableList and schemaTableCount name every table schema.sql creates,
+// so one added without a version bump is still created.
+var schemaTableList, schemaTableCount = func() (string, int) {
+	names := regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS (\w+)`).FindAllStringSubmatch(schemaSQL, -1)
+	quoted := make([]string, len(names))
+	for i, m := range names {
+		quoted[i] = "'" + m[1] + "'"
+	}
+	return strings.Join(quoted, ", "), len(names)
+}()
+
+// URIPath escapes what a file: URI would read as its query or fragment.
+func URIPath(path string) string { return uriEscaper.Replace(path) }
+
+var uriEscaper = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
+
 // schemaTables is schema.sql without its pragmas, which cannot run inside a
 // transaction.
 var schemaTables = regexp.MustCompile(`(?mi)^PRAGMA [^;]*;\s*$`).ReplaceAllString(schemaSQL, "")
@@ -131,9 +147,10 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 	// One transaction, so a concurrent first open never sees half a ledger
 	// (refuseForeign would call it someone else's). The DSN sets the pragmas.
 	// A current ledger takes no write lock: a reader opens beside a writer.
-	var have int
+	var have, tables int
 	_ = l.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&have)
-	if have < currentSchemaVersion {
+	_ = l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (`+schemaTableList+`)`).Scan(&tables)
+	if have < currentSchemaVersion || tables < schemaTableCount {
 		if err := l.createTables(ctx); err != nil {
 			return err
 		}
@@ -315,9 +332,9 @@ func OpenForReading(path string) (*Ledger, error) {
 	var dsn string
 	switch {
 	case walErr != nil || wal.Size() == 0:
-		dsn = "file:" + path + "?mode=ro&immutable=1" // nothing in a WAL to miss
+		dsn = "file:" + URIPath(path) + "?mode=ro&immutable=1" // nothing in a WAL to miss
 	case shmErr == nil:
-		dsn = "file:" + path + "?mode=ro"
+		dsn = "file:" + URIPath(path) + "?mode=ro"
 	default:
 		return nil, fmt.Errorf("ledger: %s cannot be written and has a write-ahead log but no -shm: open it once as its owner", path)
 	}

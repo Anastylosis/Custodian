@@ -141,12 +141,10 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 // oneByOne scrapes ids singly; one Stash no longer has gets no result.
 func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.ScrapedScene, error) {
 	out := make([][]stash.ScrapedScene, len(ids))
-	var missing []error
 	for i, id := range ids {
 		r, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, []string{id})
 		if err != nil {
 			if sceneNotFound(err) {
-				missing = append(missing, err)
 				continue
 			}
 			return nil, err
@@ -154,10 +152,6 @@ func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.S
 		if len(r) > 0 {
 			out[i] = r[0]
 		}
-	}
-	// Every id missing is more likely Stash's fault than the library's.
-	if len(missing) == len(ids) {
-		return nil, missing[0]
 	}
 	return out, nil
 }

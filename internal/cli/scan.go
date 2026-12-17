@@ -47,7 +47,8 @@ behind — is held as conflicted, counted on its own line, and never planned.
 
 Every generator but phash reads only what "custodian sync" already mirrored.
 phash calls Stash's own findDuplicateScenes live — read-only, but it needs a
-reachable server; without stash.url configured it is skipped with a note.`,
+reachable server; without stash.url configured it is skipped with a note,
+and when Stash does not answer the scan stops with nothing changed.`,
 		RunE: runScan,
 	}
 	cmd.Flags().Float64Var(&flagScanTolerancePct, "tolerance-pct", 2, "duration tolerance, percent of the longer duration")
