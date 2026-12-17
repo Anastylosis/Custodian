@@ -774,7 +774,10 @@ ledger's size (a share not mounted, a file moved since: run `custodian sync`),
 and while the subtitle's folder lists nothing. One that has vanished from a
 folder that still lists files, or whose place beside the video is taken, is
 reported and dropped, as is one whose file has left the library. The dry run
-lists what is pending.
+lists what is pending. A folder deleted for good cannot be told from a share
+not mounted, so its subtitle stays pending: `custodian file --forget-pending`
+lists every pending subtitle, and with `--commit` (after a `YES`) stops
+tracking them; the files are not touched.
 
 A file the ledger still has at an old path but that already sits at its
 target under exactly that name (and size, where both are known), and no other

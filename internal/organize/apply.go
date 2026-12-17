@@ -499,12 +499,15 @@ var HumanBytes = confirm.HumanBytes
 // stays pending. Without commit it only says what it would do.
 func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, commit bool, runID int64) (*ApplyReport, error) {
 	report := &ApplyReport{DryRun: !commit, RunID: runID}
-	if l == nil || mover == nil {
+	if l == nil {
 		return report, nil
 	}
-	pending, err := l.PendingSidecars(ctx)
-	if err != nil {
-		return report, err
+	var pending []ledger.PendingSidecar
+	if mover != nil {
+		var err error
+		if pending, err = l.PendingSidecars(ctx); err != nil {
+			return report, err
+		}
 	}
 	a := &applier{l: l, mover: mover, commit: commit, runID: runID}
 	for _, p := range pending {
@@ -513,18 +516,19 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 		stem := strings.TrimSuffix(path.Base(p.Path), path.Ext(p.Path))
 		dst := path.Join(path.Dir(p.Path), stem+p.Suffix)
-		if dst == p.Src {
-			// A run stopped before its moveFiles: the subtitle is where it belongs.
-			if commit {
-				_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), p.FileID, p.Src)
-			}
-			continue
-		}
 		// Only beside a video that is there: a share not mounted, or a ledger
-		// path behind Stash (quarantined, moved outside custodian), keeps it pending.
+		// path behind Stash (quarantined, moved outside custodian, a moveFiles
+		// the client gave up on), keeps it pending.
 		if st, err := mover.Find(ctx, p.Path, p.Size); err != nil || st != sidecar.FilePresent {
 			report.SidecarsFailed++
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its video is not at %s (a share not mounted, or run `custodian sync`)", p.Src, p.Path))
+			continue
+		}
+		if path.Dir(dst) == path.Dir(p.Src) && strings.EqualFold(path.Base(dst), path.Base(p.Src)) {
+			// The video never left: the subtitle is beside it already.
+			if commit {
+				_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), p.FileID, p.Src)
+			}
 			continue
 		}
 		if !commit {
@@ -548,7 +552,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 		if vanished {
 			report.SidecarsFailed++
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted?)", p.Src))
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending --commit`)", p.Src))
 			continue
 		}
 		a.settle(ctx, p.FileID, res, report)
@@ -564,4 +568,26 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 	}
 	return report, nil
+}
+
+// ForgetPending lists every pending subtitle, the gone files' too, and with
+// commit drops the rows: the way out for one whose folder is gone for good.
+func ForgetPending(ctx context.Context, l *ledger.Ledger, commit bool) ([]ledger.PendingSidecar, error) {
+	live, err := l.PendingSidecars(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gone, err := l.PendingSidecarsOfGoneFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all := append(live, gone...)
+	if commit {
+		for _, p := range all {
+			if err := l.DeletePendingSidecar(ctx, p.FileID, p.Src); err != nil {
+				return all, err
+			}
+		}
+	}
+	return all, nil
 }
