@@ -557,3 +557,18 @@ func TestChooseKeepsNoCutWhenTheCompleteCopyIsInQuarantine(t *testing.T) {
 		t.Errorf("Keeper = %q, want none: the cut must not stand in for the complete copy", got.Keeper)
 	}
 }
+
+// A partial group's completeness step stays first when a quarantined copy is
+// excluded: undo reads the steps to restore the group as partial.
+func TestChooseKeepsCompletenessFirstBesideAnExclusion(t *testing.T) {
+	f := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, Size: 1_000_000}
+	in, out := f, f
+	in.Path, out.Path = "/data/_quarantine/a.mp4", "/data/lib/b.mp4"
+	r := DefaultRules()
+	r.QuarantineDir = "/data/_quarantine"
+	r.Eligible = []string{"1", "2"}
+	got := Choose(group("1", "2", "3"), map[string]ledger.PrimaryFile{"1": out, "2": in, "3": out}, r)
+	if len(got.Steps) == 0 || got.Steps[0].Rule != "completeness" {
+		t.Errorf("steps = %+v, want completeness first", got.Steps)
+	}
+}

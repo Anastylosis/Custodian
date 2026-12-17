@@ -885,3 +885,23 @@ func TestMultifileUndoKeepsThePrimaryWhenAFileWillNotMoveBack(t *testing.T) {
 	}
 	assertVerdict(t, l, sigMF, ledger.VerdictQuarantined)
 }
+
+// As for a loser scene: a file whose move failed is held for undo, even if
+// Stash finished the move after the client gave up.
+func TestMultifilePruneHoldsAFileWhoseMoveFailed(t *testing.T) {
+	f, c, l, applyRep := multifileApplied(t, twoFileScene(), "f10b")
+	backdateRun(t, l, applyRep.RunID, 60*24*time.Hour)
+	if _, err := l.DB().Exec(`UPDATE mutation_log SET ok = 0 WHERE kind = 'move'`); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "custodian undo") {
+		t.Fatalf("group = %+v, want it held for undo", g)
+	}
+	if slices.Contains(f.writes(), "deleteFiles") {
+		t.Errorf("writes = %v, want no delete", f.writes())
+	}
+}

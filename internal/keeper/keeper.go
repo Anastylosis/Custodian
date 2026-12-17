@@ -255,11 +255,12 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 			best = challenger
 		}
 	}
-	if completeness != nil {
-		steps = append([]Step{*completeness}, steps...)
-	}
 	if excluded != nil {
 		steps = append([]Step{*excluded}, steps...)
+	}
+	if completeness != nil {
+		// First, as every reader of a partial group's steps expects.
+		steps = append([]Step{*completeness}, steps...)
 	}
 
 	losers := make([]string, 0, len(ids)-1)

@@ -753,3 +753,28 @@ func TestApplyLimitCountsOnlyGroupsActedOn(t *testing.T) {
 		t.Errorf("writes = %v, want the second group's move", f.writes())
 	}
 }
+
+// A plan made while a copy sat in quarantine left it out of the keeper choice;
+// once it is back in the library that plan is refused, not applied.
+func TestApplyRefusesAPlanThatLeftOutACopyNowBackInTheLibrary(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 2<<30),
+		scene("11", "/data/keep/worse.mp4", 4<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	if err := l.SetChoice(t.Context(), sig1, "10", []string{"11"}, []ledger.Step{{Rule: "location", Outcome: "excluded: 11", Detail: "file inside /data/_quarantine"}}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "run `custodian plan` again") {
+		t.Fatalf("group = %+v, want it refused for re-planning", g)
+	}
+	if slices.Contains(f.writes(), "moveFiles") {
+		t.Errorf("writes = %v, want no move", f.writes())
+	}
+}

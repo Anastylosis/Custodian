@@ -1183,14 +1183,16 @@ func loserIDsOf(g ledger.Group) []string {
 }
 
 // restoredVerdict infers the verdict a group had before apply quarantined
-// it. A leading "completeness" step (internal/keeper.Rules.Eligible) means
+// it. A "completeness" step (internal/keeper.Rules.Eligible) means
 // plan restricted the keeper pool to canonical-matching copies, which only
 // happens for a `partial` group; anything else was `certain`. The verdict
 // itself is not recoverable — SetOutcome overwrites it — so this is a
 // best-effort inference, not a stored fact.
 func restoredVerdict(steps []ledger.Step) string {
-	if len(steps) > 0 && steps[0].Rule == "completeness" {
-		return ledger.VerdictPartial
+	for _, s := range steps {
+		if s.Rule == "completeness" {
+			return ledger.VerdictPartial
+		}
 	}
 	return ledger.VerdictCertain
 }

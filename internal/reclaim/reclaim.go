@@ -400,7 +400,7 @@ type freshGroup struct {
 func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]ledger.PrimaryFile) (freshGroup, string, error) {
 	var out freshGroup
 	if g.Keeper == "" {
-		return out, "no keeper stored — run `custodian plan` first", nil
+		return out, "no keeper stored — run `custodian plan`; where it chose none, its report says why", nil
 	}
 	if reason := keeperRefusal(g); reason != "" {
 		return out, reason, nil
@@ -432,6 +432,13 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if len(out.losers) == 0 {
 		return freshGroup{}, "no losers left in the group", nil
 	}
+	// Every loser is outside quarantine by now, so a scene plan left out for
+	// being inside it has moved since: the keeper was chosen without it.
+	for _, s := range g.Steps {
+		if ids, ok := strings.CutPrefix(s.Outcome, "excluded: "); ok && s.Rule == "location" {
+			return freshGroup{}, fmt.Sprintf("plan left scene(s) %s out while their file was in quarantine, and it has moved since — run `custodian plan` again", ids), nil
+		}
+	}
 	if !signatureMatches(g.Signature, out.scenes()) {
 		return freshGroup{}, staleSignatureReason, nil
 	}
@@ -445,7 +452,7 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 // being on record when an older custodian was interrupted part-way through it.
 func alreadyQuarantinedReason(what, filePath, dir, signature string) string {
 	return fmt.Sprintf("%s's file %s is already inside %s, and moving it again would record quarantine as where it came from; "+
-		"if an earlier apply left it there, `custodian undo %s` reverses that apply, otherwise move it into the library and sync",
+		"if an earlier apply left it there, `custodian undo %s` reverses that apply, otherwise move it into the library, sync, and run `custodian plan` again",
 		what, filePath, dir, signature)
 }
 

@@ -444,7 +444,8 @@ metadata onto the keeper first, so the richer copy loses nothing by losing.
 A copy whose file sits inside the quarantine directory is never the keeper,
 whatever its quality; a group with every copy there gets none. `apply` and
 `prune` refuse a stored keeper found there, and `apply` will not move a loser
-that is already there: move such a file into the library and sync first.
+that is already there: move such a file into the library, sync, and run
+`plan` again — a plan made while it was in quarantine left it out.
 
 ```
 group 002fb8ae959b… (certain)

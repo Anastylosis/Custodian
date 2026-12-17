@@ -730,8 +730,16 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 	}
 	for i := range sc.Files {
 		f := &sc.Files[i]
-		if _, ok := findRow(rows, "move", "file "+f.ID); !ok {
+		move, ok := findRow(rows, "move", "file "+f.ID)
+		if !ok {
 			continue // a file this group kept — never moved
+		}
+		if move.OK == nil || !*move.OK {
+			// As for a loser scene: apply stopped before this file's subtitles.
+			pg.Losers, pg.Bytes = nil, 0
+			pg.Skipped, pg.Reason = true, fmt.Sprintf("apply did not finish this group — the move of file %s failed; `custodian undo %s` reverses what it did, after which the group can be applied whole",
+				f.ID, g.Signature)
+			return pg
 		}
 		if reason := p.multifileLoserRefusal(survivor, f); reason != "" {
 			pg.Losers, pg.Bytes = nil, 0
