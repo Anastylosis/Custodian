@@ -34,6 +34,7 @@ func DefaultYAML() []byte {
 // Config is the root configuration object.
 type Config struct {
 	Stash      Stash          `yaml:"stash"`
+	Cove       Cove           `yaml:"cove"`
 	Scan       Scan           `yaml:"scan"`
 	Organize   OrganizeConfig `yaml:"organize"`
 	Sidecars   SidecarsConfig `yaml:"sidecars"`
@@ -151,6 +152,13 @@ type Stash struct {
 	Timeout time.Duration `yaml:"timeout"`
 }
 
+// Cove is the server to use instead of Stash: a non-empty URL selects it.
+type Cove struct {
+	URL         string        `yaml:"url"`
+	APITokenEnv string        `yaml:"api_token_env"`
+	Timeout     time.Duration `yaml:"timeout"`
+}
+
 type Scan struct {
 	PhashDistance       int     `yaml:"phash_distance"`
 	DurationDiffSeconds float64 `yaml:"duration_diff_seconds"`
@@ -188,8 +196,8 @@ func Load(path string) (*Config, error) {
 // run. It is intentionally permissive — most fields have defaults — but it
 // catches the cases where a typo would silently cause weird behavior.
 func (c *Config) Validate() error {
-	if c.Stash.URL == "" {
-		return errors.New("config: stash.url must not be empty")
+	if c.Stash.URL == "" && c.Cove.URL == "" {
+		return errors.New("config: stash.url (or cove.url) must not be empty")
 	}
 	if c.Scan.PhashDistance < 0 {
 		return fmt.Errorf("config: scan.phash_distance must be >= 0, got %d", c.Scan.PhashDistance)
@@ -254,6 +262,25 @@ func extensionsMatchDefault(exts []string) bool {
 //
 // The key is intentionally NOT cached on the Config struct so it never gets
 // serialized or printed if a caller logs the config.
+// UsesCove reports whether custodian talks to Cove rather than Stash.
+func (c *Config) UsesCove() bool { return c.Cove.URL != "" }
+
+// Server is the kind and address of the server in use, as a ledger records it.
+func (c *Config) Server() (kind, url string) {
+	if c.UsesCove() {
+		return "cove", strings.TrimRight(c.Cove.URL, "/")
+	}
+	return "stash", strings.TrimRight(c.Stash.URL, "/")
+}
+
+// CoveAPIToken reads the token from the environment variable cove.api_token_env names.
+func (c *Config) CoveAPIToken() string {
+	if c.Cove.APITokenEnv == "" {
+		return ""
+	}
+	return os.Getenv(c.Cove.APITokenEnv)
+}
+
 func (c *Config) StashAPIKey() string {
 	if c.Stash.APIKeyEnv == "" {
 		return ""

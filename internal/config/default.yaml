@@ -21,6 +21,14 @@ stash:
   # internet and back — 30s is not enough for that on a real library.
   timeout: 3m
 
+# Cove instead of Stash: set cove.url and custodian talks to Cove; the stash
+# section is then not used.
+cove:
+  url: ""
+  # The API token is read from the environment variable named here.
+  api_token_env: COVE_API_TOKEN
+  timeout: 3m
+
 scan:
   # Used by the `phash` signal generator, which asks Stash's own
   # findDuplicateScenes. The stash_id signal — the one that finds almost all

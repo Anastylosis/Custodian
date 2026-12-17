@@ -592,3 +592,29 @@ func (l *Ledger) AppliedBy(ctx context.Context, fileID string) ([]string, error)
 	}
 	return out, rows.Err()
 }
+
+// ServerIdentity is the server kind and URL the ledger was first used with,
+// or "" for a ledger never stamped (or one older than the stamp).
+func (l *Ledger) ServerIdentity(ctx context.Context) (kind, url string, err error) {
+	err = l.db.QueryRowContext(ctx, `SELECT kind, url FROM server_identity WHERE id = 1`).Scan(&kind, &url)
+	if errors.Is(err, sql.ErrNoRows) || (err != nil && strings.Contains(err.Error(), "no such table")) {
+		return "", "", nil
+	}
+	return kind, url, err
+}
+
+// StampServer records the server a ledger mirrors, once.
+func (l *Ledger) StampServer(ctx context.Context, kind, url string) error {
+	if _, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO server_identity (id, kind, url) VALUES (1, ?, ?)`, kind, url); err != nil {
+		return fmt.Errorf("ledger: recording the server: %w", err)
+	}
+	return nil
+}
+
+// RebindServer records a new address for the server the ledger mirrors.
+func (l *Ledger) RebindServer(ctx context.Context, url string) error {
+	if _, err := l.db.ExecContext(ctx, `UPDATE server_identity SET url = ? WHERE id = 1`, url); err != nil {
+		return fmt.Errorf("ledger: recording the server's new address: %w", err)
+	}
+	return nil
+}

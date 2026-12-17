@@ -300,6 +300,14 @@ CREATE TABLE IF NOT EXISTS applied_file (
 );
 
 -- Upgrade steps begun but not finished, redone on the next open.
+-- The server this ledger mirrors: Stash and Cove ids overlap, so a ledger is
+-- never read against another server.
+CREATE TABLE IF NOT EXISTS server_identity (
+  id   INTEGER PRIMARY KEY CHECK (id = 1),
+  kind TEXT NOT NULL,
+  url  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS upgrade_todo (
   name TEXT PRIMARY KEY
 );

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -20,6 +21,7 @@ const ledgerFlagUsage = "path to the ledger sqlite file (default: ./custodian.le
 
 var (
 	flagSyncFull    bool
+	flagSyncRebind  bool
 	flagSyncPerPage int
 	flagSyncLedger  string
 )
@@ -47,12 +49,14 @@ run again.`,
 		RunE: runSync,
 	}
 	cmd.Flags().BoolVar(&flagSyncFull, "full", false, "resync the whole library and tombstone what's gone")
+	cmd.Flags().BoolVar(&flagSyncRebind, "rebind-server", false, "the same server moved to a new address: record the one in the config")
 	cmd.Flags().IntVar(&flagSyncPerPage, "per-page", 500, fmt.Sprintf("scenes fetched per page (at most %d)", mirror.MaxPerPage))
 	cmd.Flags().StringVar(&flagSyncLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
 
 func runSync(cmd *cobra.Command, _ []string) error {
+	rebindServer = flagSyncRebind
 	_, l, client, cleanup, err := loadLedgerAndClient(flagSyncLedger)
 	if err != nil {
 		return err
@@ -149,6 +153,54 @@ func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *led
 		return nil, nil, nil, nil, fmt.Errorf("opening ledger at %s: %w", ledgerPath, err)
 	}
 	cleanup := func() { _ = l.Close(); release() }
+	if err := checkServer(l, cfg, lock); err != nil {
+		cleanup()
+		return nil, nil, nil, nil, fmt.Errorf("ledger at %s: %w", ledgerPath, err)
+	}
 
-	return cfg, l, newStashClient(cfg), cleanup, nil
+	srv, err := newServer(cfg)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, nil, err
+	}
+	return cfg, l, srv, cleanup, nil
+}
+
+// checkServer refuses a ledger stamped with another server, and stamps an
+// unstamped one when the command may write.
+func checkServer(l *ledger.Ledger, cfg *config.Config, write bool) error {
+	ctx := context.Background()
+	kind, url := cfg.Server()
+	hadKind, hadURL, err := l.ServerIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	if hadKind == "" {
+		if write {
+			return l.StampServer(ctx, kind, url)
+		}
+		return nil
+	}
+	if hadKind == kind && hadURL != url && write && rebindServer {
+		return l.RebindServer(ctx, url)
+	}
+	if hadKind != kind || hadURL != url {
+		fix := "use a ledger of its own for each server (--ledger)"
+		if hadKind == kind {
+			fix += ", or `custodian sync --rebind-server` if it is the same server at a new address"
+		}
+		return fmt.Errorf("it mirrors %s at %s, but the config points at %s at %s — %s", hadKind, hadURL, kind, url, fix)
+	}
+	return nil
+}
+
+// rebindServer lets sync record a moved server's new address.
+var rebindServer bool
+
+// newServer is the client for the server the config selects.
+func newServer(cfg *config.Config) (server.Server, error) {
+	if cfg.UsesCove() {
+		return nil, errors.New("cove: not supported by this build yet")
+	}
+	return newStashClient(cfg), nil
 }

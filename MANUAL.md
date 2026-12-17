@@ -131,9 +131,16 @@ fetches it tombstones the files it no longer lists. `apply` skips a scene
 whose recorded primary file has been tombstoned this way until `scan` has
 looked at the library again.
 
+A ledger belongs to one server. The first command that writes it records the
+server's kind and address, and every later command refuses a config that
+points at another one: Stash and Cove number their scenes independently, and
+so do two Stash servers. If the same server has only moved to a new address,
+`custodian sync --rebind-server` records the new one.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--full` | off | resync everything and tombstone what is gone |
+| `--rebind-server` | off | the same server moved: record the address in the config |
 | `--per-page N` | 500 | scenes fetched per page, at most 2000 |
 | `--ledger PATH` | — | ledger file to use |
 
@@ -1157,6 +1164,10 @@ documented inline in
 stash:
   url: http://localhost:9999
   api_key_env: STASH_API_KEY     # name of the env var, never the key itself
+
+cove:
+  url: ""                        # set it to use Cove instead of Stash
+  api_token_env: COVE_API_TOKEN
 
 scan:
   phash_distance: 4              # used by the phash generator only
