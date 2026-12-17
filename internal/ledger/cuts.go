@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -304,4 +305,97 @@ func (l *Ledger) CompleteFor(ctx context.Context, oshash, sceneID string) (bool,
 	}
 	_, ok, err := l.GetDecision(ctx, "complete:"+oshash+":"+sceneID)
 	return ok, err
+}
+
+// RecordMerged notes that copies of these durations, and whatever was merged
+// into the scenes merged away, now live on in keeper only as its history.
+func (l *Ledger) RecordMerged(ctx context.Context, keeper string, durations []float64, merged []string, runID int64) error {
+	longest := 0.0
+	for _, d := range durations {
+		longest = math.Max(longest, d)
+	}
+	prior, err := l.MergedLengths(ctx, append([]string{keeper}, merged...))
+	if err != nil {
+		return err
+	}
+	for _, d := range prior {
+		longest = math.Max(longest, d)
+	}
+	if longest <= 0 {
+		return nil
+	}
+	_, err = l.db.ExecContext(ctx, `INSERT INTO merged_length (scene_id, duration, run_id) VALUES (?, ?, ?)
+		ON CONFLICT (scene_id) DO UPDATE SET duration = MAX(duration, excluded.duration), run_id = excluded.run_id`,
+		keeper, longest, nullableRun(runID))
+	if err != nil {
+		return fmt.Errorf("ledger: recording what was merged into %s: %w", keeper, err)
+	}
+	return nil
+}
+
+// MergedLengths returns, per scene, the longest copy prune merged into it.
+func (l *Ledger) MergedLengths(ctx context.Context, sceneIDs []string) (map[string]float64, error) {
+	out := map[string]float64{}
+	if len(sceneIDs) == 0 {
+		return out, nil
+	}
+	placeholders, args := inClause(sceneIDs)
+	rows, err := l.db.QueryContext(ctx, `SELECT scene_id, duration FROM merged_length WHERE scene_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading merged lengths: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		var d float64
+		if err := rows.Scan(&id, &d); err != nil {
+			return nil, err
+		}
+		out[id] = d
+	}
+	return out, rows.Err()
+}
+
+// KeeperElsewhere returns the signature and verdict of another group, not
+// settled, whose stored keeper is sceneID, or "".
+func (l *Ledger) KeeperElsewhere(ctx context.Context, sceneID, signature string) (string, string, error) {
+	var sig, verdict string
+	err := l.db.QueryRowContext(ctx, `SELECT signature, verdict FROM candidate_group
+		WHERE keeper = ? AND signature <> ? AND verdict NOT IN (?, ?, ?, ?) ORDER BY signature LIMIT 1`,
+		sceneID, signature, VerdictDismissed, VerdictRejected, VerdictReclaimed, VerdictMistag).Scan(&sig, &verdict)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("ledger: looking for groups kept by scene %s: %w", sceneID, err)
+	}
+	return sig, verdict, nil
+}
+
+// Wholeness gathers what keeper.Whole measures a group's copies against: its
+// usable runtimes on file, the scenes marked complete, and the longest copy
+// merged into each.
+func (l *Ledger) Wholeness(ctx context.Context, ids []string) ([]float64, map[string]bool, map[string]float64, error) {
+	canons, err := l.Canonicals(ctx, ids)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var runtimes []float64
+	for _, id := range ids {
+		for _, c := range canons[id] {
+			if c.Duration > 0 {
+				runtimes = append(runtimes, c.Duration)
+			}
+		}
+	}
+	complete := map[string]bool{}
+	for _, id := range ids {
+		ok, err := l.markedComplete(ctx, id)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		complete[id] = ok
+	}
+	merged, err := l.MergedLengths(ctx, ids)
+	return runtimes, complete, merged, err
 }

@@ -28,7 +28,7 @@ var (
 // reads the same way the rules run rather than in map-iteration order.
 // "completeness" leads a `partial` group's Steps but is never itself the
 // last (deciding) step unless it was the group's only eligible scene.
-var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "scene_id", "completeness"}
+var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "scene_id", "completeness", "cut"}
 
 func newPlanCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -121,6 +121,9 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 			return nil, 0, err
 		}
 		gr.Cuts = cuts
+		if gr.Runtimes, gr.Complete, gr.Merged, err = l.Wholeness(ctx, groups[i].SceneIDs); err != nil {
+			return nil, 0, err
+		}
 		if groups[i].Verdict == ledger.VerdictPartial {
 			gr.Eligible = evidence.CompleteSceneIDs(groups[i])
 		}

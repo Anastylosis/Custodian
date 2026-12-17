@@ -127,6 +127,9 @@ func keptBy(t *testing.T, l *ledger.Ledger) string {
 			t.Fatal(err)
 		}
 		rules := keeper.DefaultRules()
+		if rules.Runtimes, rules.Complete, rules.Merged, err = l.Wholeness(ctx, g.SceneIDs); err != nil {
+			t.Fatal(err)
+		}
 		if rules.Cuts, err = l.CutScenes(ctx, g.SceneIDs); err != nil {
 			t.Fatal(err)
 		}

@@ -278,3 +278,11 @@ CREATE TABLE IF NOT EXISTS pending_sidecar (
   note    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (file_id, src)
 );
+
+-- The longest copy prune merged into a scene and deleted, carried through later
+-- merges: a keeper is still held to a copy that no longer exists.
+CREATE TABLE IF NOT EXISTS merged_length (
+  scene_id TEXT PRIMARY KEY,
+  duration REAL NOT NULL,
+  run_id   INTEGER
+);

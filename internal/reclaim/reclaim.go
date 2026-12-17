@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/evidence"
+	keeperpkg "github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
@@ -432,6 +432,18 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		}
 		if pf := loser.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
 			return freshGroup{}, alreadyQuarantinedReason("scene "+id, pf.Path, a.opts.QuarantineDir, g.Signature), nil
+		}
+		// Overlapping groups settle one at a time, or a copy one of them keeps
+		// is quarantined by the other.
+		if other, verdict, err := a.l.KeeperElsewhere(ctx, id, g.Signature); err != nil || other != "" {
+			if err != nil {
+				return freshGroup{}, "", err
+			}
+			next := fmt.Sprintf("apply and prune that group first (or `custodian groups dismiss %s`)", other)
+			if verdict == ledger.VerdictQuarantined {
+				next = fmt.Sprintf("prune that group first (or `custodian undo %s`)", other)
+			}
+			return freshGroup{}, fmt.Sprintf("scene %s is the keeper of group %s, which is not settled — %s, then `custodian plan` again", id, other, next), nil
 		}
 		out.losers = append(out.losers, *loser)
 	}
@@ -1432,20 +1444,20 @@ func cutKeeperReason(ctx context.Context, l *ledger.Ledger, keeper string, scene
 		measured = measured || files[id].Duration > 0
 	}
 	if f, ok := files[keeper]; ok && f.Duration <= 0 && measured {
-		return fmt.Sprintf("keeper %s's file has no duration, so it was never measured against a runtime — let Stash probe it, sync, then run `custodian plan` again", keeper), nil
+		return fmt.Sprintf("keeper %s's file has no duration, so it was never measured against a runtime — let Stash probe it and sync; run `custodian plan` again", keeper), nil
 	}
 	if d, ok := cuts[keeper]; ok {
-		return fmt.Sprintf("keeper %s was found shorter than its canonical runtime (%s) — run `custodian plan` again", keeper, d), nil
+		return fmt.Sprintf("keeper %s was found shorter than its canonical runtime (%s); run `custodian plan` again", keeper, d), nil
 	}
 	return "", nil
 }
 
 // liveShortReason holds the keeper's file as Stash has it now — the ledger's
-// duration can be older than a probe — to the other copies as Stash has them
-// (keyed "scene <id>" or "file <id>") and to the group's runtimes on file: a
-// copy with no duration cannot be compared, and a keeper shorter than another
-// copy or a runtime at the default trimmed line is not kept. An operator's
-// `groups complete` on that file lifts the runtime check only.
+// duration can be older than a probe — to keeper.Whole: within the trimmed
+// line of every runtime on file it is kept; with none on file, or its runtime
+// check lifted by `groups complete`, it must not be short of another copy as
+// Stash has it (others, keyed by what to call it) or of the longest copy prune
+// merged into a member. A copy with no duration cannot be compared.
 func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene, sceneIDs []string, others map[string]float64, undoSig string) (string, error) {
 	var d float64
 	var oshash string
@@ -1454,48 +1466,64 @@ func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene,
 		oshash, _ = pf.Fingerprint("oshash")
 	}
 	if d <= 0 {
-		return fmt.Sprintf("keeper %s's file has no duration in Stash, so it cannot be compared with its group — let Stash probe it%s", keeper.ID, wayOut(undoSig, false)), nil
-	}
-	short := func(than float64) bool { return d < than-math.Min(0.05*than, 90) }
-	names := slices.Sorted(maps.Keys(others))
-	for _, n := range names {
-		if others[n] <= 0 {
-			return fmt.Sprintf("%s has no duration in Stash, so keeper %s cannot be compared with it — let Stash probe it, or `custodian groups dismiss` the group%s", n, keeper.ID, wayOut(undoSig, false)), nil
-		}
-	}
-	for _, n := range names {
-		if short(others[n]) {
-			return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of %s's %.0fs%s", keeper.ID, d, n, others[n], wayOut(undoSig, false)), nil
-		}
-	}
-	complete, err := l.CompleteFor(ctx, oshash, keeper.ID)
-	if err != nil || complete {
-		return "", err
+		return fmt.Sprintf("keeper %s's file has no duration in Stash, so it cannot be measured — let Stash probe it%s", keeper.ID, wayOut(undoSig)), nil
 	}
 	canons, err := l.Canonicals(ctx, sceneIDs)
 	if err != nil {
 		return "", err
 	}
+	var runtimes []float64
+	var shortOf *ledger.Canonical
 	for _, id := range slices.Sorted(maps.Keys(canons)) {
 		for _, c := range canons[id] {
-			if c.Duration > 0 && short(c.Duration) {
-				return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs runtime on file (%s)%s", keeper.ID, d, c.Duration, c.Source, wayOut(undoSig, true)), nil
+			if c.Duration <= 0 {
+				continue
 			}
+			runtimes = append(runtimes, c.Duration)
+			if shortOf == nil && keeperpkg.Short(d, c.Duration) {
+				c := c
+				shortOf = &c
+			}
+		}
+	}
+	if len(runtimes) > 0 && shortOf == nil {
+		return "", nil
+	}
+	complete, err := l.CompleteFor(ctx, oshash, keeper.ID)
+	if err != nil {
+		return "", err
+	}
+	if shortOf != nil && !complete {
+		return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs runtime on file (%s)%s (or `custodian groups complete %s` if the file is whole)",
+			keeper.ID, d, shortOf.Duration, shortOf.Source, wayOut(undoSig), keeper.ID), nil
+	}
+	merged, err := l.MergedLengths(ctx, sceneIDs)
+	if err != nil {
+		return "", err
+	}
+	all := maps.Clone(others)
+	for id, m := range merged {
+		all["a copy already merged into scene "+id] = m
+	}
+	names := slices.Sorted(maps.Keys(all))
+	for _, n := range names {
+		if all[n] <= 0 {
+			return fmt.Sprintf("%s has no duration in Stash, and with no runtime on file keeper %s can only be held to the other copies — let Stash probe it%s", n, keeper.ID, wayOut(undoSig)), nil
+		}
+	}
+	for _, n := range names {
+		if keeperpkg.Short(d, all[n]) {
+			return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of %s's %.0fs%s", keeper.ID, d, n, all[n], wayOut(undoSig)), nil
 		}
 	}
 	return "", nil
 }
 
 // wayOut is the next step after a refusal: before apply, sync and plan again;
-// after it, undo — plan leaves an applied group alone. complete says whether
-// `groups complete` would lift it.
-func wayOut(undoSig string, complete bool) string {
-	alt := ""
-	if complete {
-		alt = " (or `custodian groups complete` if the keeper is whole)"
-	}
+// after it, undo — plan leaves an applied group alone.
+func wayOut(undoSig string) string {
 	if undoSig != "" {
-		return " — its losers are not deleted; `custodian undo " + undoSig + "` returns them" + alt
+		return " — its losers are not deleted; `custodian undo " + undoSig + "` returns them"
 	}
-	return " — run `custodian sync`, then `custodian plan`" + alt
+	return " — run `custodian sync`, then `custodian plan`"
 }

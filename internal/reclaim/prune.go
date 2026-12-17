@@ -381,7 +381,11 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			pg.Reason = err.Error()
 		}
 		if reason != "" {
-			pg.Reason = strings.Replace(reason, "run `custodian plan` again", "its losers are not deleted; `custodian undo` returns them", 1)
+			next := " — its losers are not deleted; `custodian undo " + g.Signature + "` returns them"
+			if strings.Contains(reason, "shorter than its canonical runtime") {
+				next += " (or `custodian groups complete " + g.Keeper + "` if the file is whole)"
+			}
+			pg.Reason = strings.Replace(reason, "; run `custodian plan` again", next, 1)
 		}
 		return pg
 	}
@@ -406,6 +410,8 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		var err error
 		if reason, err = liveShortReason(ctx, p.l, keeper, g.SceneIDs, others, g.Signature); err != nil {
 			reason = err.Error()
+		} else if reason != "" && len(pg.Leftovers) > 0 {
+			reason += " (a file left over from an earlier merge has no scene for undo to return it to: keep or delete it in Stash)"
 		}
 	}
 	if reason != "" {
@@ -424,7 +430,18 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 
 	if p.opts.Commit {
 		// Detached: the files are gone, and the ledger has to say so whatever
-		// became of the run.
+		// became of the run. The keeper stays held to the longest copy gone.
+		var durations []float64
+		var merged []string
+		for _, lo := range append(slices.Clone(pg.Losers), pg.Leftovers...) {
+			durations = append(durations, lo.Duration)
+			if lo.SceneID != "" {
+				merged = append(merged, lo.SceneID)
+			}
+		}
+		if err := p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, merged, p.runID); err != nil {
+			pg.Errs = append(pg.Errs, err.Error())
+		}
 		if err := p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
 			return pg

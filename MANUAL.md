@@ -444,14 +444,27 @@ mark and keeps it off that file. It needs the file's oshash, so it cannot cover
 a later file; `--undo` withdraws it and puts back the marks it lifted. A file
 Stash never probed (no duration) is marked against any runtime on file, and
 is not kept while another copy has a duration; copies with no duration are
-never called alike, so such a group is `conflicted` at scan. `apply` and
-`prune` also read every copy as Stash has it now: a copy with no duration
-holds the group until Stash probes it (or `groups dismiss` it), a keeper
-shorter than another copy at the trimmed line is refused — `plan` does not
-choose one — and a keeper shorter than a runtime on file is refused unless
-that file was marked `groups complete`, which answers runtimes only. `plan` refuses `--verdict quarantined` and
-`reclaimed`, and leaves such groups alone under any other filter: their
-keepers are what `prune` and `undo` read.
+never called alike, so such a group is `conflicted` at scan.
+
+One rule decides whether a copy can be kept, in `plan` and again in `apply`
+and `prune` against every copy as Stash has it now:
+
+- A copy within the trimmed line of every runtime on file is whole. It
+  competes on quality whatever the other copies run, so a 4K copy that
+  matches the runtime beats a longer 480p one.
+- With no runtime on file, or when `groups complete` lifted a copy's runtime
+  check, it must not be shorter than another copy at the trimmed line. That
+  includes the longest copy `prune` already merged into any of the group's
+  scenes, so a copy deleted in an earlier group still counts.
+  `groups complete` does not lift this.
+- A keeper with no duration is never kept. While copies are being compared,
+  a copy with no duration holds the group until Stash probes it.
+
+A scene can sit in two groups (it carries two endpoints' stash_ids). `apply`
+quarantines a scene only when it is not the keeper of another unsettled
+group; overlapping groups are applied one at a time. `plan` refuses
+`--verdict quarantined` and `reclaimed`, and leaves such groups alone under
+any other filter: their keepers are what `prune` and `undo` read.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

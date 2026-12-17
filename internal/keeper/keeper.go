@@ -55,6 +55,15 @@ type Rules struct {
 	// Cuts are scenes whose file a canonical judgement found shorter
 	// (ledger.CutScenes); none of them is ever the keeper.
 	Cuts map[string]string
+	// Runtimes are the group's usable runtimes on file. A copy within the
+	// trimmed line of all of them is whole; only without that is it held to
+	// the other copies (Whole).
+	Runtimes []float64
+	// Complete are scenes whose file the operator marked complete: their
+	// runtime check is lifted, which leaves the copy comparison.
+	Complete map[string]bool
+	// Merged is, per scene, the longest copy prune already merged into it.
+	Merged map[string]float64
 
 	// Eligible restricts Choose's keeper pool to these scene ids — the
 	// completeness rule for a `partial` group (REBUILD.md §4.3):
@@ -225,18 +234,25 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	for _, id := range outside {
 		measured = measured || files[id].Duration > 0
 	}
-	// A copy shorter than another at the trimmed line is not kept either:
-	// apply holds the keeper to every copy.
-	var longest float64
-	for _, id := range g.SceneIDs {
-		longest = math.Max(longest, files[id].Duration)
+	others := func(self string) []float64 {
+		var ds []float64
+		for _, id := range g.SceneIDs {
+			if id != self {
+				ds = append(ds, files[id].Duration)
+			}
+			ds = append(ds, r.Merged[id])
+		}
+		return ds
 	}
-	shorter := func(d float64) bool { return d > 0 && d < longest-math.Min(0.05*longest, 90) }
+	shorter := func(id string) bool {
+		d := files[id].Duration
+		return d > 0 && !Whole(d, r.Runtimes, r.Complete[id], others(id))
+	}
 	var whole, cut []string
 	for _, id := range outside {
 		// A file never probed cannot be shown complete; beside one that was,
 		// it is not the copy kept.
-		if _, ok := r.Cuts[id]; ok || (measured && files[id].Duration <= 0) || shorter(files[id].Duration) {
+		if _, ok := r.Cuts[id]; ok || (measured && files[id].Duration <= 0) || shorter(id) {
 			cut = append(cut, id)
 		} else {
 			whole = append(whole, id)
@@ -246,7 +262,8 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if len(whole) == 0 {
 			return Choice{Steps: []Step{{
 				Rule: "cut", Outcome: "no keeper",
-				Detail: "every copy outside quarantine was found shorter than its canonical runtime or another copy",
+				Detail: fmt.Sprintf("every copy outside quarantine (%s) was found shorter than a runtime on file or another copy — "+
+					"`custodian groups complete <id>` if one is whole, or bring a longer copy out of quarantine, sync and plan again", strings.Join(cut, ", ")),
 			}}}
 		}
 		cutStep = &Step{Rule: "cut", Outcome: "excluded: " + strings.Join(cut, ", "),
@@ -271,7 +288,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if len(filterEligible(pool, r.Eligible)) == 0 && len(filterEligible(ids, r.Eligible)) > 0 {
 			return Choice{Steps: []Step{{
 				Rule: "completeness", Outcome: "no keeper",
-				Detail: "every complete copy is inside " + r.QuarantineDir + " or found shorter than its canonical runtime",
+				Detail: "every complete copy is inside " + r.QuarantineDir + " or found shorter than a runtime on file or another copy — bring one out of quarantine, sync and plan again",
 			}}}
 		}
 		if restricted := filterEligible(pool, r.Eligible); len(restricted) > 0 {
@@ -516,4 +533,37 @@ func pick(aID, bID string, cmp int) string {
 		return aID
 	}
 	return bID
+}
+
+// Short reports whether d falls short of than at the trimmed line, min(5%, 90 s).
+func Short(d, than float64) bool { return d < than-math.Min(0.05*than, 90) }
+
+// Whole is the one rule for a copy of duration d: within the trimmed line of
+// every runtime on file it is whole, whatever the other copies run; with no
+// runtime on file, or its runtime check lifted (complete), it must not be
+// short of any other copy (others, durations ≤ 0 ignored).
+func Whole(d float64, runtimes []float64, complete bool, others []float64) bool {
+	if len(runtimes) > 0 && !complete {
+		for _, rt := range runtimes {
+			if Short(d, rt) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(runtimes) > 0 {
+		vouched := true
+		for _, rt := range runtimes {
+			vouched = vouched && !Short(d, rt)
+		}
+		if vouched {
+			return true
+		}
+	}
+	for _, o := range others {
+		if o > 0 && Short(d, o) {
+			return false
+		}
+	}
+	return true
 }
