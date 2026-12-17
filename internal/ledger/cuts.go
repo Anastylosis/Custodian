@@ -280,6 +280,7 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
 		`INSERT OR IGNORE INTO cut_suspect_new(file_key, scene_id, detail) SELECT file_key, scene_id, ` + detail + ` FROM cut_suspect`,
 		`DROP TABLE cut_suspect`,
 		`ALTER TABLE cut_suspect_new RENAME TO cut_suspect`,
+		`INSERT OR IGNORE INTO upgrade_todo(name) VALUES ('seed_cuts')`,
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return false, fmt.Errorf("ledger: rebuilding cut_suspect: %w", err)
@@ -482,7 +483,11 @@ func (l *Ledger) LastFiles(ctx context.Context, sceneIDs []string) (map[string][
 		return out, nil
 	}
 	placeholders, args := inClause(sceneIDs)
-	rows, err := l.db.QueryContext(ctx, `SELECT scene_id, id, path, duration FROM file WHERE scene_id IN (`+placeholders+`) ORDER BY scene_id, id`, args...)
+	// Only files the scene still had when it went: one it dropped long before
+	// was never a copy in its group.
+	rows, err := l.db.QueryContext(ctx, `SELECT f.scene_id, f.id, f.path, f.duration FROM file f JOIN scene s ON s.id = f.scene_id
+		WHERE f.scene_id IN (`+placeholders+`) AND (f.gone_run IS NULL OR (s.gone_run IS NOT NULL AND f.gone_run >= s.gone_run))
+		ORDER BY f.scene_id, f.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: reading last files: %w", err)
 	}

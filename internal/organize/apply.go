@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
@@ -354,7 +355,7 @@ func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result,
 		if strings.HasPrefix(s.Reason, "source vanished") && a.mover != nil {
 			if seen, _ := a.mover.FolderListed(ctx, s.Move.SrcStash); !seen {
 				report.SidecarsFailed++
-				report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending --commit`)", s.Move.SrcStash))
+				report.SidecarNotes = append(report.SidecarNotes, pinnedNote(s.Move.SrcStash))
 				_ = a.l.NotePendingSidecar(logCtx, ledger.PendingSidecar{FileID: fileID, Src: s.Move.SrcStash, Suffix: s.Move.Suffix, Note: "its folder listed nothing"})
 				continue
 			}
@@ -560,6 +561,18 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 			continue
 		}
 		if !commit {
+			// What --commit would find: a subtitle gone from a folder that
+			// still lists settles, one in a folder listing nothing waits.
+			if st, _ := mover.Find(ctx, p.Src, 0); st != sidecar.FilePresent {
+				if listed, _ := mover.FolderListed(ctx, p.Src); !listed {
+					report.SidecarsFailed++
+					report.SidecarNotes = append(report.SidecarNotes, pinnedNote(p.Src))
+				} else {
+					report.SidecarsVanished++
+					report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: gone from its folder — --commit stops tracking it", p.Src))
+				}
+				continue
+			}
 			report.SidecarsMoved++
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("would bring %s → %s (left behind by an earlier run)", p.Src, dst))
 			continue
@@ -586,24 +599,42 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 	return report, nil
 }
 
-// ForgetPending lists every pending subtitle, the gone files' too, and with
-// commit drops the rows: the way out for one whose folder is gone for good.
-func ForgetPending(ctx context.Context, l *ledger.Ledger, commit bool) ([]ledger.PendingSidecar, error) {
+// pinnedNote is said of a pending subtitle whose folder lists nothing.
+func pinnedNote(src string) string {
+	return fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending %q --commit`)", src, src)
+}
+
+// ForgetPending finds the pending subtitles named (their source paths), the
+// gone files' too, and with commit stops tracking them: the way out for one
+// whose folder is gone for good. Names matching no row are returned apart.
+func ForgetPending(ctx context.Context, l *ledger.Ledger, srcs []string, commit bool) ([]ledger.PendingSidecar, []string, error) {
 	live, err := l.PendingSidecars(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	gone, err := l.PendingSidecarsOfGoneFiles(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	all := append(live, gone...)
+	var found []ledger.PendingSidecar
+	var unknown []string
+	for _, src := range srcs {
+		hit := false
+		for _, p := range append(slices.Clone(live), gone...) {
+			if p.Src == src {
+				found, hit = append(found, p), true
+			}
+		}
+		if !hit {
+			unknown = append(unknown, src)
+		}
+	}
 	if commit {
-		for _, p := range all {
+		for _, p := range found {
 			if err := l.DeletePendingSidecar(ctx, p.FileID, p.Src); err != nil {
-				return all, err
+				return found, unknown, err
 			}
 		}
 	}
-	return all, nil
+	return found, unknown, nil
 }

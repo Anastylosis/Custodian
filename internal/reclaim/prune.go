@@ -972,8 +972,7 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 				if err != nil {
 					return nil, "", err
 				}
-				return nil, fmt.Sprintf("scene %s is gone, but its file %s lives on under scene %s at %s — "+
-					"prune deletes only what it can account for: delete or keep that file by hand, then prune again", id, f.FileID, other, path), nil
+				return nil, livesOnReason(id, path, other, g.Signature), nil
 			}
 			if f.Path == "" {
 				continue
@@ -984,9 +983,9 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 			}
 			for _, sc := range scenes {
 				for _, sf := range sc.Files {
-					if sf.Path == f.Path {
-						return nil, fmt.Sprintf("scene %s is gone, but its file %s is still in Stash under scene %s — "+
-							"prune deletes only what it can account for: delete or keep that file by hand, then prune again", id, f.Path, sc.ID), nil
+					// Another file now at that path is not this one.
+					if sf.Path == f.Path && sf.ID == f.FileID {
+						return nil, livesOnReason(id, f.Path, sc.ID, g.Signature), nil
 					}
 				}
 			}
@@ -994,4 +993,10 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 		}
 	}
 	return durations, "", nil
+}
+
+// livesOnReason is why a group whose loser's file lives on is not settled.
+func livesOnReason(loser, path, scene, signature string) string {
+	return fmt.Sprintf("scene %s is gone, but its file %s lives on under scene %s — nothing is settled or deleted; "+
+		"delete that file in Stash and prune again, or `custodian undo %s` to release the group and keep it", loser, path, scene, signature)
 }

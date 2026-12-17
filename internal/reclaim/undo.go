@@ -595,22 +595,7 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 		lr.Errs = append(lr.Errs, err.Error())
 		return lr
 	case !found:
-		// Gone before apply did anything to it (deleted by hand): nothing to
-		// reverse, and the group can still be released.
-		applied, err := u.l.AppliedFiles(ctx, g.Signature)
-		if err != nil {
-			lr.Errs = append(lr.Errs, err.Error())
-			return lr
-		}
-		touched := slices.ContainsFunc(applied, func(f ledger.AppliedFile) bool { return f.SceneID == sceneID })
-		for _, m := range u.pending("tag", "scene "+sceneID) {
-			touched = touched || runs[m.RunID] || m.RunID == g.AppliedRun
-		}
-		if touched {
-			lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined")
-		} else {
-			lr.Notes = append(lr.Notes, "scene is gone from Stash; apply had not reached it, so there is nothing to reverse")
-		}
+		u.goneLoser(ctx, g, sceneID, &lr)
 		return lr
 	}
 	pf := sc.PrimaryFile()
@@ -1245,4 +1230,50 @@ func (u *undoer) do(ctx context.Context, m ledger.Mutation, send func(context.Co
 	}
 	m.RunID = u.runID
 	return sendLogged(ctx, u.l, m, send)
+}
+
+// goneLoser is a loser scene gone from Stash: nothing to reverse when apply
+// never reached it, or when its file lives on under another scene; otherwise
+// an error.
+func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, lr *UndoLoserReport) {
+	// Gone before apply did anything to it (deleted by hand): nothing to
+	// reverse, and the group can still be released.
+	applied, err := u.l.AppliedFiles(ctx, g.Signature)
+	if err != nil {
+		lr.Errs = append(lr.Errs, err.Error())
+		return
+	}
+	var mine []ledger.AppliedFile
+	for _, f := range applied {
+		if f.SceneID == sceneID {
+			mine = append(mine, f)
+		}
+	}
+	touched := len(mine) > 0 || len(u.pending("tag", "scene "+sceneID)) > 0
+	if !touched {
+		lr.Notes = append(lr.Notes, "scene is gone from Stash; apply had not reached it, so there is nothing to reverse")
+		return
+	}
+	// Its file kept under another scene: nothing to bring back, and the
+	// group can be released.
+	for _, f := range mine {
+		if other, path, err := u.l.FileLivesOn(ctx, f.FileID, sceneID); err == nil && other != "" {
+			lr.Notes = append(lr.Notes, fmt.Sprintf("scene is gone from Stash; its file lives on under scene %s at %s, left as it is", other, path))
+			return
+		}
+		scenes, _, err := u.client.FindScenes(ctx, stash.SceneFilter{PathContains: f.Path}, 1, 50)
+		if err != nil {
+			lr.Errs = append(lr.Errs, err.Error())
+			return
+		}
+		for _, sc := range scenes {
+			for _, sf := range sc.Files {
+				if sf.ID == f.FileID {
+					lr.Notes = append(lr.Notes, fmt.Sprintf("scene is gone from Stash; its file lives on under scene %s at %s, left as it is", sc.ID, sf.Path))
+					return
+				}
+			}
+		}
+	}
+	lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined")
 }

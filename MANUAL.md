@@ -798,15 +798,19 @@ and while the subtitle's folder lists nothing. One that has vanished from a
 folder that still lists files, or whose place beside the video is taken, is
 reported and dropped, as is one whose file has left the library. The dry run
 lists what is pending. A folder deleted for good cannot be told from a share
-not mounted, so its subtitle stays pending: `custodian file --forget-pending`
-lists every pending subtitle, and with `--commit` (after a `YES`) stops
-tracking them; the files are not touched.
+not mounted, so its subtitle stays pending, and the note says so:
+`custodian file --forget-pending <path> --commit` (after a `YES`; repeat the
+flag for more) stops tracking the subtitles named, as the note names them;
+the files are not touched. A `--commit` with nothing else to do asks for
+`YES` only when a pending subtitle can be brought or settled.
 
 Commands that may write the ledger take a run lock (`<ledger>.lock` beside
 it — beside the real file, when the ledger path is a symlink), so a second
 custodian run against the same ledger is refused until the first finishes;
 `status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
-(listing) only read and take none. The OS releases the lock if a run dies.
+(listing) only read and take none, and open a copy in a read-only folder or
+mount read-only (it must already be at this build's schema). The OS releases
+the lock if a run dies.
 `doctor --generate-phashes --commit` holds it while it waits on Stash's
 job, which can take hours: other runs are refused until it finishes.
 

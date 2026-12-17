@@ -138,7 +138,11 @@ func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *led
 			return nil, nil, nil, nil, err
 		}
 	}
-	l, err := ledger.Open(ledgerPath)
+	open := ledger.Open
+	if !lock {
+		open = ledger.OpenForReading
+	}
+	l, err := open(ledgerPath)
 	if err != nil {
 		release()
 		return nil, nil, nil, nil, fmt.Errorf("opening ledger at %s: %w", ledgerPath, err)

@@ -298,3 +298,8 @@ CREATE TABLE IF NOT EXISTS applied_file (
   duration  REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (signature, file_id)
 );
+
+-- Upgrade steps begun but not finished, redone on the next open.
+CREATE TABLE IF NOT EXISTS upgrade_todo (
+  name TEXT PRIMARY KEY
+);

@@ -32,28 +32,13 @@ func followLinks(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}
-	// The target does not exist yet: follow the links by hand, each relative
-	// one from the real folder it sits in, as the kernel does.
-	for range 40 {
-		fi, err := os.Lstat(path)
-		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
-			break
+	// The ledger does not exist yet: let the kernel create it through the
+	// links (an empty file is a new ledger to Open), then resolve it.
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		_ = f.Close()
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
 		}
-		target, err := os.Readlink(path)
-		if err != nil {
-			break
-		}
-		if !filepath.IsAbs(target) {
-			dir := filepath.Dir(path)
-			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-				dir = resolved
-			}
-			target = filepath.Join(dir, target)
-		}
-		path = target
-	}
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		path = filepath.Join(dir, filepath.Base(path))
 	}
 	return path
 }

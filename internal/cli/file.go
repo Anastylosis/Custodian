@@ -16,7 +16,7 @@ import (
 var (
 	flagFileCommit bool
 	flagFileYes    bool
-	flagFileForget bool
+	flagFileForget []string
 	flagFileLimit  int
 	flagFileLedger string
 )
@@ -41,7 +41,7 @@ Dry-run default, --commit required, interactive YES prompt on commit.`,
 	}
 	cmd.Flags().BoolVar(&flagFileCommit, "commit", false, "actually move files (default is dry-run)")
 	cmd.Flags().BoolVar(&flagFileYes, "yes", false, "bypass the interactive YES prompt")
-	cmd.Flags().BoolVar(&flagFileForget, "forget-pending", false, "list the subtitles still pending and, with --commit, stop tracking them")
+	cmd.Flags().StringArrayVar(&flagFileForget, "forget-pending", nil, "a pending subtitle's path (as the note names it) to stop tracking, with --commit; repeatable")
 	cmd.Flags().IntVar(&flagFileLimit, "limit", 0, "limit how many scenes are considered (0 = no limit)")
 	cmd.Flags().StringVar(&flagFileLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
@@ -57,8 +57,8 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
-	if flagFileForget {
-		return forgetPending(ctx, out, l)
+	if len(flagFileForget) > 0 {
+		return forgetPending(ctx, out, l, flagFileForget)
 	}
 
 	result, err := organize.Scan(ctx, l, cfg, organize.ScanOptions{Limit: flagFileLimit})
@@ -126,11 +126,17 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	if total == 0 {
-		n := len(gone)
-		if mover != nil {
-			n += len(pending)
+		// Ask only when something can be done: rows waiting on their folder
+		// are reported, not prompted for.
+		dry, err := organize.RetryPending(ctx, l, mover, false, 0)
+		if err != nil {
+			return err
 		}
+		n := dry.SidecarsMoved + dry.SidecarsVanished + dry.SidecarsDropped
 		if n == 0 {
+			for _, note := range dry.SidecarNotes {
+				fmt.Fprintf(out, "  %s\n", note)
+			}
 			return nil
 		}
 		ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
@@ -193,30 +199,33 @@ func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *s
 	return nil
 }
 
-func forgetPending(ctx context.Context, out io.Writer, l *ledger.Ledger) error {
-	all, err := organize.ForgetPending(ctx, l, false)
-	if err != nil || len(all) == 0 {
-		if err == nil {
-			fmt.Fprintln(out, "No subtitles pending.")
-		}
+func forgetPending(ctx context.Context, out io.Writer, l *ledger.Ledger, srcs []string) error {
+	found, unknown, err := organize.ForgetPending(ctx, l, srcs, false)
+	if err != nil {
 		return err
 	}
-	for _, p := range all {
+	for _, src := range unknown {
+		fmt.Fprintf(out, "  %s: not a pending subtitle (the dry run of `custodian file` lists them)\n", src)
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	for _, p := range found {
 		fmt.Fprintf(out, "  %s (%s)\n", p.Src, p.Note)
 	}
 	if !flagFileCommit {
-		fmt.Fprintf(out, "\n%d pending. Dry run. Re-run with --commit to stop tracking them; the files stay where they are.\n", len(all))
+		fmt.Fprintf(out, "\n%d named. Dry run. Re-run with --commit to stop tracking them; the files stay where they are.\n", len(found))
 		return nil
 	}
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
-		Action: "stop tracking subtitles left behind", GroupCount: len(all), SceneCount: len(all),
+		Action: "stop tracking subtitles left behind", GroupCount: len(found), SceneCount: len(found),
 	}, flagFileYes)
 	if err != nil || !ok {
 		return err
 	}
-	all, err = organize.ForgetPending(ctx, l, true)
+	found, _, err = organize.ForgetPending(ctx, l, srcs, true)
 	if err == nil {
-		fmt.Fprintf(out, "Stopped tracking %d subtitle(s).\n", len(all))
+		fmt.Fprintf(out, "Stopped tracking %d subtitle(s).\n", len(found))
 	}
 	return err
 }

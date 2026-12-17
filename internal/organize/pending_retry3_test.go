@@ -52,7 +52,7 @@ func TestExecuteKeepsARowWhoseFolderListsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, _ := ForgetPending(context.Background(), l, false)
+	all, _ := l.PendingSidecars(context.Background())
 	t.Logf("moved=%d skipped=%d failed=%d notes=%q pending=%v", rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsFailed, rep.SidecarNotes, all)
 	if len(all) == 0 {
 		t.Errorf("row cleared although the subtitle's folder lists nothing (share not mounted)")
@@ -120,7 +120,7 @@ func TestGoneRowsAreCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, _ := ForgetPending(ctx, l, false)
+	left, _ := l.PendingSidecarsOfGoneFiles(ctx)
 	n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed + rep.SidecarsDropped
 	t.Logf("n=%d notes=%q left=%d", n, rep.SidecarNotes, len(left))
 	if len(left) == 0 && n == 0 && len(rep.SidecarNotes) > 0 {

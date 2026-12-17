@@ -48,9 +48,17 @@ func TestForgetPendingClearsARowWhileTheShareIsDown(t *testing.T) {
 	if len(rep.SidecarNotes) != 1 || !strings.Contains(rep.SidecarNotes[0], "--forget-pending") {
 		t.Errorf("notes %q do not name the way out", rep.SidecarNotes)
 	}
-	if all, err := ForgetPending(context.Background(), l, true); err != nil || len(all) != 1 {
-		t.Fatalf("ForgetPending = %v, %v", all, err)
+	if !strings.Contains(rep.SidecarNotes[0], `--forget-pending "/incoming/S/1.en.srt"`) {
+		t.Errorf("note %q does not name the exact subtitle", rep.SidecarNotes[0])
 	}
+	pendSidecar(t, l, "f1", "/incoming/T/1.fr.srt", ".fr.srt")
+	if found, unknown, err := ForgetPending(context.Background(), l, []string{"/incoming/S/1.en.srt", "/nope.srt"}, true); err != nil || len(found) != 1 || len(unknown) != 1 {
+		t.Fatalf("ForgetPending = %v, %v, %v", found, unknown, err)
+	}
+	if p, _ := l.PendingSidecars(context.Background()); len(p) != 1 || p[0].Src != "/incoming/T/1.fr.srt" {
+		t.Fatalf("pending %v; want only the subtitle not named left", p)
+	}
+	_, _, _ = ForgetPending(context.Background(), l, []string{"/incoming/T/1.fr.srt"}, true)
 	if p, _ := l.PendingSidecars(context.Background()); len(p) != 0 {
 		t.Errorf("still pending after --forget-pending: %v", p)
 	}

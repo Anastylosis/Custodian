@@ -165,9 +165,18 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if current < 11 || rebuilt {
+	// The rebuild leaves a marker its own transaction commits, so a seed the
+	// process did not live to run is run on the next open.
+	var todo int
+	if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upgrade_todo WHERE name = 'seed_cuts'`).Scan(&todo); err != nil {
+		return fmt.Errorf("ledger: reading upgrade_todo: %w", err)
+	}
+	if current < 11 || rebuilt || todo > 0 {
 		if err := l.seedCuts(ctx); err != nil {
 			return err
+		}
+		if _, err := l.db.ExecContext(ctx, `DELETE FROM upgrade_todo WHERE name = 'seed_cuts'`); err != nil {
+			return fmt.Errorf("ledger: clearing upgrade_todo: %w", err)
 		}
 	}
 
@@ -246,4 +255,31 @@ func transient(err error) bool {
 	m := err.Error()
 	return strings.Contains(m, "locked") || strings.Contains(m, "busy") || strings.Contains(m, "BUSY") ||
 		strings.Contains(m, "UNIQUE constraint failed: schema_version")
+}
+
+// OpenForReading opens the ledger like Open, or, where it cannot be written
+// at all (a read-only folder or mount: WAL needs its side files), as an
+// immutable read-only copy — nothing can change it there. Such a copy must
+// already be at this build's schema.
+func OpenForReading(path string) (*Ledger, error) {
+	l, err := Open(path)
+	if err == nil || !readOnlyErr(err) {
+		return l, err
+	}
+	db, oerr := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	if oerr != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	var v int
+	if qerr := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v); qerr != nil || v < currentSchemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w (read-only, and from an older build: open it once where it can be written)", err)
+	}
+	return &Ledger{db: db}, nil
+}
+
+func readOnlyErr(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "readonly") || strings.Contains(m, "read-only") || strings.Contains(m, "unable to open")
 }
