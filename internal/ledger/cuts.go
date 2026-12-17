@@ -555,13 +555,21 @@ func (l *Ledger) RecordMergedFor(ctx context.Context, keeper string, groupScenes
 	if err != nil {
 		return err
 	}
+	// What the merged scenes carried from earlier merges is held the same way.
+	carried, err := l.MergedLengths(ctx, merged)
+	if err != nil {
+		return err
+	}
+	for _, d := range carried {
+		durations = append(durations, d)
+	}
 	if len(runtimes) > 0 {
 		longest := slices.Max(runtimes)
 		for i, d := range durations {
 			durations[i] = math.Min(d, longest)
 		}
 	}
-	return l.RecordMerged(ctx, keeper, durations, merged, runID)
+	return l.RecordMerged(ctx, keeper, durations, nil, runID)
 }
 
 // AppliedBy lists the groups whose apply recorded quarantining this file.

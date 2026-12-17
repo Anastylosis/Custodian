@@ -488,7 +488,8 @@ group, so groups sharing one scene are applied one at a time. When `prune`
 finds every loser already gone (a delete Stash finished though the client
 gave up, or a merge done by hand) it settles the group, sending nothing — a
 loser gone while others remain is accounted for the same way before the rest
-are merged —
+are merged (one whose file lives on under another scene holds the group;
+`undo` then brings that file out of quarantine and releases it) —
 but only when every file `apply` quarantined for it is gone from Stash too; a
 loser file Stash re-homed under another scene is named and the group held. `plan` refuses
 `--verdict quarantined` and `reclaimed`, and leaves such groups alone under

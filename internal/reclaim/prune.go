@@ -813,17 +813,30 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		pg.Skipped, pg.Reason = true, err.Error()
 		return pg
 	}
+	// Only this group's own moves: one apply run can quarantine files for
+	// several groups, and another's file merged onto this scene is not ours.
+	own, err := p.l.AppliedFiles(ctx, g.Signature)
+	if err != nil {
+		pg.Skipped, pg.Reason = true, err.Error()
+		return pg
+	}
+	ours := func(fileID string) (ledger.Mutation, bool) {
+		if len(own) > 0 && !slices.ContainsFunc(own, func(f ledger.AppliedFile) bool { return f.FileID == fileID }) {
+			return ledger.Mutation{}, false
+		}
+		return findRow(rows, "move", "file "+fileID)
+	}
 	// The survivor is the file of this same scene that apply never moved.
 	var survivor *stash.File
 	for i := range sc.Files {
-		if _, moved := findRow(rows, "move", "file "+sc.Files[i].ID); !moved {
+		if _, moved := ours(sc.Files[i].ID); !moved {
 			survivor = &sc.Files[i]
 			break
 		}
 	}
 	for i := range sc.Files {
 		f := &sc.Files[i]
-		move, ok := findRow(rows, "move", "file "+f.ID)
+		move, ok := ours(f.ID)
 		if !ok {
 			continue // a file this group kept — never moved
 		}
@@ -1012,7 +1025,7 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 // livesOnReason is why a group whose loser's file lives on is not settled.
 func livesOnReason(loser, path, scene, signature string) string {
 	return fmt.Sprintf("scene %s is gone, but its file %s lives on under scene %s — nothing is settled or deleted; "+
-		"delete that file in Stash and prune again, or `custodian undo %s` to release the group and keep it", loser, path, scene, signature)
+		"`custodian undo %s` releases the group and brings that file out of quarantine", loser, path, scene, signature)
 }
 
 // recordMerged holds the keeper to the copies it absorbs (RecordMergedFor).

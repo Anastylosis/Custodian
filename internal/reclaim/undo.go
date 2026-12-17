@@ -1041,7 +1041,9 @@ func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow le
 		return nil, nil, err
 	}
 	if !found {
-		return nil, nil, fmt.Errorf("keeper %s is gone from Stash", keeperID)
+		// Merged away or deleted by hand: there is no keeper left to restore,
+		// and the losers are already home.
+		return nil, []string{fmt.Sprintf("keeper %s is gone from Stash — its fields are not restored", keeperID)}, nil
 	}
 
 	update, clearFields, restored, notes := diffRestore(sc, before, after)
@@ -1267,7 +1269,7 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 	// group can be released.
 	for _, f := range mine {
 		if other, path, err := u.l.FileLivesOn(ctx, f.FileID, sceneID); err == nil && other != "" {
-			if other == g.Keeper && insideDir(path, u.opts.QuarantineDir) {
+			if insideDir(path, u.opts.QuarantineDir) {
 				u.leftoverBack(ctx, g, f.FileID, path, lr)
 				return
 			}
@@ -1282,7 +1284,7 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 		for _, sc := range scenes {
 			for _, sf := range sc.Files {
 				if sf.ID == f.FileID {
-					if sc.ID == g.Keeper && insideDir(sf.Path, u.opts.QuarantineDir) {
+					if insideDir(sf.Path, u.opts.QuarantineDir) {
 						u.leftoverBack(ctx, g, sf.ID, sf.Path, lr)
 						return
 					}
@@ -1320,9 +1322,10 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 	lr.Notes = append(lr.Notes, "scene is gone from Stash with its file; nothing to bring back — the keeper stays held to its length")
 }
 
-// leftoverBack brings home a loser's file that an interrupted prune left on
-// the keeper inside quarantine: the merge cannot be undone, but the file can
-// leave quarantine, where nothing would ever take it out again.
+// leftoverBack brings home a loser's file that lives on, merged into another
+// scene (an interrupted prune, or by hand), inside quarantine: the merge
+// cannot be undone, but the file can leave quarantine, where nothing would
+// ever take it out again.
 func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path string, lr *UndoLoserReport) {
 	moves := u.quarantineMoves(g, fileID)
 	origin, ok := u.origin(moves)
@@ -1339,5 +1342,5 @@ func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path 
 		return
 	}
 	lr.MovedBack = true
-	lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged into keeper %s; its file left quarantine for %s and stays on the keeper", g.Keeper, origin))
+	lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged away; its file left quarantine for %s and stays on the scene now holding it", origin))
 }
