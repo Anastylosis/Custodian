@@ -141,7 +141,7 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 	if err != nil || !found {
 		t.Fatalf("FindScene(loser %s) after apply: found=%v err=%v", loserID, found, err)
 	}
-	if !hasTag(quarantined, DefaultTag) {
+	if !hasTag(quarantined, DefaultTag, "") {
 		t.Fatalf("loser %s tags = %v after apply, want %s", loserID, quarantined.Tags, DefaultTag)
 	}
 	if !strings.HasPrefix(quarantined.PrimaryFile().Path, applyOpts.QuarantineDir+"/") {
@@ -162,7 +162,7 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 	if err != nil || !found {
 		t.Fatalf("FindScene(loser %s) after undo: found=%v err=%v", loserID, found, err)
 	}
-	if hasTag(restored, DefaultTag) {
+	if hasTag(restored, DefaultTag, "") {
 		t.Errorf("loser %s still carries %s after undo: %v", loserID, DefaultTag, restored.Tags)
 	}
 	if restored.PrimaryFile().Path != loserOriginalPath {
@@ -412,7 +412,7 @@ func TestIntegrationApplyThenPrune(t *testing.T) {
 	if !found {
 		t.Fatalf("FindScene(loser %s): not found after Apply", loserID)
 	}
-	if !hasTag(loserScene, DefaultTag) {
+	if !hasTag(loserScene, DefaultTag, "") {
 		t.Errorf("loser %s tags = %v, want %s", loserID, loserScene.Tags, DefaultTag)
 	}
 	loserFile := loserScene.PrimaryFile()

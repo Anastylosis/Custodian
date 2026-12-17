@@ -600,17 +600,26 @@ func (a *applier) ownTags(ctx context.Context) (*ownTags, error) {
 		name string
 		id   *string
 	}{{a.opts.Tag, &own.quarantineID}, {a.opts.MistagTag, &own.mistagID}} {
-		id, found, err := a.client.FindTag(ctx, t.name)
-		if err == nil && !found {
-			id, _, err = a.client.FindTagByAlias(ctx, t.name)
-		}
+		id, err := tagID(ctx, a.client, t.name)
 		if err != nil {
-			return nil, fmt.Errorf("reclaim: looking up tag %s: %w", t.name, err)
+			return nil, err
 		}
 		*t.id = id
 	}
 	a.own = own
 	return own, nil
+}
+
+// tagID finds a tag by name, else by alias; "" when there is none.
+func tagID(ctx context.Context, c *stash.Client, name string) (string, error) {
+	id, found, err := c.FindTag(ctx, name)
+	if err == nil && !found {
+		id, _, err = c.FindTagByAlias(ctx, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("reclaim: looking up tag %s: %w", name, err)
+	}
+	return id, nil
 }
 
 func (o *ownTags) isQuarantine(t stash.Tag) bool {

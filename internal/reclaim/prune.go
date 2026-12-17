@@ -261,12 +261,19 @@ type pruner struct {
 	// watch reads the sidecar plans' errors across the run. Prune is where it
 	// matters most: the video a stranded subtitle belonged to is deleted.
 	watch sidecar.Watch
+	// tagID is the quarantine tag's id, so a renamed tag still matches.
+	tagID string
 }
 
 func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Group) error {
 	if err := p.backup(ctx, rep); err != nil {
 		return err
 	}
+	id, err := tagID(ctx, p.client, p.opts.Tag)
+	if err != nil {
+		return err
+	}
+	p.tagID = id
 	for _, g := range groups {
 		// Asked before every group: once the library backend is gone, or
 		// plainly not there, the next video must not be deleted. Nor is a group
@@ -410,7 +417,7 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledge
 			gone = append(gone, id) // merged by an earlier prune, or deleted by hand
 			continue
 		}
-		if !hasTag(sc, p.opts.Tag) {
+		if !hasTag(sc, p.opts.Tag, p.tagID) {
 			// Un-tagged by someone, or never tagged at all: apply puts a group
 			// on record with its first write, so one that broke or was
 			// interrupted part-way is here too, and says so in the log.
@@ -794,9 +801,9 @@ func pathsOf(losers, leftovers []PruneLoser) string {
 	return strings.Join(out, ", ")
 }
 
-func hasTag(sc *stash.Scene, name string) bool {
+func hasTag(sc *stash.Scene, name, id string) bool {
 	for _, t := range sc.Tags {
-		if strings.EqualFold(t.Name, name) {
+		if (id != "" && t.ID == id) || strings.EqualFold(t.Name, name) {
 			return true
 		}
 	}

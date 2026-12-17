@@ -548,3 +548,23 @@ func TestPruneHoldsALoserWhoseMoveFailedEvenInsideQuarantine(t *testing.T) {
 		t.Errorf("writes = %v, want neither a merge nor a delete", w)
 	}
 }
+
+// A quarantine tag renamed in Stash, its old name kept as an alias, is still
+// the tag apply put on the losers.
+func TestPruneMatchesARenamedQuarantineTagByID(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	f.mu.Lock()
+	f.tagExists, f.tagID = true, "tag-1"
+	loser := f.scenes["11"]
+	loser.Tags = []stash.Tag{{ID: "tag-1", Name: "Renamed quarantine"}}
+	f.scenes["11"] = loser
+	f.mu.Unlock()
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if g := rep.Groups[0]; g.Skipped || len(g.Rescued) != 0 {
+		t.Fatalf("group = %+v, want it pruned, not read as rescued", g)
+	}
+}
