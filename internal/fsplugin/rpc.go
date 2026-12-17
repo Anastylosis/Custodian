@@ -101,7 +101,13 @@ func (r *Runner) audit(args map[string]any, resp Response) {
 		if resp.OK {
 			return // reads are not worth a line each
 		}
-		what = fmt.Sprintf("%s %q", op, argPath(args, "path"))
+		name := op
+		switch op {
+		case "readdir", "exists", "read", "version", "roots":
+		default:
+			name = fmt.Sprintf("%q", op) // the caller's own string
+		}
+		what = fmt.Sprintf("%s %q", name, argPath(args, "path"))
 	}
 	line := logPrefixInfo + "custodian-fs: " + what
 	if !resp.OK {
@@ -109,8 +115,12 @@ func (r *Runner) audit(args map[string]any, resp Response) {
 	}
 	// A newline inside the message would make Stash read the rest as a
 	// separate, unprefixed line.
-	_, _ = fmt.Fprintln(r.Log, strings.ReplaceAll(line, "\n", " "))
+	_, _ = fmt.Fprintln(r.Log, strings.NewReplacer("\n", " ", "\r", " ").Replace(line))
 }
+
+// MaxFrameBytes bounds what one session reads from Stash: a MaxContentBytes
+// write in base64 plus the envelope.
+const MaxFrameBytes = MaxContentBytes/3*4 + 4<<20
 
 // stdio adapts a reader and a writer into the single ReadWriteCloser net/rpc
 // wants.
@@ -126,6 +136,9 @@ func (stdio) Close() error { return nil }
 // net/rpc with the JSON-RPC codec and a service named RPCRunner — small enough
 // to implement here rather than import the whole stash module for it.
 func Serve(in io.Reader, out io.Writer, r *Runner) error {
+	// One session is one call; a frame past the largest legal write ends it
+	// instead of being read into memory whole.
+	in = io.LimitReader(in, MaxFrameBytes)
 	s := rpc.NewServer()
 	if err := s.RegisterName("RPCRunner", r); err != nil {
 		return err

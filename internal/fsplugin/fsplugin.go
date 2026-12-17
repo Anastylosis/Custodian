@@ -367,8 +367,7 @@ func (h *Handler) read(ctx context.Context, p string) (Response, error) {
 // a move is read by prune as "the survivor already has this caption" and the
 // source is then deleted as redundant.
 func (h *Handler) write(ctx context.Context, p, content string) (Response, error) {
-	// Cheap bound before decoding, so an oversized request is refused without
-	// allocating its decoded form.
+	// Spares the decoded copy only; the frame itself is bounded in Serve.
 	if base64.StdEncoding.DecodedLen(len(content)) > MaxContentBytes+2 {
 		return Response{}, fail(CodeTooLarge, "write: content is over the %d byte limit", MaxContentBytes)
 	}

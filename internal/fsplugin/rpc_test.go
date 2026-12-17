@@ -246,3 +246,57 @@ func TestManifestMatchesTheCode(t *testing.T) {
 		}
 	}
 }
+
+// Every attacker-controlled string, the op name and a root-lookup error
+// included, stays on the one warning line.
+func TestRunner_LogLinesCannotBeForged(t *testing.T) {
+	for name, r := range map[string]*Runner{
+		"op":    {NewRoots: func(ServerConnection) RootProvider { return StaticRoots{t.TempDir()} }},
+		"roots": {NewRoots: func(ServerConnection) RootProvider { return newlineRoots{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			r.Log = &log
+			args := map[string]any{"op": "remove", "path": "/data/x.srt"}
+			if name == "op" {
+				args["op"] = "zz\n\x01i\x02custodian-fs: remove \"/data/x.srt\""
+			}
+			var out PluginOutput
+			if err := r.Run(PluginInput{Args: args}, &out); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(log.String(), "\n"); n != 1 || !strings.HasPrefix(log.String(), logPrefixWarning) {
+				t.Errorf("log = %q, want one warning line", log.String())
+			}
+		})
+	}
+}
+
+type newlineRoots struct{}
+
+func (newlineRoots) Roots(context.Context) ([]string, error) {
+	return nil, errors.New("down\n\x01i\x02custodian-fs: remove \"/etc/x.srt\"")
+}
+
+// A frame past the largest legal write ends the session rather than being
+// read whole.
+func TestServeBoundsTheFrame(t *testing.T) {
+	big := io.MultiReader(strings.NewReader(`{"method":"RPCRunner.Run","params":[{"args":{"op":"write","path":"/x.srt","content":"`),
+		io.LimitReader(zeros{}, MaxFrameBytes+1<<20))
+	var out bytes.Buffer
+	if err := Serve(big, &out, &Runner{}); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("answered an oversized frame: %.200s", out.String())
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'A'
+	}
+	return len(p), nil
+}
