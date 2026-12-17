@@ -230,6 +230,12 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	pool = outside
 	var completeness *Step
 	if len(r.Eligible) > 0 {
+		if len(filterEligible(pool, r.Eligible)) == 0 && len(filterEligible(ids, r.Eligible)) > 0 {
+			return Choice{Steps: []Step{{
+				Rule: "completeness", Outcome: "no keeper",
+				Detail: "every complete copy's file is inside " + r.QuarantineDir,
+			}}}
+		}
 		if restricted := filterEligible(pool, r.Eligible); len(restricted) > 0 {
 			pool = restricted
 		}

@@ -545,3 +545,15 @@ func TestChooseNeverKeepsAQuarantinedCopy(t *testing.T) {
 		t.Errorf("Keeper = %q with every copy in quarantine, want none", got.Keeper)
 	}
 }
+
+func TestChooseKeepsNoCutWhenTheCompleteCopyIsInQuarantine(t *testing.T) {
+	complete := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, Size: 1_000_000, Path: "/data/_quarantine/full.mp4"}
+	cut := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, Size: 900_000, Path: "/data/lib/cut.mp4"}
+	r := DefaultRules()
+	r.QuarantineDir = "/data/_quarantine"
+	r.Eligible = []string{"1"}
+	got := Choose(group("1", "2"), map[string]ledger.PrimaryFile{"1": complete, "2": cut}, r)
+	if got.Keeper != "" {
+		t.Errorf("Keeper = %q, want none: the cut must not stand in for the complete copy", got.Keeper)
+	}
+}

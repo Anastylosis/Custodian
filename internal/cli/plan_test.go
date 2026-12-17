@@ -270,6 +270,35 @@ func TestChooseWiresOrganizeFiledForLocationTiebreak(t *testing.T) {
 	}
 }
 
+func TestChooseNeverKeepsTheCopyInQuarantine(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	insertSceneFile(t, l, "9906", "/data/_quarantine/best.mp4", "best.mp4", 9_000_000, 3840, 2160, 20_000_000, "hevc")
+	insertSceneFile(t, l, "9907", "/data/lib/worse.mp4", "worse.mp4", 1_000_000, 1920, 1080, 5_000_000, "h264")
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{{Signature: "sig1", SceneIDs: []string{"9906", "9907"}, Verdict: ledger.VerdictCertain}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictCertain})
+	if err != nil {
+		t.Fatalf("Groups: %v", err)
+	}
+	files, err := l.PrimaryFiles(ctx, allSceneIDs(groups))
+	if err != nil {
+		t.Fatalf("PrimaryFiles: %v", err)
+	}
+	cfg := &config.Config{Quarantine: config.Quarantine{Dir: "/data/_quarantine"}}
+	if _, _, err := choose(ctx, l, groups, files, cfg); err != nil {
+		t.Fatalf("choose: %v", err)
+	}
+	if groups[0].Keeper != "9907" {
+		t.Errorf("Keeper = %q, want 9907 over the better copy in quarantine", groups[0].Keeper)
+	}
+}
+
 func TestChooseLeavesMultifileGroupsToScan(t *testing.T) {
 	l := newPlanTestLedger(t)
 	ctx := context.Background()

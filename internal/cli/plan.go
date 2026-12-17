@@ -138,6 +138,9 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 // StagingPrefixes heuristic.
 func keeperRules(cfg *config.Config) keeper.Rules {
 	rules := keeper.DefaultRules()
+	if cfg != nil {
+		rules.QuarantineDir = cfg.Quarantine.Dir
+	}
 	if cfg != nil && cfg.Organize.BaseDir != "" && cfg.Organize.PathTemplate != "" {
 		orgCfg := &cfg.Organize
 		rules.Filed = func(p string) bool { return organize.Filed(p, orgCfg) }

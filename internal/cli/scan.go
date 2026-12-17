@@ -126,11 +126,7 @@ func buildGenerators(names []string, cfg *config.Config, client *stash.Client) (
 // quarantine directory, which lies inside the library root and would
 // otherwise pass organize.Filed's "is it under the base dir?" as filed.
 func multifileRules(cfg *config.Config) keeper.Rules {
-	rules := keeperRules(cfg)
-	if cfg != nil {
-		rules.QuarantineDir = cfg.Quarantine.Dir
-	}
-	return rules
+	return keeperRules(cfg)
 }
 
 // formatSummary renders an evidence.Summary as the plain-text lines `scan` prints.
