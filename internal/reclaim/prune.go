@@ -95,6 +95,8 @@ type PruneGroup struct {
 	Errs      []string
 	Bytes     int64
 	Done      bool
+	// sent: a merge or delete went out for the group, so --limit counts it.
+	sent bool
 }
 
 // PruneLoser is one loser scene about to be merged away and its file deleted.
@@ -295,7 +297,7 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 		} else {
 			pg = p.group(ctx, g)
 		}
-		if !pg.Skipped {
+		if pg.Done || pg.sent {
 			acted++
 		}
 		rep.Groups = append(rep.Groups, pg)
@@ -588,6 +590,7 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 		return err
 	}
 
+	pg.sent = true
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if len(sceneIDs) > 0 {
 		if err := a.do(ctx, ledger.Mutation{
@@ -755,6 +758,7 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		return pg
 	}
 
+	pg.sent = true
 	a := &applier{l: p.l, runID: p.runID, opts: Options{Commit: p.opts.Commit}}
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),

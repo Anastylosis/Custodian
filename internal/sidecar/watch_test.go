@@ -29,6 +29,12 @@ func TestWatch(t *testing.T) {
 		{"one unreadable folder never stops the run", []step{
 			{ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false},
 		}},
+		{"two unreadable folders taking turns never stop the run", []step{
+			{errors.New("list /lib/a: permission denied"), false, false},
+			{errors.New("list /lib/b: permission denied"), false, false},
+			{errors.New("list /lib/a: permission denied"), false, false},
+			{errors.New("list /lib/b: permission denied"), false, false},
+		}},
 		{"three folders failing in a row are a backend gone", []step{
 			{errors.New("list /lib/a: input/output error"), false, false},
 			{errors.New("list /lib/b: input/output error"), false, false},

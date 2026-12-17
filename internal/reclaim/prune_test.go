@@ -590,3 +590,23 @@ func TestPruneLimitCountsOnlyGroupsActedOn(t *testing.T) {
 		t.Errorf("BeyondLimit = %d, report:\n%s", rep.BeyondLimit, rep.String())
 	}
 }
+
+// A group held while planning, before anything is sent, does not use up
+// --limit either.
+func TestPruneLimitSkipsPastAGroupHeldWhilePlanning(t *testing.T) {
+	f, c, l, _ := pruneGroups(t, 2)
+	// Group 1's keeper is not on disk; group 2's is.
+	mv, _ := newRetiringMover(t, "/mnt/lib/_quarantine/worse1.mp4",
+		"/mnt/lib/_quarantine/worse2.mp4", "/mnt/lib/keep2/best.mp4")
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Sidecars: mv, Limit: 1})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if len(rep.Groups) != 2 || rep.Groups[0].Done || !rep.Groups[1].Done {
+		t.Fatalf("groups = %+v, want the first held and the second pruned", rep.Groups)
+	}
+	if !slices.Contains(f.writes(), "deleteFiles") {
+		t.Errorf("writes = %v, want the second group's delete", f.writes())
+	}
+}

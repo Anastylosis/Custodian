@@ -221,7 +221,7 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 			break
 		}
 		gr := a.group(ctx, g, files)
-		if !gr.Skipped {
+		if gr.Done || gr.Recorded {
 			acted++
 		}
 		rep.Groups = append(rep.Groups, gr)
@@ -236,7 +236,7 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 			break
 		}
 		mr := a.multifileGroup(ctx, g)
-		if !mr.Skipped {
+		if mr.Done || mr.Recorded {
 			acted++
 		}
 		rep.Multifiles = append(rep.Multifiles, mr)

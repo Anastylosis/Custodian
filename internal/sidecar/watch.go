@@ -33,8 +33,7 @@ const MaxFailedInARow = 3
 // that hold one are sequential.
 type Watch struct {
 	notVisible int
-	failed     int
-	lastFailed string
+	failed     map[string]bool // distinct failures since the last success
 	stopped    error
 }
 
@@ -45,7 +44,7 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 	switch {
 	case planErr == nil:
 		if w != nil {
-			w.notVisible, w.failed, w.lastFailed = 0, 0, ""
+			w.notVisible, w.failed = 0, nil
 		}
 		return false
 	case errors.Is(planErr, vfs.ErrBackendDown):
@@ -70,14 +69,14 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 			return false
 		}
 		// The same folder failing again repeats its message; only a new one counts.
-		if msg := planErr.Error(); msg != w.lastFailed {
-			w.failed++
-			w.lastFailed = msg
+		if w.failed == nil {
+			w.failed = map[string]bool{}
 		}
-		if w.failed >= MaxFailedInARow && w.stopped == nil {
+		w.failed[planErr.Error()] = true
+		if len(w.failed) >= MaxFailedInARow && w.stopped == nil {
 			w.stopped = fmt.Errorf(
 				"sidecars could not be inspected for %d videos in a row, so no more videos are touched — check `custodian doctor`: %w",
-				w.failed, planErr)
+				len(w.failed), planErr)
 		}
 		return w.stopped != nil
 	}
