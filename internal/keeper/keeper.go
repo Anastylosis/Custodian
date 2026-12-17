@@ -5,6 +5,7 @@ package keeper
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -224,11 +225,18 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	for _, id := range outside {
 		measured = measured || files[id].Duration > 0
 	}
+	// A copy shorter than another at the trimmed line is not kept either:
+	// apply holds the keeper to every copy.
+	var longest float64
+	for _, id := range g.SceneIDs {
+		longest = math.Max(longest, files[id].Duration)
+	}
+	shorter := func(d float64) bool { return d > 0 && d < longest-math.Min(0.05*longest, 90) }
 	var whole, cut []string
 	for _, id := range outside {
 		// A file never probed cannot be shown complete; beside one that was,
 		// it is not the copy kept.
-		if _, ok := r.Cuts[id]; ok || (measured && files[id].Duration <= 0) {
+		if _, ok := r.Cuts[id]; ok || (measured && files[id].Duration <= 0) || shorter(files[id].Duration) {
 			cut = append(cut, id)
 		} else {
 			whole = append(whole, id)
@@ -238,22 +246,22 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if len(whole) == 0 {
 			return Choice{Steps: []Step{{
 				Rule: "cut", Outcome: "no keeper",
-				Detail: "every copy outside quarantine was found shorter than its canonical runtime",
+				Detail: "every copy outside quarantine was found shorter than its canonical runtime or another copy",
 			}}}
 		}
 		cutStep = &Step{Rule: "cut", Outcome: "excluded: " + strings.Join(cut, ", "),
-			Detail: "found shorter than its canonical runtime"}
+			Detail: "found shorter than its canonical runtime or another copy"}
 		outside = whole
 	}
 	// A file in quarantine may be deleted by hand; it must never be the copy kept.
 	var excluded *Step
-	if len(outside) < len(ids) {
-		var in []string
-		for _, id := range ids {
-			if insideDir(files[id].Path, r.QuarantineDir) {
-				in = append(in, id)
-			}
+	var in []string
+	for _, id := range ids {
+		if insideDir(files[id].Path, r.QuarantineDir) {
+			in = append(in, id)
 		}
+	}
+	if len(in) > 0 {
 		excluded = &Step{Rule: "location", Outcome: "excluded: " + strings.Join(in, ", "),
 			Detail: "file inside " + r.QuarantineDir}
 	}

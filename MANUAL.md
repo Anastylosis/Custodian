@@ -446,9 +446,10 @@ Stash never probed (no duration) is marked against any runtime on file, and
 is not kept while another copy has a duration; copies with no duration are
 never called alike, so such a group is `conflicted` at scan. `apply` and
 `prune` also read every copy as Stash has it now: a copy with no duration
-holds the group until Stash probes it, and a keeper shorter than a runtime on
-file or than another copy (at the trimmed line) is refused unless that file
-was marked `groups complete`. `plan` refuses `--verdict quarantined` and
+holds the group until Stash probes it (or `groups dismiss` it), a keeper
+shorter than another copy at the trimmed line is refused — `plan` does not
+choose one — and a keeper shorter than a runtime on file is refused unless
+that file was marked `groups complete`, which answers runtimes only. `plan` refuses `--verdict quarantined` and
 `reclaimed`, and leaves such groups alone under any other filter: their
 keepers are what `prune` and `undo` read.
 

@@ -398,7 +398,10 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	if reason == "" {
 		others := map[string]float64{}
 		for _, lo := range pg.Losers {
-			others[lo.SceneID] = lo.Duration
+			others["scene "+lo.SceneID] = lo.Duration
+		}
+		for _, lo := range pg.Leftovers {
+			others["file "+lo.FileID] = lo.Duration
 		}
 		var err error
 		if reason, err = liveShortReason(ctx, p.l, keeper, g.SceneIDs, others, g.Signature); err != nil {
@@ -566,7 +569,7 @@ func (p *pruner) collectLeftovers(ctx context.Context, g ledger.Group, keeper *s
 	}
 
 	for _, f := range left {
-		pg.Leftovers = append(pg.Leftovers, PruneLoser{FileID: f.ID, Path: f.Path, Bytes: f.Size})
+		pg.Leftovers = append(pg.Leftovers, PruneLoser{FileID: f.ID, Path: f.Path, Bytes: f.Size, Duration: f.Duration})
 		pg.Bytes += f.Size
 	}
 	return ""

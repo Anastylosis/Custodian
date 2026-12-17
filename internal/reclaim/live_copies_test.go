@@ -90,8 +90,12 @@ func TestApplyHoldsTheKeeperToItsCopiesLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = l.FinishRun(t.Context(), run, ledger.RunSummary{})
-	if k := r11Plan(t, l, sig); k != "10" {
-		t.Fatalf("keeper %q", k)
+	if k := r11Plan(t, l, sig); k != "11" {
+		t.Errorf("plan kept %q, want the longer copy 11", k)
+	}
+	// A plan from before the probe: apply must refuse it.
+	if err := l.SetChoice(t.Context(), sig, "10", []string{"11"}, nil); err != nil {
+		t.Fatal(err)
 	}
 	if err := evidence.MarkScenes(t.Context(), l, 0); err != nil {
 		t.Fatal(err)

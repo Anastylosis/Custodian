@@ -38,9 +38,7 @@ func TestAnAppliedKeeperIsMarkedWhenSourcesDisagree(t *testing.T) {
 	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
 	seedScenes(t, l, []stash.Scene{fixtureScene("1", 7200, 1_000_000, "h1", sid), fixtureScene("2", 7100, 4_000_000, "h2", sid)})
 	runScan(t, l)
-	if k := keptBy(t, l); k != "2" {
-		t.Fatalf("setup: keeper %s", k)
-	}
+	// Applied by a build whose plan did not compare copies.
 	mustExec(t, l, `UPDATE candidate_group SET verdict = 'quarantined', keeper = '2'`)
 	for _, id := range []string{"1", "2"} {
 		putCanonical(t, l, id, "stash-box", "https://sb", 7200)

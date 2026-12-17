@@ -431,6 +431,6 @@ func runComplete(cmd *cobra.Command, args []string) error {
 	if err := l.MarkComplete(context.Background(), args[0], reason, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "scene %s's file recorded complete: %s — run `custodian plan`\n", args[0], reason)
+	fmt.Fprintf(cmd.OutOrStdout(), "scene %s's file recorded complete: %s — run `custodian plan`, or `custodian prune` if its group was applied\n", args[0], reason)
 	return nil
 }
