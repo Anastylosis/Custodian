@@ -78,12 +78,19 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 			continue
 		}
 
-		ext := extOf(m.Subtitle.Path)
+		ext := strings.ToLower(extOf(m.Subtitle.Path))
 		videoStem := trimExtension(pathmap.Base(best.Scene.Path))
 		dstDir := pathmap.Dir(best.Scene.Path)
 		dstStash := pathmap.Join(dstDir, videoStem+"."+m.Subtitle.Lang+ext)
+		if _, err := mp.ToLocal(dstStash); err != nil {
+			// Not reachable from here: never moved to Stash's own path.
+			plan.Skipped = append(plan.Skipped, SkippedPlacement{m.Subtitle.Path, err.Error()})
+			continue
+		}
 
-		if prev, taken := claimed[dstStash]; taken {
+		// Keyed ignoring case: on SMB a.SRT and a.srt are one file.
+		key := strings.ToLower(dstStash)
+		if prev, taken := claimed[key]; taken {
 			// Duplicate transcripts of the same video: keep the fuller one.
 			if m.Subtitle.Size > sizeOf(matches, plan.Moves[prev].SrcStash) {
 				plan.Skipped = append(plan.Skipped, SkippedPlacement{
@@ -95,7 +102,7 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 			}
 			continue
 		}
-		claimed[dstStash] = len(plan.Moves)
+		claimed[key] = len(plan.Moves)
 		plan.Moves = append(plan.Moves, newPlacement(m, best, dstStash, mp))
 	}
 	return plan
@@ -112,11 +119,7 @@ func newPlacement(m Match, best *Candidate, dstStash string, mp *pathmap.Mapper)
 	// The scan listed files by local path already, so SrcStash IS local here;
 	// the destination comes from Stash and must be translated.
 	p.SrcLocal = m.Subtitle.Path
-	if l, err := mp.ToLocal(dstStash); err == nil {
-		p.DstLocal = l
-	} else {
-		p.DstLocal = dstStash
-	}
+	p.DstLocal, _ = mp.ToLocal(dstStash) // checked by the caller
 	return p
 }
 

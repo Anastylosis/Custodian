@@ -101,13 +101,13 @@ func (l *Ledger) Stats(ctx context.Context) (Stats, error) {
 		return Stats{}, fmt.Errorf("ledger: counting cut marks: %w", err)
 	}
 
-	lastSync, err := l.LastRunOfKind(ctx, "full", "incremental")
+	lastSync, err := l.LastFinishedRunOfKind(ctx, "full", "incremental")
 	if err != nil {
 		return Stats{}, err
 	}
 	st.LastSync = lastSync
 
-	lastScan, err := l.LastRunOfKind(ctx, "scan")
+	lastScan, err := l.LastFinishedRunOfKind(ctx, "scan")
 	if err != nil {
 		return Stats{}, err
 	}

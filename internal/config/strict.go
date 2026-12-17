@@ -63,7 +63,8 @@ func decodeStrict(data []byte, cfg *Config) error {
 	dec := yaml.NewDecoder(bytes.NewReader(filtered))
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil {
-		return unknownKeyError(err)
+		// The line numbers are the re-encoded document's, not the file's.
+		return fmt.Errorf("%w (with retired keys removed; line numbers are approximate — `custodian config validate` names the retired keys)", unknownKeyError(err))
 	}
 	return nil
 }

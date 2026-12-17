@@ -1,6 +1,7 @@
 package subs
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
@@ -69,19 +70,13 @@ func TestBuildPlacementTranslatesDestinationToALocalPath(t *testing.T) {
 	}
 }
 
-// An unmapped destination must still produce a usable plan rather than an
-// empty path — falling back to the Stash path is visibly wrong in a dry run,
-// where an empty string would silently become the filesystem root.
-func TestBuildPlacementFallsBackWhenThePathIsNotMapped(t *testing.T) {
+func TestBuildPlacementSkipsAnUnmappedDestination(t *testing.T) {
 	m := match("/mnt/loose/x.srt", "en", 100, Confirmed, "1", "/elsewhere/A/B.mkv")
 
 	plan := BuildPlacement([]Match{m}, mapper(t), false)
 
-	if len(plan.Moves) != 1 {
-		t.Fatalf("moves = %d, want 1", len(plan.Moves))
-	}
-	if plan.Moves[0].DstLocal != "/elsewhere/A/B.en.srt" {
-		t.Errorf("DstLocal = %q, want the untranslated path", plan.Moves[0].DstLocal)
+	if len(plan.Moves) != 0 || len(plan.Skipped) != 1 || !strings.Contains(plan.Skipped[0].Reason, "path_map") {
+		t.Fatalf("plan = %+v; want the subtitle skipped, naming path_map", plan)
 	}
 }
 

@@ -169,7 +169,16 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 	for _, src := range sources {
 		canons, err := src.Lookup(ctx, scenes)
 		if err != nil {
-			return rep, fmt.Errorf("canonical: %s: %w", src.Name(), err)
+			// What came back before the failure is still an answer: kept, so
+			// the next run starts past it. Nothing is cleared — not every
+			// scene was answered.
+			for _, c := range canons {
+				c.FetchedRun = runID
+				if perr := l.PutCanonical(ctx, c); perr != nil {
+					return rep, fmt.Errorf("canonical: %w", perr)
+				}
+			}
+			return rep, fmt.Errorf("canonical: %s (%d answers kept): %w", src.Name(), len(canons), err)
 		}
 
 		sr := SourceReport{Source: src.Name(), LookedUp: len(scenes), Matched: len(canons)}

@@ -240,7 +240,12 @@ Two sources, both optional; configure whichever you have:
 - **FSS** — an [FSS](https://github.com/Anastylosis/FSS) catalogue, read from
   its SQLite database and/or its JSON exports. Matching is exact-key on
   normalised title plus date, so its hit rate is lower but its answers are
-  unambiguous.
+  unambiguous. A title only one row carries still needs that row's date to
+  agree when both are dated. The FSS database is opened read-only.
+
+One scene Stash no longer has does not fail a stash-box lookup: that chunk is
+asked for scene by scene and the missing one left out. A run that fails anyway
+keeps the answers it already had.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -792,7 +797,10 @@ are skipped — they are about to leave the library.
 A target already taken — by another scene's file, the scene's own other
 file, or another scene filed in the same run — is a conflict, and that file
 stays where it is. Paths are compared ignoring case, since on SMB and Windows
-shares `Ann/Pool.Day.mp4` and `ann/pool.day.mp4` are the same file.
+shares `Ann/Pool.Day.mp4` and `ann/pool.day.mp4` are the same file: a file
+whose target differs from where it is only in case is already correct, and
+two videos may not share one name stem in a folder (`.mp4` beside `.wmv`),
+since every subtitle name would be shared too.
 
 | Flag | Default | Meaning |
 |---|---|---|

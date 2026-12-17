@@ -81,15 +81,19 @@ func (s *FSSSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]led
 
 // matchOne finds the FSS row for one scene: every row sharing its
 // textmatch.Key(title), disambiguated by date when there is more than one.
-// Exactly one title match needs no date check (matched_by "title"); several
-// need exactly one whose date agrees — equal, or the row undated — else the
-// match is ambiguous and skipped.
+// Exactly one title match needs no other row ruled out (matched_by "title"),
+// but its date must still agree when both are dated; several need exactly one
+// whose date agrees — equal, or the row undated — else the match is
+// ambiguous and skipped.
 func (s *FSSSource) matchOne(sc ledger.SceneRef, index map[string][]fssRow) (fssRow, string, bool) {
 	titleMatches := candidatesByTitle(sc.Title, index)
 	switch len(titleMatches) {
 	case 0:
 		return fssRow{}, "", false
 	case 1:
+		if sc.Date != "" && len(filterByDate(titleMatches, sc.Date)) == 0 {
+			return fssRow{}, "", false // the same title, another release
+		}
 		return titleMatches[0], "title", true
 	}
 
@@ -146,7 +150,8 @@ type fssRow struct {
 }
 
 func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
-	db, err := sql.Open("sqlite", path)
+	// mode=ro: a mistyped path fails here instead of creating an empty db.
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
 		return nil, fmt.Errorf("canonical: opening fss db %s: %w", path, err)
 	}

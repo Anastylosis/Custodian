@@ -140,14 +140,21 @@ func Identify(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts 
 	if client == nil || l == nil {
 		return Report{}, fmt.Errorf("identify: a Stash client and a ledger are both required")
 	}
+	var rep Report
+	var err error
 	switch opts.Via {
 	case "url":
-		return identifyByURL(ctx, client, l, opts)
+		rep, err = identifyByURL(ctx, client, l, opts)
 	case "stash-box":
-		return identifyByStashBox(ctx, client, l, opts)
+		rep, err = identifyByStashBox(ctx, client, l, opts)
 	default:
 		return Report{}, fmt.Errorf("identify: --via must be url or stash-box (no default), got %q", opts.Via)
 	}
+	if err == nil && rep.JobErr != "" {
+		// The report says what failed; the exit status must too.
+		err = fmt.Errorf("identify: %s", rep.JobErr)
+	}
+	return rep, err
 }
 
 func identifyByURL(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Options) (Report, error) {

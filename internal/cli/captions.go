@@ -157,8 +157,17 @@ func sceneRefsFromLedger(ctx context.Context, l *ledger.Ledger) ([]subs.SceneRef
 	if err != nil {
 		return nil, err
 	}
+	// As `file` does: a duplicate's losing copy is leaving the library, and
+	// beside its keeper it would make every subtitle ambiguous.
+	losers, err := l.DuplicateLoserSceneIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]subs.SceneRef, 0, len(scenes))
 	for _, s := range scenes {
+		if losers[s.SceneID] {
+			continue
+		}
 		out = append(out, subs.SceneRef{
 			ID: s.SceneID, Title: s.Title, Date: s.Date, Studio: s.StudioName,
 			Performers: s.Performers,

@@ -3,6 +3,7 @@ package canonical
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -48,6 +49,11 @@ func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([
 			ids[j] = sc.ID
 		}
 		results, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, ids)
+		if err != nil && strings.Contains(err.Error(), "not found") {
+			// One scene gone from Stash fails the whole call: ask for each
+			// alone, and leave out the ones Stash no longer has.
+			results, err = s.oneByOne(ctx, ids)
+		}
 		if err != nil {
 			return out, fmt.Errorf("stash-box %s: %w", s.Endpoint, err)
 		}
@@ -130,4 +136,22 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 		}
 	}
 	return ledger.Canonical{}, false
+}
+
+// oneByOne scrapes ids singly; one Stash no longer has gets no result.
+func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.ScrapedScene, error) {
+	out := make([][]stash.ScrapedScene, len(ids))
+	for i, id := range ids {
+		r, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, []string{id})
+		if err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				continue
+			}
+			return nil, err
+		}
+		if len(r) > 0 {
+			out[i] = r[0]
+		}
+	}
+	return out, nil
 }

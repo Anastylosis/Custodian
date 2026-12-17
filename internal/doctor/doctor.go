@@ -102,7 +102,7 @@ func Check(ctx context.Context, client *stash.Client, l *ledger.Ledger, cfg *con
 func ageGap(ctx context.Context, client *stash.Client, l *ledger.Ledger) (AgeGap, error) {
 	var ag AgeGap
 
-	lastSync, err := l.LastRunOfKind(ctx, "full", "incremental")
+	lastSync, err := l.LastFinishedRunOfKind(ctx, "full", "incremental")
 	if err != nil {
 		return AgeGap{}, err
 	}

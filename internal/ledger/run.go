@@ -107,6 +107,26 @@ func (l *Ledger) LastRunOfKind(ctx context.Context, kinds ...string) (*Run, erro
 	return scanRun(row, "reading last run of kind")
 }
 
+// LastFinishedRunOfKind is LastRunOfKind over finished runs only: what
+// `status` and `doctor` mean by the last sync or scan — one that failed
+// part-way never finished.
+func (l *Ledger) LastFinishedRunOfKind(ctx context.Context, kinds ...string) (*Run, error) {
+	if len(kinds) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(kinds))
+	args := make([]any, len(kinds))
+	for i, k := range kinds {
+		placeholders[i] = "?"
+		args[i] = k
+	}
+	row := l.db.QueryRowContext(ctx, fmt.Sprintf(
+		`SELECT `+runColumns+` FROM run WHERE kind IN (%s) AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`,
+		strings.Join(placeholders, ",")),
+		args...)
+	return scanRun(row, "reading last finished run of kind")
+}
+
 // LastCompleteSync returns the newest sync run that finished without error,
 // or nil if none has. Its HighWater is where the next incremental sync
 // starts from — never MAX(scene.updated_at): pages arrive sorted by path and

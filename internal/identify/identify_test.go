@@ -594,8 +594,8 @@ func TestIdentifyByStashBoxMetadataIdentifyFailureIsRecorded(t *testing.T) {
 	rep, err := Identify(context.Background(), c, l, Options{
 		Via: "stash-box", Endpoint: "https://sb.test/graphql", Commit: true, Delay: -1,
 	})
-	if err != nil {
-		t.Fatalf("Identify: %v", err)
+	if err == nil {
+		t.Error("Identify returned nil: the command would exit 0 on a failed job")
 	}
 	if rep.JobErr == "" {
 		t.Error("JobErr should carry the metadataIdentify failure")

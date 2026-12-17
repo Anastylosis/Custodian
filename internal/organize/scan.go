@@ -108,8 +108,10 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		case skipReason != "":
 			e.Status, e.Reason, e.TargetPath = "skip_no_metadata", skipReason, fs.Path
 			res.SkipNoMetadata++
-		case target == fs.Path:
-			e.Status, e.TargetPath = "already_correct", target
+		case strings.EqualFold(target, fs.Path):
+			// On SMB a case-only rename is the same path, and Stash refuses a
+			// move onto a file that already exists.
+			e.Status, e.TargetPath = "already_correct", fs.Path
 			res.AlreadyCorrect++
 		case path.Dir(target) == path.Dir(fs.Path) && orgCfg.RenameInPlace:
 			e.Status, e.TargetPath = "rename", target
@@ -144,6 +146,8 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 // correcting the move/rename counts it had already been added to.
 func claimTarget(e *Entry, target, sceneID string, existing map[string][]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
 	key := strings.ToLower(target)
+	// Two videos with one stem in one folder share every subtitle name.
+	stem := strings.TrimSuffix(key, path.Ext(key))
 	// Any other file there is in the way, the same scene's other file too.
 	for _, occupant := range existing[key] {
 		if occupant.FileID == e.FileID {
@@ -156,14 +160,14 @@ func claimTarget(e *Entry, target, sceneID string, existing map[string][]ledger.
 		conflict(e, res, fmt.Sprintf("target path already occupied by %s (paths are compared ignoring case)", what))
 		return
 	}
-	if first, ok := targetSeen[key]; ok {
+	if first, ok := targetSeen[stem]; ok {
 		if first.Status != "conflict" {
 			conflict(first, res, fmt.Sprintf("conflicts with file %s (scene %s)", e.FileID, e.SceneID))
 		}
 		conflict(e, res, fmt.Sprintf("conflicts with file %s (scene %s)", first.FileID, first.SceneID))
 		return
 	}
-	targetSeen[key] = e
+	targetSeen[stem] = e
 }
 
 // conflict flips e to "conflict", undoing whichever move/rename count it was
