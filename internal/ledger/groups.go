@@ -617,6 +617,15 @@ func (l *Ledger) SetChoice(ctx context.Context, signature, keeper string, losers
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// An applied group's keeper and steps are what prune and undo read.
+	var prior string
+	if err := tx.QueryRowContext(ctx, `SELECT verdict FROM candidate_group WHERE signature = ?`, signature).Scan(&prior); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("ledger: reading verdict of %s: %w", signature, err)
+	}
+	if prior == VerdictQuarantined || prior == VerdictReclaimed {
+		return fmt.Errorf("%w: %s is %s", ErrSettledGroup, signature, prior)
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE candidate_group SET keeper = ?, reclaimable = ? WHERE signature = ?`,
 		keeper, reclaimable, signature); err != nil {

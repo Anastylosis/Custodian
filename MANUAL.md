@@ -442,7 +442,11 @@ those whose answer is no longer on file; if you have checked such a file and
 the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
 mark and keeps it off that file. It needs the file's oshash, so it cannot cover
 a later file; `--undo` withdraws it and puts back the marks it lifted. A file
-Stash never probed (no duration) is not kept while another copy has one.
+Stash never probed (no duration) is marked against any runtime on file, and
+is not kept while another copy has a duration. `apply` and `prune` also hold
+the keeper's file as Stash has it now to the group's runtimes, so a probe since
+the last `sync` is not missed. `plan` refuses `--verdict quarantined` and
+`reclaimed`: those groups' keepers are what `prune` and `undo` read.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

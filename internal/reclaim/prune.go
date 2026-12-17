@@ -370,7 +370,16 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	}
 	if !slices.Contains(ledger.SignatureTokens(g.Signature), signatureToken(keeper)) {
 		pg.Skipped, pg.Reason = true, fmt.Sprintf(
-			"keeper %s's file has changed since apply (it is not one of the files this group was judged on) — its losers are not deleted; run `custodian sync` and `custodian scan`", g.Keeper)
+			"keeper %s's file has changed since apply (it is not one of the files this group was judged on) — its losers are not deleted; check the keeper, then `custodian undo %s` returns them", g.Keeper, g.Signature)
+		return pg
+	}
+	if reason, err := liveShortReason(ctx, p.l, keeper, g.SceneIDs); err != nil || reason != "" {
+		pg.Skipped, pg.Reason = true, reason
+		if err != nil {
+			pg.Reason = err.Error()
+		} else {
+			pg.Reason += "; its losers are not deleted"
+		}
 		return pg
 	}
 	if reason, err := cutKeeperReason(ctx, p.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {

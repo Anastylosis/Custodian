@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -416,6 +417,9 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 			g.Keeper, pf.Path, a.opts.QuarantineDir), nil
 	}
 	if reason, err := cutKeeperReason(ctx, a.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {
+		return out, reason, err
+	}
+	if reason, err := liveShortReason(ctx, a.l, keeper, g.SceneIDs); err != nil || reason != "" {
 		return out, reason, err
 	}
 	out.keeper = keeper
@@ -1423,6 +1427,35 @@ func cutKeeperReason(ctx context.Context, l *ledger.Ledger, keeper string, scene
 	}
 	if d, ok := cuts[keeper]; ok {
 		return fmt.Sprintf("keeper %s was found shorter than its canonical runtime (%s) — run `custodian plan` again", keeper, d), nil
+	}
+	return "", nil
+}
+
+// liveShortReason holds the keeper's file as Stash has it now — the ledger's
+// duration can be older than a probe — to the group's runtimes on file: a
+// file with no duration, or shorter than one at the default trimmed line, is
+// not kept.
+func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene, sceneIDs []string) (string, error) {
+	canons, err := l.Canonicals(ctx, sceneIDs)
+	if err != nil {
+		return "", err
+	}
+	var d float64
+	if pf := keeper.PrimaryFile(); pf != nil {
+		d = pf.Duration
+	}
+	for _, rows := range canons {
+		for _, c := range rows {
+			if c.Duration <= 0 {
+				continue
+			}
+			if d <= 0 {
+				return fmt.Sprintf("keeper %s's file has no duration in Stash, so it cannot be held to the %.0fs runtime on file — let Stash probe it", keeper.ID, c.Duration), nil
+			}
+			if d < c.Duration-math.Min(0.05*c.Duration, 90) {
+				return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs runtime on file (%s) — run `custodian sync`, then `custodian plan`", keeper.ID, d, c.Duration, c.Source), nil
+			}
+		}
 	}
 	return "", nil
 }

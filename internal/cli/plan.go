@@ -61,6 +61,9 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
 		return err
 	}
+	if flagPlanVerdict == ledger.VerdictQuarantined || flagPlanVerdict == ledger.VerdictReclaimed {
+		return fmt.Errorf("plan: %s groups were acted on already; their keeper is what prune and undo read", flagPlanVerdict)
+	}
 	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: flagPlanVerdict})
 	if err != nil {
 		return err

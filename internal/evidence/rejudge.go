@@ -806,8 +806,10 @@ func MarkScenes(ctx context.Context, l *ledger.Ledger, runID int64) error {
 		return err
 	}
 	for _, id := range ids {
+		// A file never probed (no duration) cannot be shown complete: against
+		// a runtime it classifies short, and is marked until it is measured.
 		f, ok := files[id]
-		if !ok || f.Duration <= 0 {
+		if !ok {
 			continue
 		}
 		// A mark seeded at upgrade names no endpoint, so no answer can show it
@@ -841,7 +843,7 @@ func markAcrossGroups(ctx context.Context, l *ledger.Ledger, canons map[string][
 		for _, g := range groups {
 			for _, id := range g.SceneIDs {
 				f, ok := files[id]
-				if !ok || f.Duration <= 0 {
+				if !ok {
 					continue
 				}
 				for _, other := range g.SceneIDs {
@@ -873,8 +875,11 @@ func markFrom(ctx context.Context, l *ledger.Ledger, id string, actual float64, 
 	if accuser != id {
 		whose = " of scene " + accuser
 	}
-	return l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Accuser: accuser, Canon: c.Duration,
-		Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s%s)", actual, c.Duration, orUnknown(c.Source), whose)}, runID)
+	detail := fmt.Sprintf("%.0fs vs %.0fs canonical (%s%s)", actual, c.Duration, orUnknown(c.Source), whose)
+	if actual <= 0 {
+		detail = fmt.Sprintf("never measured (no duration) vs %.0fs canonical (%s%s)", c.Duration, orUnknown(c.Source), whose)
+	}
+	return l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Accuser: accuser, Canon: c.Duration, Detail: detail}, runID)
 }
 
 // measured reads the usable canonicals and primary files of ids in chunks,
