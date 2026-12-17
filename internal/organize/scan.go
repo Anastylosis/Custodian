@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -77,8 +78,16 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		return nil, fmt.Errorf("organize: reading live file paths: %w", err)
 	}
 
+	// Compared case-folded: on SMB and Windows shares, where most libraries
+	// live, two paths differing only in case are one file.
+	folded := map[string][]ledger.FileAt{}
+	for p, f := range existing {
+		k := strings.ToLower(p)
+		folded[k] = append(folded[k], f)
+	}
+
 	res := &ScanResult{}
-	targetSeen := map[string]*Entry{} // target_path → first entry that claimed it
+	targetSeen := map[string]*Entry{} // folded target_path → first entry that claimed it
 	var entries []*Entry              // pointers: a later conflict can still flip an earlier entry
 
 	for _, fs := range scenes {
@@ -117,7 +126,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		// scene's file on disk, or by another entry claimed earlier in
 		// this same scan.
 		if e.Status == "move" || e.Status == "rename" {
-			claimTarget(e, target, fs.SceneID, existing, targetSeen, res)
+			claimTarget(e, target, fs.SceneID, folded, targetSeen, res)
 		}
 
 		entries = append(entries, e)
@@ -133,24 +142,28 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 // claimTarget resolves target-path collisions, converting e (and, if it was
 // the first claimant, the entry that got there first) to "conflict" and
 // correcting the move/rename counts it had already been added to.
-func claimTarget(e *Entry, target, sceneID string, existing map[string]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
+func claimTarget(e *Entry, target, sceneID string, existing map[string][]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
+	key := strings.ToLower(target)
 	// Any other file there is in the way, the same scene's other file too.
-	if occupant, occupied := existing[target]; occupied && occupant.FileID != e.FileID {
+	for _, occupant := range existing[key] {
+		if occupant.FileID == e.FileID {
+			continue
+		}
 		what := "scene " + occupant.SceneID
 		if occupant.SceneID == sceneID {
 			what = "this scene's other file " + occupant.FileID
 		}
-		conflict(e, res, fmt.Sprintf("target path already occupied by %s", what))
+		conflict(e, res, fmt.Sprintf("target path already occupied by %s (paths are compared ignoring case)", what))
 		return
 	}
-	if first, ok := targetSeen[target]; ok {
+	if first, ok := targetSeen[key]; ok {
 		if first.Status != "conflict" {
 			conflict(first, res, fmt.Sprintf("conflicts with file %s (scene %s)", e.FileID, e.SceneID))
 		}
 		conflict(e, res, fmt.Sprintf("conflicts with file %s (scene %s)", first.FileID, first.SceneID))
 		return
 	}
-	targetSeen[target] = e
+	targetSeen[key] = e
 }
 
 // conflict flips e to "conflict", undoing whichever move/rename count it was

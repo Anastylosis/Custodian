@@ -788,6 +788,11 @@ Video moves go through Stash's `moveFiles`; sidecars travel with them.
 Scenes that are the losing side of a quarantined or partial duplicate group
 are skipped — they are about to leave the library.
 
+A target already taken — by another scene's file, the scene's own other
+file, or another scene filed in the same run — is a conflict, and that file
+stays where it is. Paths are compared ignoring case, since on SMB and Windows
+shares `Ann/Pool.Day.mp4` and `ann/pool.day.mp4` are the same file.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--commit` | off | actually move files |
