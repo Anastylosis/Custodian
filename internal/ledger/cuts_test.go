@@ -1,0 +1,48 @@
+package ledger
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+
+// Upgrading to v10 marks every scene a stored judgement found shorter, and
+// turns a hold an older build wrote only as a reason into the row now read.
+func TestUpgradeSeedsCutsAndCarriesOldHolds(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "custodian.ledger.sqlite")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, _ := l.BeginRun(ctx, "scan", "")
+	if err := l.ReplaceGroups(ctx, runID, []Group{
+		{Signature: "a+b", SceneIDs: []string{"1", "2"}, Verdict: VerdictPartial, Evidence: []Evidence{
+			{Generator: "canonical_duration", Kind: "canonical_duration", Detail: "2: stash-box: 5895s actual vs 6000s canonical (shorter)"},
+		}},
+		{Signature: "c+d", SceneIDs: []string{"3", "4"}, Verdict: VerdictConflicted,
+			Reason: "canonical runtime no longer on file for every scene — was partial; run `custodian scan`"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DELETE FROM schema_version WHERE version = 10`, `DELETE FROM cut_suspect`} {
+		if _, err := l.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = l.Close()
+
+	l, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	cuts, err := l.CutScenes(ctx, []string{"1", "2"})
+	if err != nil || len(cuts) != 1 || cuts["2"] == "" {
+		t.Errorf("cuts = %v, %v; want scene 2 marked", cuts, err)
+	}
+	held, err := l.HeldGroups(ctx)
+	if err != nil || held["c+d"] == "" {
+		t.Errorf("held = %v, %v; want the old hold carried as a row", held, err)
+	}
+}

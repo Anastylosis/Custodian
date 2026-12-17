@@ -122,6 +122,14 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 
 		newVerdict, reason := confirmedVerdict(j, confirmed)
 		evs := j.Evidence
+		if j.State == canonJudged {
+			if err := recordCuts(ctx, l, j, canonicalMayDecide(&g, confirmed), awaiting, 0); err != nil {
+				return RejudgeSummary{}, err
+			}
+			var hold []Evidence
+			newVerdict, reason, hold = awaitingCap(newVerdict, reason, g.SceneIDs, awaiting)
+			evs = append(evs, hold...)
+		}
 		// Without a stash_id, a settled conflict or a confirmation, a canonical
 		// cannot make a duplicate; an older build promoted such groups anyway.
 		if !canonicalMayDecide(&g, confirmed) && !hasEvidenceKind(&g, "multifile") {
@@ -774,4 +782,34 @@ func CompleteSceneIDs(g ledger.Group) []string {
 		out = append(out, strings.TrimSpace(id))
 	}
 	return out
+}
+
+// recordCuts keeps the one thing a canonical judgement must never lose: which
+// files it found shorter. The mark is per file, so no later verdict, group or
+// evidence rewrite drops it, and plan never keeps a marked file. Only a
+// judgement that may decide, on rows none of which await a refetch, clears it.
+func recordCuts(ctx context.Context, l *ledger.Ledger, j canonicalJudgement, decide bool, awaiting map[string]bool, runID int64) error {
+	for _, s := range j.Judgements {
+		var err error
+		switch {
+		case s.Class == classShorter:
+			err = l.MarkCut(ctx, s.SceneID, fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", s.Actual, s.Canon, orUnknown(s.Source)), runID)
+		case s.Class == classMatch && decide && !awaiting[s.SceneID]:
+			err = l.ClearCut(ctx, s.SceneID)
+		}
+		if err != nil {
+			return fmt.Errorf("evidence: %w", err)
+		}
+	}
+	return nil
+}
+
+// awaitingCap keeps a group out of `certain` while one of its scenes has an
+// answer canon has yet to fetch again: judged on the rest alone, the lenient
+// source could be the only one left.
+func awaitingCap(verdict, reason string, ids []string, awaiting map[string]bool) (string, string, []Evidence) {
+	if verdict != Certain || !anyScene(ids, awaiting) {
+		return verdict, reason, nil
+	}
+	return Conflicted, holdReason(Certain), []Evidence{holdEvidence(Certain)}
 }

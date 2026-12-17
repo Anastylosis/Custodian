@@ -276,13 +276,17 @@ func (l *Ledger) HeldGroups(ctx context.Context) (map[string]string, error) {
 
 // DeleteUntrustedCanonicals removes the scenes' rows Canonicals would not
 // return; only safe once every configured source has answered for them.
-func (l *Ledger) DeleteUntrustedCanonicals(ctx context.Context, sceneIDs []string) (int, error) {
-	if len(sceneIDs) == 0 {
+//
+// Only rows of the given source kinds go: a stash-box answer nobody asked a
+// stash-box about this run still marks its scene as awaiting a refetch.
+func (l *Ledger) DeleteUntrustedCanonicals(ctx context.Context, sceneIDs, sources []string) (int, error) {
+	if len(sceneIDs) == 0 || len(sources) == 0 {
 		return 0, nil
 	}
 	placeholders, ids := inClause(sceneIDs)
+	srcPlaceholders, srcArgs := inClause(sources)
 	res, err := l.db.ExecContext(ctx, fmt.Sprintf(
-		`DELETE FROM canonical AS c WHERE scene_id IN (%s) AND NOT `+canonicalTrusted, placeholders), ids...)
+		`DELETE FROM canonical AS c WHERE scene_id IN (%s) AND source IN (%s) AND NOT `+canonicalTrusted, placeholders, srcPlaceholders), append(ids, srcArgs...)...)
 	if err != nil {
 		return 0, fmt.Errorf("ledger: deleting untrusted canonicals: %w", err)
 	}

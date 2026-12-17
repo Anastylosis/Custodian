@@ -380,3 +380,28 @@ func TestFormatPlanGroupMultifileNoChoice(t *testing.T) {
 		t.Errorf("formatPlanGroup =\n%s\nwant a line reporting the missing file_choice step", b.String())
 	}
 }
+
+func TestChooseNeverKeepsAFileMarkedACut(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	insertSceneFile(t, l, "9908", "/data/lib/cut.mp4", "cut.mp4", 9_000_000, 3840, 2160, 20_000_000, "hevc")
+	insertSceneFile(t, l, "9909", "/data/lib/full.mp4", "full.mp4", 1_000_000, 1920, 1080, 5_000_000, "h264")
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{{Signature: "sig1", SceneIDs: []string{"9908", "9909"}, Verdict: ledger.VerdictCertain}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MarkCut(ctx, "9908", "105s short", runID); err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictCertain})
+	files, _ := l.PrimaryFiles(ctx, allSceneIDs(groups))
+	if _, _, err := choose(ctx, l, groups, files, &config.Config{}); err != nil {
+		t.Fatalf("choose: %v", err)
+	}
+	if groups[0].Keeper != "9909" {
+		t.Errorf("Keeper = %q, want 9909 over the better-quality cut", groups[0].Keeper)
+	}
+}

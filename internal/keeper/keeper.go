@@ -51,6 +51,9 @@ type Rules struct {
 	// QuarantineDir is the configured quarantine directory, in the server's
 	// path notation. A file inside it is never filed. Empty means none.
 	QuarantineDir string
+	// Cuts are scenes whose file a canonical judgement found shorter
+	// (ledger.CutScenes); none of them is ever the keeper.
+	Cuts map[string]string
 
 	// Eligible restricts Choose's keeper pool to these scene ids — the
 	// completeness rule for a `partial` group (REBUILD.md §4.3):
@@ -215,6 +218,27 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 			Detail: "every scene's file is inside " + r.QuarantineDir,
 		}}}
 	}
+	// A file a canonical judgement found shorter is a cut until shown otherwise.
+	var cutStep *Step
+	var whole, cut []string
+	for _, id := range outside {
+		if _, ok := r.Cuts[id]; ok {
+			cut = append(cut, id)
+		} else {
+			whole = append(whole, id)
+		}
+	}
+	if len(cut) > 0 {
+		if len(whole) == 0 {
+			return Choice{Steps: []Step{{
+				Rule: "cut", Outcome: "no keeper",
+				Detail: "every copy outside quarantine was found shorter than its canonical runtime",
+			}}}
+		}
+		cutStep = &Step{Rule: "cut", Outcome: "excluded: " + strings.Join(cut, ", "),
+			Detail: "found shorter than its canonical runtime"}
+		outside = whole
+	}
 	// A file in quarantine may be deleted by hand; it must never be the copy kept.
 	var excluded *Step
 	if len(outside) < len(ids) {
@@ -233,7 +257,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if len(filterEligible(pool, r.Eligible)) == 0 && len(filterEligible(ids, r.Eligible)) > 0 {
 			return Choice{Steps: []Step{{
 				Rule: "completeness", Outcome: "no keeper",
-				Detail: "every complete copy's file is inside " + r.QuarantineDir,
+				Detail: "every complete copy is inside " + r.QuarantineDir + " or found shorter than its canonical runtime",
 			}}}
 		}
 		if restricted := filterEligible(pool, r.Eligible); len(restricted) > 0 {
@@ -254,6 +278,9 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if winner == challenger {
 			best = challenger
 		}
+	}
+	if cutStep != nil {
+		steps = append([]Step{*cutStep}, steps...)
 	}
 	if excluded != nil {
 		steps = append([]Step{*excluded}, steps...)

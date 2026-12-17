@@ -368,6 +368,16 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			g.Keeper, keeperPath, p.opts.QuarantineDir)
 		return pg
 	}
+	if reason, err := cutKeeperReason(ctx, p.l, g.Keeper); err != nil || reason != "" {
+		pg.Skipped, pg.Reason = true, reason
+		if err != nil {
+			pg.Reason = err.Error()
+		}
+		if reason != "" {
+			pg.Reason = strings.Replace(reason, "run `custodian plan` again", "its losers are not deleted; `custodian undo` returns them", 1)
+		}
+		return pg
+	}
 
 	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
 	if err != nil {

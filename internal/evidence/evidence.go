@@ -312,7 +312,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if byPair {
 			vetoed[groups[i].Signature] = true
 		}
-		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], heldFor[groups[i].Signature], awaiting); err != nil {
+		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], heldFor[groups[i].Signature], awaiting, runID); err != nil {
 			return Summary{}, err
 		}
 	}
@@ -369,7 +369,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 //
 // Without usable canonicals the duration-only verdict can be `certain` for a
 // cut, so a stored partial/mistag, or a group awaiting a refetch, goes to review.
-func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool) error {
+func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool, runID int64) error {
 	switch g.Verdict {
 	case Certain, Conflicted, Rejected:
 	default:
@@ -385,7 +385,11 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 	}
 	switch j.State {
 	case canonJudged:
-		if !canonicalMayDecide(g, confirmed) {
+		decide := canonicalMayDecide(g, confirmed)
+		if err := recordCuts(ctx, l, j, decide, awaiting, runID); err != nil {
+			return err
+		}
+		if !decide {
 			return nil
 		}
 	case canonMissing, canonUnresolved, canonSingleScene:
@@ -395,6 +399,9 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 			g.Verdict, g.Reason, evs = revert(storedVerdict, *g, g.Verdict)
 		case g.Verdict != Rejected && (held != "" || g.Verdict == Certain && anyScene(g.SceneIDs, awaiting)):
 			was := heldWas(held, storedVerdict)
+			if was == "" {
+				was = g.Verdict
+			}
 			g.Verdict, g.Reason, evs = Conflicted, holdReason(was), []Evidence{holdEvidence(was)}
 		}
 		g.Evidence = append(g.Evidence, evs...)
@@ -403,9 +410,10 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 		return nil
 	}
 	verdict, reason := confirmedVerdict(j, confirmed)
+	verdict, reason, hold := awaitingCap(verdict, reason, g.SceneIDs, awaiting)
 	g.Reason = standingReason(*g, verdict, reason)
 	g.Verdict = verdict
-	g.Evidence = append(g.Evidence, j.Evidence...)
+	g.Evidence = append(append(g.Evidence, j.Evidence...), hold...)
 	return nil
 }
 

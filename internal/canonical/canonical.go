@@ -210,7 +210,12 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 	}
 
 	if opts.Complete {
-		rep.Retired, err = l.DeleteUntrustedCanonicals(ctx, sceneIDs)
+		var kinds []string
+		for _, src := range sources {
+			kind, _ := src.Identity()
+			kinds = append(kinds, kind)
+		}
+		rep.Retired, err = l.DeleteUntrustedCanonicals(ctx, sceneIDs, kinds)
 		if err != nil {
 			return rep, fmt.Errorf("canonical: %w", err)
 		}

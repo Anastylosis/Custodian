@@ -778,3 +778,37 @@ func TestApplyRefusesAPlanThatLeftOutACopyNowBackInTheLibrary(t *testing.T) {
 		t.Errorf("writes = %v, want no move", f.writes())
 	}
 }
+
+// A keeper found shorter after the plan was made is refused at apply and at
+// prune: the plan would keep a cut.
+func TestApplyAndPruneRefuseAKeeperMarkedACut(t *testing.T) {
+	scenes := []stash.Scene{scene("10", "/data/keep/best.mp4", 4<<30), scene("11", "/data/tmp/worse.mp4", 2<<30)}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	if err := l.MarkCut(t.Context(), "10", "found shorter", 0); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if g := rep.Groups[0]; !g.Skipped || !strings.Contains(g.Reason, "shorter than its canonical") {
+		t.Fatalf("apply group = %+v, want it refused", g)
+	}
+	if slices.Contains(f.writes(), "moveFiles") {
+		t.Errorf("writes = %v", f.writes())
+	}
+
+	pf, pc, pl := oldQuarantine(t)
+	if err := pl.MarkCut(t.Context(), "10", "found shorter", 0); err != nil {
+		t.Fatal(err)
+	}
+	prep, err := Prune(t.Context(), pc, pl, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if !prep.Groups[0].Skipped || slices.Contains(pf.writes(), "deleteFiles") {
+		t.Errorf("prune group = %+v, writes %v; want it held", prep.Groups[0], pf.writes())
+	}
+}

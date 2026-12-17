@@ -106,6 +106,11 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 			continue // a multifile group: scan already chose the file to keep
 		}
 		gr := rules
+		cuts, err := l.CutScenes(ctx, groups[i].SceneIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+		gr.Cuts = cuts
 		if groups[i].Verdict == ledger.VerdictPartial {
 			gr.Eligible = evidence.CompleteSceneIDs(groups[i])
 		}

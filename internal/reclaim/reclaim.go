@@ -415,6 +415,9 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		return out, fmt.Sprintf("keeper %s's file %s is inside %s — move it into the library and sync, or re-plan",
 			g.Keeper, pf.Path, a.opts.QuarantineDir), nil
 	}
+	if reason, err := cutKeeperReason(ctx, a.l, g.Keeper); err != nil || reason != "" {
+		return out, reason, err
+	}
 	out.keeper = keeper
 
 	for _, id := range g.SceneIDs {
@@ -1398,4 +1401,17 @@ func noteSharedBetweenLosers(plans []loserPlan, losers []stash.Scene) {
 			}
 		}
 	}
+}
+
+// cutKeeperReason refuses a stored keeper whose file a canonical judgement has
+// since found shorter: a plan made before that would keep a cut.
+func cutKeeperReason(ctx context.Context, l *ledger.Ledger, keeper string) (string, error) {
+	cuts, err := l.CutScenes(ctx, []string{keeper})
+	if err != nil {
+		return "", err
+	}
+	if d, ok := cuts[keeper]; ok {
+		return fmt.Sprintf("keeper %s was found shorter than its canonical runtime (%s) — run `custodian plan` again", keeper, d), nil
+	}
+	return "", nil
 }

@@ -265,19 +265,18 @@ behind. `--refresh` extends the question to scenes whose answers still look
 fine, which is how a runtime the stash-box has since corrected gets noticed.
 Another source's answer is never touched while it still describes the scene.
 One that no longer does and that none of this run's sources gave again —
-filed under an endpoint or catalogue path you have since removed, or under a
-stash-box `canon` is not set to ask — is retired (`retired N` in the report)
-by a plain `canon` that ran every configured source, unchanged by flags. A
-server with no stash-box configured, or several and none chosen, counts as
-having none for this; one Custodian could not reach does not, and then
-nothing is retired.
+filed under an endpoint or catalogue path you have since removed — is retired
+(`retired N` in the report) by a plain `canon` that ran every configured
+source, unchanged by flags. Only answers of a kind this run asked are
+retired: with no stash-box configured, or several and none chosen in
+`sources.stash_box_endpoint`, stash-box answers are kept, and their scenes
+stay waiting for a refetch until a stash-box is asked.
 
 Answers stored by a custodian from before this rule carry no such record.
 They are treated as unknown, not trusted. After upgrading, `scan` and
 `rejudge` send every `partial` and `mistag` group back to review and clear its
-plan, and both hold a group that would be `certain` on durations alone as
-`conflicted` while one of its scenes still has such an answer. The hold is
-kept with the group, so it outlasts the answer itself (see `rejudge`). A plain
+plan, and both hold a group that would be `certain` as `conflicted` while one
+of its scenes still has such an answer. A plain
 `canon` asks again for every scene holding one, whatever its group's verdict.
 The order is:
 
@@ -416,10 +415,19 @@ A `partial` or `mistag` whose canonical runtimes no longer count — a
 `stash_id` corrected in Stash, an answer a source withdrew, a stash-box that
 no longer says two entries are one scene — has nothing left under it. It goes
 back to `conflicted` (or to `rejected`, when that is what `scan` had made of
-it) and is counted on its own line, rather than staying plannable. It stays
-held there, through any number of scans, until a `canon` that fetches every
-scene's answer again and a `rejudge` judge it again, or until you decide it
-with `groups confirm`.
+it) and is counted on its own line, rather than staying plannable. A `canon`
+that fetches every scene's answer again and a `rejudge` judge it again; so
+does `groups confirm`.
+
+Whatever a group's verdict, **a file any judgement found shorter than its
+canonical runtime is never the copy kept**. The mark is on the file itself,
+so it survives rescans, rejudges, answers going stale or withdrawn, a new
+copy joining the group, and every `groups` ruling: `plan` leaves the file out
+of the keeper choice (and chooses none if no other copy is left), and `apply`
+and `prune` refuse a stored keeper that has been marked since. It is cleared
+only when a judgement on answers that all still count, with none awaiting a
+refetch, finds the file complete. A marked file can still be quarantined as a
+loser.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

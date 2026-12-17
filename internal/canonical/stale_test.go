@@ -301,3 +301,26 @@ func TestFetchAsksAgainForKeylessRowsAndRetiresUnconfiguredOnes(t *testing.T) {
 		})
 	}
 }
+
+// A complete run with no stash-box among its sources leaves stash-box rows
+// alone: nobody asked a stash-box, so they still mark their scenes awaiting.
+func TestFetchRetiresOnlyRowsOfTheKindsItAsked(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedConflictedGroup(t, l, "sig-1", fixtureScene("1", "Scene One", "2024-01-01"), fixtureScene("2", "Scene Two", "2024-01-02"))
+	if _, err := l.DB().ExecContext(ctx,
+		`INSERT INTO canonical(scene_id, source, origin, duration, title, matched_by, lookup_key, fetched_run)
+		 VALUES('1', 'stash-box', 'https://sb', 600, '', 'stash_id', '', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	src := &fakeSource{name: "fss", canonical: map[string]ledger.Canonical{}}
+	rep, err := Fetch(ctx, l, []Source{src}, Options{Complete: true})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	var n int
+	_ = l.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM canonical WHERE source = 'stash-box'`).Scan(&n)
+	if n != 1 || rep.Retired != 0 {
+		t.Errorf("stash-box rows left = %d, retired %d; want the row kept", n, rep.Retired)
+	}
+}
