@@ -130,8 +130,8 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 		groups[i].Reclaimable = reclaimable
 		total += reclaimable
 
-		if len(c.Steps) > 0 {
-			histogram[c.Steps[len(c.Steps)-1].Rule]++
+		if rule := decidingRule(c.Steps); rule != "" {
+			histogram[rule]++
 		}
 	}
 	return histogram, total, nil
@@ -244,4 +244,16 @@ func formatBitrate(bps int64) string {
 	default:
 		return "unknown"
 	}
+}
+
+// decidingRule is the rule that chose the keeper: the last step that is not
+// an exclusion (a copy in quarantine or found a cut, left out before the
+// comparison), or completeness when only one copy was eligible.
+func decidingRule(steps []keeper.Step) string {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if !strings.HasPrefix(steps[i].Outcome, "excluded: ") {
+			return steps[i].Rule
+		}
+	}
+	return ""
 }

@@ -383,3 +383,13 @@ func (l *Ledger) SetFilePath(ctx context.Context, fileID, p string) error {
 	}
 	return nil
 }
+
+// OtherLiveFileAt reports whether a live file other than fileID is recorded at p.
+func (l *Ledger) OtherLiveFileAt(ctx context.Context, p, fileID string) (bool, error) {
+	var n int
+	if err := l.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM file WHERE path = ? AND id <> ? AND gone_run IS NULL`, p, fileID).Scan(&n); err != nil {
+		return false, fmt.Errorf("ledger: looking for a file at %s: %w", p, err)
+	}
+	return n > 0, nil
+}

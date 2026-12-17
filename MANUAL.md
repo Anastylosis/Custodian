@@ -729,16 +729,19 @@ Scenes missing any of `organize.required_fields` (performer and date by
 default) are left where they are — and so is a scene where a required field
 is *present*, names a folder in the template, and sanitises away to nothing
 (`not fileable: performer is empty after sanitising`), rather than filing it a
-level up in the tree with that folder component silently missing. A field
-used only in the filename is not refused for this. A performer or studio name in a
+level up in the tree with that folder component silently missing. The same
+holds for any folder the rendered template loses, through whichever
+placeholder (`{performers}`, `{year}`), and for a filename left with nothing
+before its extension. A performer or studio name in a
 non-Latin script is such a case by default; set `organize.unicode_names` to
 keep it (see [`organize`](#organize)). Characters illegal on Windows/SMB
 shares, and symbols such as emoji, are stripped either way.
 
 `file --commit` records each file's new path in the ledger as it moves it. A
 file the ledger still has at an old path but that already sits at its target
-under exactly that name and size, because it was moved before this or outside
-a run, is counted as `already at target` rather than missing; `--commit`
+under exactly that name, and no other file the ledger knows is there, because
+it was moved before this or outside a run, is counted as `already at target`
+rather than missing; `--commit`
 records its new path and brings along any subtitles left beside the old one,
 as a run stopped part-way leaves them. Anything less than an exact match is
 reported as missing. On the reference library, a full dry run over 61,217 scenes takes

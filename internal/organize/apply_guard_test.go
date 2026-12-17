@@ -9,6 +9,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/vfs"
+	stash "github.com/Anastylosis/stash-go"
 )
 
 func manyPlan(froms ...string) *ApplyPlan {
@@ -242,5 +243,21 @@ func TestExecuteDoesNotTakeAnotherFileForTheMovedOne(t *testing.T) {
 	}
 	if report.AlreadyThere != 0 || report.Failed != 1 {
 		t.Errorf("already there %d, failed %d; want the missing video reported as missing", report.AlreadyThere, report.Failed)
+	}
+}
+
+// A file the ledger records at the target is that file: a missing video is
+// not taken for moved because a scene's other copy already sits there.
+func TestExecuteDoesNotTakeAFileTheLedgerKnowsForTheMovedOne(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "9", Files: []stash.File{file("f9", "/data/P/2024-01-01_P-T_1080p.mp4", "2024-01-01_P-T_1080p.mp4", 1080)}}})
+	fs := vfs.NewMem("/data/P/2024-01-01_P-T_1080p.mp4")
+	report, err := Execute(context.Background(), client, l, manyPlan("/incoming/gone.mp4"), testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if report.AlreadyThere != 0 || report.Failed != 1 {
+		t.Errorf("already there %d, failed %d; want the missing video reported missing", report.AlreadyThere, report.Failed)
 	}
 }

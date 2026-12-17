@@ -209,9 +209,12 @@ func (mv *Mover) Visible(ctx context.Context, video string) error {
 	return mv.confirmVisible(ctx, video, pathmap.Join(dirLocal, base))
 }
 
-// HasFile reports whether video is listed under exactly that name, case
-// included, with the given size: strong enough to say a file is the one moved.
-func (mv *Mover) HasFile(ctx context.Context, video string, size int64) (bool, error) {
+// HasFile reports whether video is there under exactly that name: listed so,
+// or, when the listing spells it otherwise (a share handing names back in
+// another Unicode normalisation), found by the filesystem. A name differing
+// only in case is another file. Sizes are not compared: a listing reports a
+// symlink's own size.
+func (mv *Mover) HasFile(ctx context.Context, video string) (bool, error) {
 	if mv == nil {
 		return false, nil
 	}
@@ -225,11 +228,15 @@ func (mv *Mover) HasFile(ctx context.Context, video string, size int64) (bool, e
 		return false, namingDir(err, dirLocal)
 	}
 	for _, e := range entries {
-		if !e.IsDir && e.Name == base && e.Size == size {
+		switch {
+		case e.IsDir:
+		case e.Name == base:
 			return true, nil
+		case strings.EqualFold(e.Name, base):
+			return false, nil
 		}
 	}
-	return false, nil
+	return mv.fs.Exists(ctx, pathmap.Join(dirLocal, base))
 }
 
 // confirmVisible settles a video the directory listing did not show. The

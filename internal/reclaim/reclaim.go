@@ -1397,7 +1397,7 @@ func noteSharedBetweenLosers(plans []loserPlan, losers []stash.Scene) {
 		for _, m := range plans[i].sidecars {
 			if m.Shared != "" && names[strings.ToLower(m.Shared)] {
 				plans[i].report.Notes = append(plans[i].report.Notes, fmt.Sprintf(
-					"%s is shared with loser %s; it moves with whichever of them goes last", m.SrcStash, m.Shared))
+					"%s is shared with loser %s; it moves with whichever of them goes last, unless another video by that name stays in the folder", m.SrcStash, m.Shared))
 			}
 		}
 	}

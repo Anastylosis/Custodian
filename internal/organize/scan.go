@@ -19,7 +19,6 @@ type Entry struct {
 	FileID      string
 	CurrentPath string
 	TargetPath  string
-	Size        int64  // the file's size as the ledger has it
 	Status      string // move|rename|already_correct|skip_no_metadata|conflict
 	Reason      string
 }
@@ -94,7 +93,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		scene, file := filingScene(fs)
 		target, skipReason := ComputeTargetPath(scene, file, orgCfg)
 
-		e := &Entry{SceneID: fs.SceneID, FileID: fs.FileID, CurrentPath: fs.Path, Size: fs.Size}
+		e := &Entry{SceneID: fs.SceneID, FileID: fs.FileID, CurrentPath: fs.Path}
 		switch {
 		case skipReason != "":
 			e.Status, e.Reason, e.TargetPath = "skip_no_metadata", skipReason, fs.Path

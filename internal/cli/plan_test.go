@@ -405,3 +405,10 @@ func TestChooseNeverKeepsAFileMarkedACut(t *testing.T) {
 		t.Errorf("Keeper = %q, want 9909 over the better-quality cut", groups[0].Keeper)
 	}
 }
+
+func TestDecidingRuleSkipsExclusions(t *testing.T) {
+	steps := []keeper.Step{{Rule: "completeness", Outcome: "eligible: 1"}, {Rule: "location", Outcome: "excluded: 2"}}
+	if got := decidingRule(steps); got != "completeness" {
+		t.Errorf("decidingRule = %q, want completeness", got)
+	}
+}

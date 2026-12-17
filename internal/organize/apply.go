@@ -52,7 +52,7 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover)
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-		if alreadyThere(ctx, mover, e, err) {
+		if alreadyThere(ctx, mover, nil, e, err) {
 			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			total += len(left)
 			continue
@@ -108,11 +108,17 @@ type ApplyReport struct {
 
 // alreadyThere reports whether a video the backend cannot see where the
 // ledger has it is at its target instead, so it is not counted as missing.
-func alreadyThere(ctx context.Context, mover *sidecar.Mover, e Entry, planErr error) bool {
+func alreadyThere(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Entry, planErr error) bool {
 	if !errors.Is(planErr, sidecar.ErrVideoNotVisible) {
 		return false
 	}
-	ok, err := mover.HasFile(ctx, e.TargetPath, e.Size)
+	if l != nil {
+		// Another file the ledger knows at the target is that file, not ours.
+		if taken, err := l.OtherLiveFileAt(ctx, e.TargetPath, e.FileID); err != nil || taken {
+			return false
+		}
+	}
+	ok, err := mover.HasFile(ctx, e.TargetPath)
 	return err == nil && ok
 }
 
@@ -206,16 +212,16 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-	if alreadyThere(ctx, a.mover, e, sideErr) {
+	if alreadyThere(ctx, a.mover, a.l, e, sideErr) {
 		// Moved before, by a run that may have stopped before its subtitles.
 		report.AlreadyThere++
-		a.recordPath(ctx, e, report)
 		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 		if err != nil {
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
 			return
 		}
 		a.moveSidecars(ctx, left, report)
+		a.recordPath(ctx, e, report)
 		return
 	}
 	if a.watch.Observe(sideErr) {
@@ -243,8 +249,10 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		return
 	}
 	report.Succeeded++
-	a.recordPath(ctx, e, report)
+	// Recorded last: a run stopped among the subtitles leaves the old path,
+	// so the next one finds the video moved and brings what is left behind.
 	a.moveSidecars(ctx, sideMoves, report)
+	a.recordPath(ctx, e, report)
 }
 
 // recordPath writes a moved file's new path to the ledger, so the next plan

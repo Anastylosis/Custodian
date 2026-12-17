@@ -450,3 +450,21 @@ func TestComputeTargetPathCapsALongFolderName(t *testing.T) {
 		}
 	}
 }
+
+// Sanitising can empty a folder through a derived placeholder ({performers},
+// {year}), or leave a file named only by its extension; both are refused.
+func TestComputeTargetPathRefusesALostFolderOrName(t *testing.T) {
+	for _, tc := range []struct{ tmpl, title, perf string }{
+		{"{performers}/{date}_{title}.{ext}", "Clip", "田中さくら"},
+		{"{performer}/{title}.{ext}", "さくら", "P"},
+	} {
+		cfg := defaultCfg()
+		cfg.PathTemplate = tc.tmpl
+		cfg.RequiredFields = nil
+		target, reason := ComputeTargetPath(&stash.Scene{ID: "1", Title: tc.title, Date: "2024-01-02",
+			Performers: []stash.Performer{{Name: tc.perf}}}, &stash.File{Basename: "x.mp4", Height: 1080}, cfg)
+		if reason == "" {
+			t.Errorf("%s: target %q, want it refused", tc.tmpl, target)
+		}
+	}
+}
