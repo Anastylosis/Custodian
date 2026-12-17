@@ -439,3 +439,29 @@ func TestCoveAnInterruptAfterTheMergeStillRestoresTheKeeper(t *testing.T) {
 		t.Error("the loser was not merged")
 	}
 }
+
+// Cove keeps listing a keeper whose file went from its disk behind its back:
+// prune must not delete the loser, the copy that is left.
+func TestCovePruneKeepsTheLoserOfAKeeperGoneFromDisk(t *testing.T) {
+	keeper := scene("10", "/data/keep/better.mp4", 4<<30)
+	loser := scene("11", "/data/keep/sub/worse.mp4", 2<<30)
+	f, fc, c, l := coveWorld(t, keeper, loser)
+	seedGroups(t, l, planned{sig1, "10", []stash.Scene{keeper, loser}})
+	if rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()}); err != nil || !rep.Groups[0].Done {
+		t.Fatalf("Apply: %v %+v", err, rep.Groups)
+	}
+	ageApplied(t, l)
+	fc.offDisk = map[string]bool{"/data/keep/better.mp4": true}
+	prep, _ := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if len(prep.Groups) != 1 || prep.Groups[0].Done || !strings.Contains(strings.Join(prep.Groups[0].Errs, " "), "is not on the server's disk") {
+		t.Fatalf("Prune: %+v", prep.Groups)
+	}
+	if _, ok := f.scenes["11"]; !ok || slices.Contains(f.writes(), "deleteFiles") || slices.Contains(f.writes(), "sceneMerge") {
+		t.Errorf("the loser went: writes %v", f.writes())
+	}
+	fc.offDisk = nil
+	prep, _ = Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if len(prep.Groups) != 1 || !prep.Groups[0].Done {
+		t.Errorf("Prune with the keeper back: %+v", prep.Groups)
+	}
+}

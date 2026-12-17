@@ -31,7 +31,9 @@ cove:
   password_env: COVE_PASSWORD
   # Used only when no username is set.
   api_token_env: COVE_API_TOKEN
-  timeout: 3m
+  # How long one call to Cove may take. Cove backs up its database and
+  # merges videos inside a single call, which on a big library takes minutes.
+  timeout: 10m
 
 scan:
   # Used by the `phash` signal generator, which asks Stash's own

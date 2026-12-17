@@ -2,6 +2,7 @@ package coveserver
 
 import (
 	"context"
+	"path"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ type recent struct {
 	mu        sync.Mutex
 	at        map[int]time.Time
 	fileVideo map[int]int
+	// captions holds, per video read, its caption file names by folder.
+	captions map[int]map[string][]string
 }
 
 // wrote marks videos as just written.
@@ -33,7 +36,38 @@ func (s *Server) wrote(videoIDs ...int) {
 	}
 	for _, id := range videoIDs {
 		s.recent.at[id] = now
+		delete(s.recent.captions, id)
 	}
+}
+
+// keepCaptions remembers v's caption names, and returns those of its files
+// in dir.
+func (s *Server) keepCaptions(v *cove.Video, dir string) []string {
+	by := map[string][]string{}
+	for _, f := range v.Files {
+		d := path.Dir(f.Path)
+		for _, c := range f.Captions {
+			if name := path.Base(c.Filename); name != "" && name != "." {
+				by[d] = append(by[d], name)
+			}
+		}
+	}
+	s.recent.mu.Lock()
+	defer s.recent.mu.Unlock()
+	if s.recent.captions == nil {
+		s.recent.captions = map[int]map[string][]string{}
+	}
+	s.recent.captions[v.ID] = by
+	return by[dir]
+}
+
+// captionsOf is video id's caption names in dir, when it has been read since
+// this Server last wrote it.
+func (s *Server) captionsOf(id int, dir string) ([]string, bool) {
+	s.recent.mu.Lock()
+	defer s.recent.mu.Unlock()
+	by, ok := s.recent.captions[id]
+	return by[dir], ok
 }
 
 // wroteFiles marks the videos holding these files, as far as reads told.

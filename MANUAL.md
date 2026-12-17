@@ -1185,6 +1185,7 @@ cove:
   username: ""                   # log in (fast); the password comes from
   password_env: COVE_PASSWORD    #   this env var
   api_token_env: COVE_API_TOKEN  # slow fallback when no username is set
+  timeout: 10m                   # one call; Cove backs up and merges in one
 
 scan:
   phash_distance: 4              # used by the phash generator only
@@ -1236,31 +1237,71 @@ answers a logged-in session about a millisecond per request, an API token
 (`api_token_env`, used only when no username is set) about 220. A ledger
 belongs to the server it first synced from and refuses any other.
 
-Cove support is partial so far. What works:
+Every command runs on Cove. Where Cove works differently from Stash:
 
 - `sync` — always a full sync, which also tombstones what is gone: Cove does
   not count a file move as an update, so an incremental one could miss it.
   Cove only hands out fingerprints one video at a time, so a sync reads every
-  video (eight at once); log in rather than use a token, or it is slow.
+  video (eight at once); log in rather than use a token, or it is slow. Cove
+  allows about ten logins a minute: custodian logs in once per command and
+  waits out a refusal (up to about a minute).
 - `scan` — every generator. `phash` runs Cove's own duplicate search, which
   never groups past a phash distance of 16, so a larger
   `scan.phash_distance` is refused.
 - `plan`, `rejudge`, `status`, `groups` (with `dismiss` and `confirm`),
-  `log`, `doctor`.
+  `log`, `doctor` — as on Stash.
 - `apply`, `prune` and `undo`, multifile groups included, with the
   differences below.
-
-Not yet: `canon`, `identify`, `file`, `captions` and
-`doctor --generate-phashes`. Against Cove they stop at once, dry run or not,
-with ``cove: `custodian canon` is not supported yet`` and the like.
+- `canon` — the stash-box is one of Cove's metadata servers (Settings →
+  Metadata servers in Cove, with its API key; custodian never sees the key).
+  `--endpoint`, or `sources.stash_box_endpoint`, names it by its endpoint
+  URL; with neither, Cove's only metadata server is used. Each scene's entry
+  is fetched through Cove by the remote id the video carries for that
+  endpoint (Cove's analogue of a stash_id), and its duration is the
+  canonical runtime. A Cove with no such metadata server, or one Cove cannot
+  reach, is an error and every stored runtime stays; an entry the server no
+  longer has is an answer, and that scene's runtime is removed, as on Stash.
+  FSS works as on Stash.
+- `identify` — `--via stash-box` pre-screens with a fingerprint search
+  through Cove's metadata server and hands the selected videos to Cove's own
+  identify job. Cove applies a match only within its identify settings (by
+  default at least four fingerprint matches and 5 s of duration), so a
+  selected video may stay unidentified; the report quotes Cove's own count
+  ("Identified 1 of 2 videos, 1 unmatched."). `--via url` asks Cove's video
+  scrapers (Stash-format YAML scrapers in Cove's scraper folder work) about
+  each URL; the empty fields are filled as on Stash. It needs no metadata
+  server, unless a scrape names a stash-box entry, which is then handed to
+  Cove's identify job.
+- `file` — Cove moves a file only into a folder that already exists inside
+  its library, and never renames it. So a scene moves only when its target
+  keeps the file's name and its folder is there; every other one is listed
+  as `[NOT POSSIBLE]` with the reason ("it would have to be renamed …",
+  "… does not exist on the Cove server …") and counted, and stays where it
+  is. Nothing is ever half-renamed. The `{stem}` template variable (the
+  file's current name) with `space_char: " "` keeps names, e.g.
+  `path_template: "{studio}/{stem}.{ext}"`; create the folders in the
+  library and scan them in Cove first. Subtitles follow through Cove as for
+  `apply`.
+- `captions` — `scan` works: performer and studio names come from Cove, and
+  subtitles are read through Cove (`--dir` a Cove path; they must have been
+  found by a Cove library scan) or from a folder on this machine. `apply`
+  places a subtitle only when it already carries its video's name
+  (`<video-stem>.<lang>.srt`) and Cove knows it: Cove cannot rename a file
+  or take one in from this machine, so every other placement is left alone,
+  reported as "not possible on Cove".
+- `doctor --generate-phashes` — Cove's generate job computes the phashes of
+  the videos that have none; custodian waits for it and reads them back, as
+  on Stash.
 
 #### `apply`, `prune` and `undo` on Cove
 
 - **Backup.** Cove has no backup download. Before its first write, every
   `--commit` run has Cove dump its database on the Cove server (its backup
   folder, `/backups` in the container) and goes on only if Cove reports a
-  file with something in it. The report and the mutation log say where it
-  is (`backup: /backups/cove_backup_….sql on the server`); restoring it is
+  file of a believable size (at least 4 KiB; a pg_dump of even an empty
+  library is larger). Cove dumps inside the request, which on a big library
+  takes minutes: `cove.timeout` defaults to 10m. The report and the
+  mutation log say where it is (`backup: /backups/cove_backup_….sql on the server`); restoring it is
   done on the Cove host. The changes JSON goes into `quarantine.backup_dir`
   on this machine, named after the server's backup.
 - **Folders.** Cove moves a file only into a folder that already exists, has
@@ -1281,11 +1322,21 @@ with ``cove: `custodian canon` is not supported yet`` and the like.
   instead. `undo` brings a file back under the name it has: to the earliest
   place it came from under that name; one that sits outside quarantine
   under another name (moved out and renamed by hand) is left where it is.
+- **Keeper on disk.** Cove keeps listing a file deleted or moved behind its
+  back until its library is cleaned (and, in tests, re-imported small files
+  moved by hand as new videos, leaving the old one pointing at nothing).
+  Before it merges or deletes anything, `prune` looks for the keeper's file
+  on Cove's disk through Cove's own file browser; a keeper that is not there
+  holds its group, losers untouched, with the reason. Clean or scan the
+  library in Cove, then `custodian sync`.
 - **Merge.** Cove's own merge would add the losers' tags to the keeper
   (custodian's quarantine tag among them), fill its empty fields from the
-  losers and union its links. `prune` merges, then puts the keeper's
-  metadata back exactly as it was before the merge, as Stash's merge leaves
-  it; the losers' files and play history go to the keeper.
+  losers and union its links. `prune` pins the keeper's title, code,
+  details, director, date, studio, organized flag, tags, performers, URLs
+  and remote ids in the merge itself, then checks them and puts back any
+  that moved, as Stash's merge leaves them; the losers' files and play
+  history go to the keeper. Ratings are Cove's per user and custodian does
+  not touch them: a loser's rating carries onto a keeper nobody rated.
 - **Sidecars.** With `sidecars.access: auto` (the default) on Cove,
   subtitles move through Cove itself (`access: cove`): a subtitle a library
   scan found is a Cove *text* with a file id, which Cove moves; the video is
@@ -1293,6 +1344,10 @@ with ``cove: `custodian canon` is not supported yet`` and the like.
   mount, SSH account or path map is involved (`path_map` must be empty). A
   subtitle Cove knows only as a caption — no library scan has seen it — is
   named in the report and left where it is: scan its folder in Cove first.
+  When Cove answers that it moved nothing, the subtitle counts as already at
+  its destination only if a file of that name is seen there; otherwise (Cove
+  says the same of a file missing on disk) it is a failure, and the subtitle
+  is never deleted on the strength of it.
   A subtitle that could only follow the keeper renamed (`prune` hands a
   deleted loser's subtitles to the keeper under the keeper's name) stays in
   quarantine, reported as such; one the keeper already has is deleted with
@@ -1326,7 +1381,8 @@ Template variables, filled from the scene's metadata:
 | `{year}` | the first four characters of the date |
 | `{resolution}` | `480p`, `720p`, `1080p`, `4k`, `8k` |
 | `{ext}` | file extension |
-| `{id}` | Stash scene id — always unique, the fallback |
+| `{stem}` | the file's current name without its extension |
+| `{id}` | the server's scene id — always unique, the fallback |
 
 Folder separators in the template create subdirectories. `space_char` applies
 to filename components, `folder_space_char` to folder names, so

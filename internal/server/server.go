@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -48,6 +49,11 @@ type Server interface {
 
 var _ Server = (*stash.Client)(nil)
 
+// ErrSceneGone is matched (errors.Is) by a scrape that names a scene the
+// server no longer has; Stash says so in its own words, which callers match
+// as well.
+var ErrSceneGone = errors.New("scene not found")
+
 // FullSyncOnly is a Server that cannot be mirrored incrementally; the
 // string says why, for the operator.
 type FullSyncOnly interface {
@@ -63,6 +69,13 @@ type NoRename interface {
 	// FolderNames is the basename of every file the server knows directly in
 	// dir, videos and sidecars alike.
 	FolderNames(ctx context.Context, dir string) ([]string, error)
+}
+
+// DiskCheck is a Server that can tell whether a file it lists is on its disk
+// (Cove keeps a file deleted behind its back until a clean): prune asks it
+// before deleting a keeper's losers.
+type DiskCheck interface {
+	OnDisk(ctx context.Context, path string) (bool, error)
 }
 
 // ServerBackup is a Server that backs its database up to its own disk and

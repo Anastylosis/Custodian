@@ -131,7 +131,10 @@ type Report struct {
 
 	JobID     string
 	JobStatus string
-	JobErr    string
+	// JobSummary is the server's own account of the job, when it gives one:
+	// a job that finished may still have identified nothing.
+	JobSummary string
+	JobErr     string
 }
 
 // Identify runs one route and, with Options.Commit, acts on what it finds.
@@ -422,6 +425,7 @@ func runIdentifyJob(ctx context.Context, client server.Server, l *ledger.Ledger,
 			return err
 		}
 		rep.JobStatus = string(job.Status)
+		rep.JobSummary = job.Description
 		if job.Status != stash.JobFinished {
 			return fmt.Errorf("identify: job %s ended %s, not finished", jobID, job.Status)
 		}
@@ -558,12 +562,15 @@ func (r Report) String() string {
 	fmt.Fprintf(&b, "\n%s: %d scene(s)\n", action, r.SelectedCount)
 	if r.JobID != "" {
 		fmt.Fprintf(&b, "job: %s (%s)\n", r.JobID, r.JobStatus)
+		if r.JobSummary != "" {
+			fmt.Fprintf(&b, "  %s\n", r.JobSummary)
+		}
 	}
 	if r.JobErr != "" {
 		fmt.Fprintf(&b, "job error: %s\n", r.JobErr)
 	}
 	if r.DryRun {
-		b.WriteString("\nDRY RUN — nothing was sent to Stash. Re-run with --commit to act on this.\n")
+		b.WriteString("\nDRY RUN — nothing was sent to the server. Re-run with --commit to act on this.\n")
 	}
 	return b.String()
 }

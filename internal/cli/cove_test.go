@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -135,13 +134,4 @@ func doctorOnCove(t *testing.T, quarantine string) string {
 	defer func() { flagConfigPath = "" }()
 	_ = root.Execute()
 	return out.String()
-}
-
-func TestCommandsCoveCannotRunYetStopFirst(t *testing.T) {
-	if err := refuseOnCove(coveConfig(), "canon"); !errors.Is(err, coveserver.ErrNotSupported) || err.Error() != "cove: `custodian canon` is not supported yet" {
-		t.Errorf("err = %v", err)
-	}
-	if err := refuseOnCove(&config.Config{Stash: config.Stash{URL: "http://stash:9999"}}, "canon"); err != nil {
-		t.Errorf("on Stash: %v", err)
-	}
 }

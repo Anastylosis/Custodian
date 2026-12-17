@@ -211,8 +211,8 @@ func TestCheckAgeGapMatchesStash(t *testing.T) {
 		t.Fatalf("Age = %+v, want both counts at 1", rep.Age)
 	}
 	line := ageLine(rep.Age)
-	if !strings.Contains(line, "matches Stash") {
-		t.Errorf("ageLine = %q, want it to say the ledger matches Stash", line)
+	if !strings.Contains(line, "matches the server") {
+		t.Errorf("ageLine = %q, want it to say the ledger matches the server", line)
 	}
 }
 

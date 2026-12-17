@@ -228,11 +228,10 @@ func newCoveServer(cfg *config.Config) (*coveserver.Server, error) {
 	return coveserver.New(o), nil
 }
 
-// refuseOnCove stops a command Cove cannot run yet before it does anything,
-// so none of it (a sidecar moved, a ledger row written) happens half-way.
-func refuseOnCove(cfg *config.Config, command string) error {
+// serverName is the configured server's name for messages.
+func serverName(cfg *config.Config) string {
 	if cfg.UsesCove() {
-		return coveserver.NotSupported("`custodian " + command + "`")
+		return "Cove"
 	}
-	return nil
+	return "Stash"
 }

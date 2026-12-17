@@ -47,7 +47,7 @@ var (
 func newDoctorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Check Stash, the ledger and filesystem access to the library",
+		Short: "Check the server, the ledger and filesystem access to the library",
 		Long: `Read-only. Verifies, in order:
 
   - the server answers: Stash at stash.url, or Cove at cove.url when set;
@@ -66,17 +66,18 @@ func newDoctorCmd() *cobra.Command {
 with no phash, files sitting in the quarantine directory that no quarantined
 group holds, scenes with no primary file, scenes tombstoned in the ledger but
 still referenced by a live duplicate group, and how the ledger's last sync
-compares to what Stash reports now. Each finding suggests an action.
+compares to what the server reports now. Each finding suggests an action.
 
 Run it after editing the config, and before the first ` + "`--commit`" + `.
 
-` + "`--generate-phashes`" + ` hands the gap report's phash-less scene ids to Stash's
-generate task instead of printing the report. Dry run by default.`,
+` + "`--generate-phashes`" + ` hands the gap report's phash-less scene ids to the
+server's generate task, waits for it and reads them back, instead of printing
+the report. Dry run by default.`,
 		RunE: runDoctor,
 	}
 	cmd.Flags().StringVar(&flagDoctorLedger, "ledger", "", ledgerFlagUsage)
 	cmd.Flags().IntVar(&flagDoctorSample, "sample", 5, "how many real library paths to test the mapping against")
-	cmd.Flags().StringVar(&flagDoctorPath, "path", "", "test one Stash path instead of sampling (e.g. /data/Performer/clip.mp4)")
+	cmd.Flags().StringVar(&flagDoctorPath, "path", "", "test one server path instead of sampling (e.g. /data/Performer/clip.mp4)")
 	cmd.Flags().BoolVar(&flagDoctorJSON, "json", false, "emit the gap report as JSON instead of the text checks")
 	cmd.Flags().BoolVar(&flagDoctorGenerate, "generate-phashes", false, "generate phashes for every live file that has none")
 	cmd.Flags().BoolVar(&flagDoctorCommit, "commit", false, "with --generate-phashes, actually start the job")
@@ -95,9 +96,6 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 
 	if flagDoctorGenerate {
-		if err := refuseOnCove(cfg, "doctor --generate-phashes"); err != nil {
-			return err
-		}
 		return runDoctorGenerate(ctx, cmd, l, client)
 	}
 
@@ -205,7 +203,7 @@ func confirmGenerate(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, 
 	if limit > 0 && len(files) > limit {
 		files = files[:limit]
 	}
-	summary := confirm.Summary{Action: "generate phashes for", SceneCount: len(files)}
+	summary := confirm.Summary{Action: "generate phashes for", SceneCount: len(files), Server: serverLabel}
 	return confirm.PromptYES(cmd.InOrStdin(), cmd.OutOrStdout(), summary, flagDoctorYes)
 }
 
@@ -224,7 +222,7 @@ func formatGenerateReport(rep doctor.GenerateReport) string {
 		for _, p := range rep.SamplePaths {
 			fmt.Fprintf(&b, "    %s\n", p)
 		}
-		b.WriteString("\nDRY RUN — nothing was sent to Stash. Re-run with --commit to act.\n")
+		b.WriteString("\nDRY RUN — nothing was sent to the server. Re-run with --commit to act.\n")
 		return b.String()
 	}
 

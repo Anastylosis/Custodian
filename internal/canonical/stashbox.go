@@ -2,6 +2,7 @@ package canonical
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -83,11 +84,13 @@ func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([
 	return out, nil
 }
 
-// ScenesGone names scenes Stash did not have: the stash-box was never asked
+// ScenesGone names scenes the server did not have: the stash-box was never asked
 // about them, so their earlier answers are not withdrawn.
 type ScenesGone struct{ IDs []string }
 
-func (e *ScenesGone) Error() string { return fmt.Sprintf("%d scene(s) gone from Stash", len(e.IDs)) }
+func (e *ScenesGone) Error() string {
+	return fmt.Sprintf("%d scene(s) gone from the server", len(e.IDs))
+}
 
 func (s StashBoxSource) wait(ctx context.Context) error {
 	delay := s.Delay
@@ -176,5 +179,5 @@ func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.S
 var notFoundRe = regexp.MustCompile(`scene with id \S+ not found`)
 
 func sceneNotFound(err error) bool {
-	return err != nil && notFoundRe.MatchString(err.Error())
+	return err != nil && (errors.Is(err, server.ErrSceneGone) || notFoundRe.MatchString(err.Error()))
 }

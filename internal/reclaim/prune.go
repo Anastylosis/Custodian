@@ -740,6 +740,17 @@ func (p *pruner) planSidecars(ctx context.Context, keeperPath string, pg *PruneG
 	if keeperPath == "" {
 		return nil, errors.New("nothing merged or deleted: the keeper has no file path to settle the losers' subtitles against")
 	}
+	// A server that keeps listing a file gone from its disk (Cove) is asked
+	// for the disk itself: a keeper that is not there must not cost a copy.
+	if dc, ok := p.client.(server.DiskCheck); ok {
+		there, err := dc.OnDisk(ctx, keeperPath)
+		if err != nil {
+			return nil, fmt.Errorf("nothing merged or deleted: the keeper's file could not be confirmed on disk, so its losers are not deleted: %w", err)
+		}
+		if !there {
+			return nil, fmt.Errorf("nothing merged or deleted: the keeper's file %s is not on the server's disk, though the server still lists it — its losers are the copies left; scan or clean the library, then sync", keeperPath)
+		}
+	}
 	if p.opts.Sidecars == nil {
 		return nil, nil
 	}

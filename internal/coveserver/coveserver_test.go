@@ -443,8 +443,8 @@ func TestFindDuplicateScenes(t *testing.T) {
 	if _, err := s.FindDuplicateScenes(context.Background(), 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if f.searches[1] != `{"matchType":"phash","distance":0,"durationDiff":1e-9}` {
-		t.Errorf("a strict duration was sent as %s; cove-go drops a zero", f.searches[1])
+	if f.searches[1] != `{"matchType":"phash","distance":0,"durationDiff":0}` {
+		t.Errorf("a strict duration was sent as %s", f.searches[1])
 	}
 	if f.jobPolls < 3 {
 		t.Errorf("job polled %d times, want it waited for", f.jobPolls)
@@ -496,30 +496,11 @@ func TestVersionStatsAndBoxes(t *testing.T) {
 	}
 }
 
-func TestTheLaterWavesAreNotSupportedYet(t *testing.T) {
+func TestPluginsAreNotSupported(t *testing.T) {
 	s := New(Options{URL: "http://cove.invalid"})
-	ctx := context.Background()
-	var errs []error
-	_, err := s.ScrapeMultiScenes(ctx, "e", nil)
-	errs = append(errs, err)
-	_, _, err = s.ScrapeSceneURL(ctx, "u")
-	errs = append(errs, err)
-	_, err = s.MetadataIdentify(ctx, stash.IdentifyOptions{})
-	errs = append(errs, err)
-	_, err = s.MetadataGenerate(ctx, stash.GenerateOptions{})
-	errs = append(errs, err)
-	_, _, err = s.FindJob(ctx, "1")
-	errs = append(errs, err)
-	_, err = s.RunPluginOperation(ctx, "p", nil)
-	errs = append(errs, err)
-	_, _, err = s.FindPerformers(ctx, stash.PerformerFilter{}, 1, 10)
-	errs = append(errs, err)
-	_, _, err = s.Studios(ctx, 1, 10)
-	errs = append(errs, err)
-	for i, err := range errs {
-		if !errors.Is(err, ErrNotSupported) || !strings.HasPrefix(err.Error(), "cove: ") || !strings.HasSuffix(err.Error(), " is not supported yet") {
-			t.Errorf("call %d: err = %v", i, err)
-		}
+	_, err := s.RunPluginOperation(context.Background(), "p", nil)
+	if !errors.Is(err, ErrNotSupported) || err.Error() != "cove: running a Stash plugin is not supported" {
+		t.Errorf("err = %v", err)
 	}
 }
 

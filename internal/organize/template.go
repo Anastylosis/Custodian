@@ -99,6 +99,7 @@ func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfi
 			ext = "mp4"
 		}
 		vars["ext"] = ext
+		vars["stem"] = strings.TrimSuffix(file.Basename, path.Ext(file.Basename))
 	}
 
 	return vars

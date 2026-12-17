@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -20,8 +21,10 @@ import (
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/planning"
 	"github.com/Anastylosis/Custodian/internal/server"
+	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -87,6 +90,10 @@ type r19World struct {
 	everSig map[string]bool
 	qdir    string // quarantine dir in config now ("" = default)
 	r21     *r21State
+	// On Cove: subtitles move through Cove's texts; subs is each text's
+	// content, by file id.
+	mover *sidecar.Mover
+	subs  map[int]int
 }
 
 var r19Base = [2]float64{6000, 1500}
@@ -102,6 +109,14 @@ func newR19World(t *testing.T, seed uint64) *r19World {
 		counts: map[string]int{}, notes: map[string]int{}}
 	w.rtSB = [2]float64{-1, -1}
 	w.rtFSS = [2]float64{-1, -1}
+	if ca, ok := w.c.(*coveAdapter); ok {
+		mp, _ := pathmap.New(nil)
+		mv, err := sidecar.NewMover(ca.s.SidecarFS(), mp, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.mover, w.subs = mv, map[int]int{}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(w.servePhash))
 	t.Cleanup(srv.Close)
 	w.pc = stash.NewClient(srv.URL)
@@ -248,6 +263,14 @@ func (w *r19World) doNew(o r19Op) {
 	}
 	w.f.mu.Lock()
 	w.f.scenes[id] = sc
+	if ca, ok := w.c.(*coveAdapter); ok && flags&16 != 0 {
+		// A subtitle beside the copy, as a Cove library scan finds it.
+		fc := ca.fc
+		p := sc.Files[0].Path
+		fc.texts = append(fc.texts, strings.TrimSuffix(p, path.Ext(p))+".en.srt")
+		fc.syncTexts()
+		w.subs[fc.textIDs[len(fc.textIDs)-1]] = c
+	}
 	w.f.mu.Unlock()
 	w.content[id] = c
 	w.copies[sc.Files[0].ID] = &r19Copy{content: c, scene: id, file: sc.Files[0].ID, dur: probed, trueDur: d}
@@ -419,7 +442,7 @@ func (w *r19World) apply(failMove, cancelAt int) {
 		w.f.seen = map[string]int{}
 	}
 	ctx, done := w.cancelling(cancelAt)
-	rep, err := Apply(ctx, w.c, w.l, Options{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
+	rep, err := Apply(ctx, w.c, w.l, Options{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd(), Sidecars: w.mover})
 	done()
 	w.f.failNth = map[string]int{}
 	if err != nil && cancelAt == 0 && failMove == 0 {
@@ -449,7 +472,7 @@ func (w *r19World) prune(failDelete bool, cancelAt int) []PruneGroup {
 		w.f.seen = map[string]int{}
 	}
 	ctx, done := w.cancelling(cancelAt)
-	rep, err := Prune(ctx, w.c, w.l, PruneOptions{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
+	rep, err := Prune(ctx, w.c, w.l, PruneOptions{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd(), Sidecars: w.mover})
 	done()
 	w.f.failNth = map[string]int{}
 	if err != nil && cancelAt == 0 && !failDelete {
@@ -475,7 +498,7 @@ func (w *r19World) prune(failDelete bool, cancelAt int) []PruneGroup {
 }
 
 func (w *r19World) undo(sig string) (bool, string) {
-	rep, err := Undo(w.ctx(), w.c, w.l, UndoOptions{Signature: sig, Commit: true, QuarantineDir: w.qd()})
+	rep, err := Undo(w.ctx(), w.c, w.l, UndoOptions{Signature: sig, Commit: true, QuarantineDir: w.qd(), Sidecars: w.mover})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -1638,4 +1661,31 @@ func r19Parse(spec string) []r19Op {
 		script = append(script, o)
 	}
 	return script
+}
+
+// checkSubs: no content loses its last subtitle. Cove deletes a loser's
+// subtitle only when the keeper has one of that name.
+func (w *r19World) checkSubs() {
+	ca, ok := w.c.(*coveAdapter)
+	if !ok || len(w.subs) == 0 {
+		return
+	}
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	left := map[int]bool{}
+	for i, id := range ca.fc.textIDs {
+		if c, ok := w.subs[id]; ok {
+			left[c] = true
+			if inAnyQ(ca.fc.texts[i]) {
+				w.counts["subtitle-in-quarantine"]++
+			}
+		}
+	}
+	w.counts["subtitle-deleted"] += len(w.subs) - len(ca.fc.textIDs)
+	for _, c := range w.subs {
+		if !left[c] {
+			w.viol = append(w.viol, fmt.Sprintf("SUBTITLE content %d lost its last subtitle", c))
+			return
+		}
+	}
 }

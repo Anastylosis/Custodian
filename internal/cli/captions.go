@@ -52,7 +52,7 @@ from the file's own text.`,
 		Short: "Match a folder of subtitles against the ledger and report",
 		RunE:  runCaptionsScan,
 	}
-	scanCmd.Flags().StringVar(&flagCaptionsDir, "dir", "", "folder holding the subtitles (Stash-space path, e.g. /data/webm)")
+	scanCmd.Flags().StringVar(&flagCaptionsDir, "dir", "", "folder holding the subtitles (a server path, e.g. /data/webm, or a folder on this machine)")
 	scanCmd.Flags().BoolVar(&flagCaptionsRecursive, "recursive", true, "descend into subdirectories")
 	scanCmd.Flags().StringVar(&flagCaptionsJSON, "json", "", "also write the full result to this file")
 	scanCmd.Flags().IntVar(&flagCaptionsCandidates, "candidates", 3, "how many candidates to show per subtitle")
@@ -63,16 +63,19 @@ from the file's own text.`,
 		Use:   "apply",
 		Short: "Move matched subtitles next to their videos",
 		Long: `Moves each matched subtitle next to its scene's video, named
-<video-stem>.<lang>.srt so Stash attaches it with the right language.
+<video-stem>.<lang>.srt so the server attaches it with the right language.
 
 Only CONFIRMED matches are moved by default; --include-likely widens
 that. AMBIGUOUS and UNMATCHED subtitles are always left alone.
 
-An existing destination is never overwritten. After applying, run a
-Stash scan over the affected folders so the captions are picked up.`,
+An existing destination is never overwritten. After applying on Stash,
+scan the affected folders so the captions are picked up. Cove cannot rename
+a file or take one in from this machine, so there only a subtitle of the
+library already named for its video is placed; the rest are left alone as
+not possible on Cove.`,
 		RunE: runCaptionsApply,
 	}
-	applyCmd.Flags().StringVar(&flagCaptionsDir, "dir", "", "folder holding the subtitles (Stash-space path)")
+	applyCmd.Flags().StringVar(&flagCaptionsDir, "dir", "", "folder holding the subtitles (a server path, or a folder on this machine)")
 	applyCmd.Flags().BoolVar(&flagCaptionsRecursive, "recursive", true, "descend into subdirectories")
 	applyCmd.Flags().BoolVar(&flagCaptionsIncludeLikely, "include-likely", false, "also move LIKELY matches, not just CONFIRMED")
 	applyCmd.Flags().BoolVar(&flagCaptionsCommit, "commit", false, "actually move files (default is dry-run)")
@@ -215,9 +218,6 @@ func runCaptionsScan(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "captions"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
@@ -262,9 +262,6 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "captions"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
@@ -282,6 +279,9 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	}
 
 	plan := subs.BuildPlacement(matches, env.mp, flagCaptionsIncludeLikely)
+	if _, fixed := client.(server.NoRename); fixed {
+		plan = keepNames(plan, serverName(cfg), env.srcFS != env.libFS)
+	}
 	mode := "DRY RUN"
 	if flagCaptionsCommit {
 		mode = "COMMIT"
@@ -312,6 +312,7 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	}
 
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
+		Server:     serverLabel,
 		Action:     "move subtitle files",
 		GroupCount: len(plan.Moves),
 		SceneCount: len(plan.Moves),
@@ -337,8 +338,31 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	for _, f := range res.Failed {
 		fmt.Fprintf(out, "  FAIL %s: %v\n", pathmap.Base(f.Move.SrcStash), f.Err)
 	}
-	if len(res.Moved) > 0 {
+	if len(res.Moved) > 0 && !cfg.UsesCove() {
 		fmt.Fprintln(out, "\nRun a Stash scan over the affected folders so the captions attach.")
 	}
 	return nil
+}
+
+// keepNames leaves alone, as not possible, every placement a server that
+// cannot rename or receive a file (Cove) would have to make: one from this
+// machine, or one that names the subtitle anew.
+func keepNames(plan subs.Plan, name string, local bool) subs.Plan {
+	var kept []subs.Placement
+	for _, m := range plan.Moves {
+		why := ""
+		switch {
+		case local:
+			why = "the subtitle is on this machine, and " + name + " cannot take a file in"
+		case pathmap.Base(m.SrcStash) != pathmap.Base(m.DstStash):
+			why = "it would have to be renamed " + pathmap.Base(m.DstStash) + ", and " + name + " cannot rename a file"
+		}
+		if why == "" {
+			kept = append(kept, m)
+			continue
+		}
+		plan.Skipped = append(plan.Skipped, subs.SkippedPlacement{SrcStash: m.SrcStash, Reason: "not possible on " + name + ": " + why})
+	}
+	plan.Moves = kept
+	return plan
 }

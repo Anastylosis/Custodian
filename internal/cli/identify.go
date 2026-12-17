@@ -31,25 +31,27 @@ never sets stash_ids itself. This command is the opt-in exception, and it
 never guesses which route you want — --via is required.
 
   --via url        scenes with a URL and no stash_id (e.g. from FSS) are
-                    asked, through Stash's own URL scraper, what that page
+                    asked, through the server's own URL scraper, what that page
                     says. Empty text fields are filled from the answer;
                     every write reads the plan first, and none happens
                     without --commit.
   --via stash-box   scenes with no stash_id are pre-screened with
                     scrapeMultiScenes; only a single candidate whose
                     duration matches within the trimmed tolerance (5%/90s)
-                    is handed to Stash's own MetadataIdentify job.
+                    is handed to the server's own identify job.
                     stash-box fingerprint matching has real false
                     positives — read the report before trusting it.
 
-Neither route ever calls sceneUpdate with stash_ids: the identity decision
-stays Stash's own MetadataIdentify job. Dry run by default.`,
+Neither route ever writes stash_ids itself: the identity decision stays the
+server's own identify job. On Cove the stash-box is one of Cove's metadata
+servers, asked through Cove, and Cove's identify settings decide what it
+applies; the report gives Cove's own count. Dry run by default.`,
 		RunE: runIdentify,
 	}
 	cmd.Flags().StringVar(&flagIdentifyVia, "via", "", "url or stash-box (required, no default)")
 	cmd.Flags().StringVar(&flagIdentifyEndpoint, "endpoint", "", "stash-box endpoint (--via stash-box; default: sources.stash_box_endpoint, or the server's only configured one)")
 	cmd.Flags().IntVar(&flagIdentifyLimit, "limit", 0, "limit the number of scenes considered (0 = no limit)")
-	cmd.Flags().BoolVar(&flagIdentifyCommit, "commit", false, "actually write to Stash")
+	cmd.Flags().BoolVar(&flagIdentifyCommit, "commit", false, "actually write to the server")
 	cmd.Flags().BoolVar(&flagIdentifyYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
 	cmd.Flags().StringVar(&flagIdentifyLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
@@ -65,16 +67,19 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "identify"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	endpoint := flagIdentifyEndpoint
-	// Stash's identify needs a source even for URL-scraped scenes.
+	// Stash's identify needs a source even for URL-scraped scenes. On Cove a
+	// URL scrape is its own thing: the fills go ahead without a metadata
+	// server, and only a scene the scrape tied to an entry needs one.
 	if flagIdentifyVia == "stash-box" || (flagIdentifyCommit && endpoint == "") {
-		endpoint, err = resolveIdentifyEndpoint(ctx, cfg, client)
-		if err != nil {
+		resolved, err := resolveIdentifyEndpoint(ctx, cfg, client)
+		switch {
+		case err == nil:
+			endpoint = resolved
+		case flagIdentifyVia == "url" && cfg.UsesCove():
+		default:
 			return err
 		}
 	}
@@ -134,7 +139,7 @@ func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client ser
 	}
 	if len(boxes) != 1 {
 		return "", fmt.Errorf(
-			"identify: no --endpoint given and the server has %d stash-boxes configured (want exactly 1 to default to)", len(boxes))
+			"identify: no --endpoint given and the server has %d stash-boxes configured (on Cove, metadata servers; want exactly 1 to default to)", len(boxes))
 	}
 	return boxes[0].Endpoint, nil
 }
@@ -162,6 +167,6 @@ func confirmIdentify(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, 
 		fmt.Fprintf(out, "endpoint: %s\n", endpoint)
 	}
 
-	summary := confirm.Summary{Action: "identify via " + via, SceneCount: len(ids)}
+	summary := confirm.Summary{Action: "identify via " + via, SceneCount: len(ids), Server: serverLabel}
 	return confirm.PromptYES(cmd.InOrStdin(), cmd.OutOrStdout(), summary, flagIdentifyYes)
 }

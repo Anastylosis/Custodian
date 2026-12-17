@@ -1,6 +1,7 @@
 package coveserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,11 +13,6 @@ import (
 	"github.com/Anastylosis/Custodian/internal/vfs"
 	cove "github.com/Anastylosis/cove-go"
 )
-
-// captionLookupLimit caps the videos per folder whose captions a listing
-// reads one by one; beyond it, a subtitle Cove knows only as a caption is not
-// listed.
-const captionLookupLimit = 200
 
 // rescanWait bounds the wait for the rescan that attaches a moved caption.
 const rescanWait = 2 * time.Minute
@@ -43,7 +39,7 @@ func (fs *sidecarFS) KeepsNames() bool { return true }
 // listing is one folder as Cove knows it.
 type listing struct {
 	videos   []folderFile
-	texts    []cove.TextFile
+	texts    []folderText
 	captions map[string]bool // caption file names with no text item
 }
 
@@ -55,39 +51,41 @@ func (fs *sidecarFS) list(ctx context.Context, dir string, captions bool) (listi
 	if err != nil || !captions {
 		return l, err
 	}
-	if len(l.videos) > captionLookupLimit {
-		return l, nil
-	}
-	ids := make([]int, 0, len(l.videos))
-	for _, f := range l.videos {
-		ids = append(ids, f.videoID)
-	}
-	vs, err := fs.s.videos(ctx, ids)
-	if err != nil {
-		return l, err
-	}
 	known := map[string]bool{}
 	for _, t := range l.texts {
 		known[t.Basename] = true
 	}
 	l.captions = map[string]bool{}
-	for _, v := range vs {
-		if v == nil {
+	var unread []int
+	clean := path.Clean(dir)
+	for _, f := range l.videos {
+		names, ok := fs.s.captionsOf(f.videoID, clean)
+		if !ok {
+			unread = append(unread, f.videoID)
 			continue
 		}
-		for _, f := range v.Files {
-			if path.Dir(f.Path) != path.Clean(dir) {
-				continue
-			}
-			for _, c := range f.Captions {
-				name := path.Base(c.Filename)
-				if name != "" && name != "." && !known[name] {
-					l.captions[name] = true
-				}
-			}
+		addCaptions(l.captions, known, names)
+	}
+	// Captions are only on a video read by id: each video is read once, and
+	// again only after this Server has written it.
+	vs, err := fs.s.videos(ctx, unread)
+	if err != nil {
+		return l, err
+	}
+	for _, v := range vs {
+		if v != nil {
+			addCaptions(l.captions, known, fs.s.keepCaptions(v, clean))
 		}
 	}
 	return l, nil
+}
+
+func addCaptions(into, known map[string]bool, names []string) {
+	for _, name := range names {
+		if !known[name] {
+			into[name] = true
+		}
+	}
 }
 
 func (fs *sidecarFS) ReadDir(ctx context.Context, dir string) ([]vfs.Entry, error) {
@@ -104,6 +102,18 @@ func (fs *sidecarFS) ReadDir(ctx context.Context, dir string) ([]vfs.Entry, erro
 	}
 	for name := range l.captions {
 		out = append(out, vfs.Entry{Name: name})
+	}
+	// Subfolders, for a walk; a folder outside the library has none Cove
+	// will name.
+	sub, err := fs.s.c.LibraryFolders(ctx, path.Clean(dir))
+	var he *cove.HTTPError
+	if err != nil && (!errors.As(err, &he) || he.StatusCode < 400 || he.StatusCode >= 500) {
+		return nil, err
+	}
+	for _, f := range sub {
+		if path.Dir(path.Clean(f.Path)) == path.Clean(dir) {
+			out = append(out, vfs.Entry{Name: path.Base(f.Path), IsDir: true})
+		}
 	}
 	return out, nil
 }
@@ -131,10 +141,10 @@ func (fs *sidecarFS) Exists(ctx context.Context, p string) (bool, error) {
 
 // text finds the text file at p; a subtitle Cove holds only as a caption is
 // errNotText, nothing at all vfs.ErrNotExist.
-func (fs *sidecarFS) text(ctx context.Context, p string) (cove.TextFile, listing, error) {
+func (fs *sidecarFS) text(ctx context.Context, p string) (folderText, listing, error) {
 	l, err := fs.list(ctx, path.Dir(p), false)
 	if err != nil {
-		return cove.TextFile{}, l, err
+		return folderText{}, l, err
 	}
 	name := path.Base(p)
 	for _, t := range l.texts {
@@ -143,9 +153,9 @@ func (fs *sidecarFS) text(ctx context.Context, p string) (cove.TextFile, listing
 		}
 	}
 	if withCaptions, err := fs.list(ctx, path.Dir(p), true); err == nil && withCaptions.captions[name] {
-		return cove.TextFile{}, l, fmt.Errorf("%w: %s is a caption no library scan has seen — scan its folder in Cove, then run again; it stays where it is", errNotText, p)
+		return folderText{}, l, fmt.Errorf("%w: %s is a caption no library scan has seen — scan its folder in Cove, then run again; it stays where it is", errNotText, p)
 	}
-	return cove.TextFile{}, l, fmt.Errorf("%w: %s", vfs.ErrNotExist, p)
+	return folderText{}, l, fmt.Errorf("%w: %s", vfs.ErrNotExist, p)
 }
 
 func (fs *sidecarFS) Rename(ctx context.Context, src, dst string) error {
@@ -171,7 +181,13 @@ func (fs *sidecarFS) Rename(ctx context.Context, src, dst string) error {
 	}
 	if _, err := fs.s.c.MoveFiles(ctx, []int{t.ID}, dir); err != nil {
 		if errors.Is(err, cove.ErrIncomplete) {
-			return fmt.Errorf("%w: %s", vfs.ErrExist, dst)
+			// moved:0 is also Cove's answer for a source it cannot find on
+			// disk: only a destination seen to be taken is "exists", which
+			// lets a caller drop the source.
+			if taken, lerr := fs.taken(ctx, dst); lerr == nil && taken {
+				return fmt.Errorf("%w: %s", vfs.ErrExist, dst)
+			}
+			return fmt.Errorf("cove: %s was not moved into %s, and nothing of that name is there: %w", src, dir, err)
 		}
 		return fmt.Errorf("cove: moving %s into %s: %w", src, dir, err)
 	}
@@ -180,6 +196,29 @@ func (fs *sidecarFS) Rename(ctx context.Context, src, dst string) error {
 		fs.rescan(ctx, owners(to, t.Basename))
 	}
 	return nil
+}
+
+// taken says whether p's name is in its folder, as a file or a caption.
+func (fs *sidecarFS) taken(ctx context.Context, p string) (bool, error) {
+	l, err := fs.list(ctx, path.Dir(p), true)
+	if err != nil {
+		return false, err
+	}
+	name := path.Base(p)
+	if l.captions[name] {
+		return true, nil
+	}
+	for _, f := range l.videos {
+		if f.Basename == name {
+			return true, nil
+		}
+	}
+	for _, t := range l.texts {
+		if t.Basename == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (fs *sidecarFS) Remove(ctx context.Context, p string) error {
@@ -215,6 +254,7 @@ func (fs *sidecarFS) rescan(ctx context.Context, ids []int) {
 	defer cancel()
 	for _, id := range ids {
 		job, err := fs.s.c.RescanVideo(ctx, id)
+		fs.s.wrote(id)
 		if err != nil {
 			continue
 		}
@@ -234,8 +274,17 @@ func (fs *sidecarFS) MkdirAll(ctx context.Context, dir string) error {
 	return nil
 }
 
-func (fs *sidecarFS) Open(context.Context, string) (io.ReadCloser, error) {
-	return nil, errors.New("cove: custodian does not read files through Cove; Cove moves sidecars itself")
+// Open reads a text item's file through Cove.
+func (fs *sidecarFS) Open(ctx context.Context, p string) (io.ReadCloser, error) {
+	t, _, err := fs.text(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	b, err := fs.s.c.ReadText(ctx, t.textID)
+	if err != nil {
+		return nil, fmt.Errorf("cove: reading %s: %w", p, err)
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
 func (fs *sidecarFS) Create(context.Context, string) (io.WriteCloser, error) {

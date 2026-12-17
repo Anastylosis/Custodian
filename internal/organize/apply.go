@@ -446,6 +446,11 @@ func PrintReport(w io.Writer, r *ScanResult) error {
 		case "skip_no_metadata":
 			fmt.Fprintf(w, "[skip] scene %s  %s\n", e.SceneID, e.Reason)
 			fmt.Fprintf(w, "  path: %s\n", e.CurrentPath)
+		case "not_possible":
+			fmt.Fprintf(w, "[NOT POSSIBLE] scene %s  file %s\n", e.SceneID, e.FileID)
+			fmt.Fprintf(w, "  from: %s\n", e.CurrentPath)
+			fmt.Fprintf(w, "  to:   %s\n", e.TargetPath)
+			fmt.Fprintf(w, "  reason: %s\n", e.Reason)
 		}
 	}
 	// already_correct entries aren't printed individually — too noisy on a
@@ -457,6 +462,9 @@ func PrintReport(w io.Writer, r *ScanResult) error {
 	fmt.Fprintf(w, "  already filed: %d\n", r.AlreadyCorrect)
 	fmt.Fprintf(w, "  no metadata:   %d\n", r.SkipNoMetadata)
 	fmt.Fprintf(w, "  conflicts:     %d\n", r.Conflicts)
+	if r.NotPossible > 0 {
+		fmt.Fprintf(w, "  not possible:  %d (left where they are)\n", r.NotPossible)
+	}
 	if r.SkippedDuplicate > 0 {
 		fmt.Fprintf(w, "  skipped (duplicate, about to leave): %d\n", r.SkippedDuplicate)
 	}
@@ -509,7 +517,7 @@ func PrintApplyReport(w io.Writer, r *ApplyReport) error {
 	}
 	if r.SidecarsMoved > 0 && !r.DryRun {
 		fmt.Fprintln(w, "\nSidecars moved. Run a Stash scan over the affected folders so the")
-		fmt.Fprintln(w, "captions are re-attached to their scenes.")
+		fmt.Fprintln(w, "captions are re-attached to their scenes (Cove does this itself).")
 	}
 	return nil
 }

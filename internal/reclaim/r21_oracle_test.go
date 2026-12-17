@@ -66,11 +66,17 @@ func (w *r19World) endChecks() {
 		if len(w.viol) == 0 {
 			w.liveness()
 		}
+		if len(w.viol) == 0 {
+			w.checkSubs()
+		}
 		return
 	}
 	w.r21Quarantined()
 	if len(w.viol) == 0 {
 		w.r21Liveness()
+	}
+	if len(w.viol) == 0 {
+		w.checkSubs()
 	}
 }
 

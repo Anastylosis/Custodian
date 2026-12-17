@@ -25,18 +25,15 @@ const MaxPhashDistance = 16
 const fullSyncReason = "Cove does not count a file move as an update, so only a full sync sees one"
 
 // ErrNotSupported is matched (errors.Is) by every call this backend cannot
-// make yet.
-var ErrNotSupported = errors.New("cove: not supported yet")
+// make.
+var ErrNotSupported = errors.New("cove: not supported")
 
 type notSupportedError struct{ op string }
 
-func (e notSupportedError) Error() string        { return "cove: " + e.op + " is not supported yet" }
+func (e notSupportedError) Error() string        { return "cove: " + e.op + " is not supported" }
 func (e notSupportedError) Is(target error) bool { return target == ErrNotSupported }
 
 func notSupported(op string) error { return notSupportedError{op: op} }
-
-// NotSupported is the error for an operation Cove cannot do yet.
-func NotSupported(op string) error { return notSupported(op) }
 
 // Options says how to reach and log in to Cove.
 type Options struct {
@@ -62,6 +59,7 @@ type Server struct {
 	staleWait     time.Duration
 	url           string
 	recent        recent
+	creators      creators
 }
 
 var (
@@ -295,10 +293,6 @@ func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, duration
 	case durationDiff < 0:
 		// Stash's "leave duration out"; Cove has no such switch.
 		durationDiff = 1e6
-	case durationDiff == 0:
-		// cove-go omits a zero, and Cove then allows a difference; a
-		// nanosecond is as strict as 0 (checked on Cove 1.8.0).
-		durationDiff = 1e-9
 	}
 	started, err := s.c.StartDuplicateSearch(ctx, cove.DuplicateSearch{
 		MatchType:    cove.MatchPhash,
@@ -347,16 +341,6 @@ func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, duration
 		}
 	}
 	return out, nil
-}
-
-// FindPerformers needs a list-all call cove-go does not have yet.
-func (s *Server) FindPerformers(context.Context, stash.PerformerFilter, int, int) ([]stash.Performer, int, error) {
-	return nil, 0, notSupported("listing performers")
-}
-
-// Studios needs a list-all call cove-go does not have yet.
-func (s *Server) Studios(context.Context, int, int) ([]stash.Studio, int, error) {
-	return nil, 0, notSupported("listing studios")
 }
 
 // FindTag finds a tag by name, case-insensitively.

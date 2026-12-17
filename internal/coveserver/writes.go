@@ -19,7 +19,22 @@ import (
 var (
 	_ server.NoRename     = (*Server)(nil)
 	_ server.ServerBackup = (*Server)(nil)
+	_ server.DiskCheck    = (*Server)(nil)
 )
+
+// OnDisk looks for p on Cove's disk, not in its library.
+func (s *Server) OnDisk(ctx context.Context, p string) (bool, error) {
+	es, err := s.c.Browse(ctx, path.Dir(p))
+	if err != nil {
+		return false, fmt.Errorf("cove: looking for %s on disk: %w", p, err)
+	}
+	for _, e := range es {
+		if !e.IsDirectory && path.Clean(e.Path) == path.Clean(p) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 // libraryRoots are Cove's library folders, cleaned.
 func (s *Server) libraryRoots(ctx context.Context) ([]string, error) {
@@ -104,8 +119,14 @@ type folderFile struct {
 	videoID int
 }
 
+// folderText is a text file found in a folder, with its text item.
+type folderText struct {
+	cove.TextFile
+	textID int
+}
+
 // folder lists the video files and text files directly in dir.
-func (s *Server) folder(ctx context.Context, dir string) ([]folderFile, []cove.TextFile, error) {
+func (s *Server) folder(ctx context.Context, dir string) ([]folderFile, []folderText, error) {
 	dir = path.Clean(dir)
 	prefix := strings.TrimSuffix(dir, "/") + "/"
 	vs, err := s.c.FindAllVideos(ctx, cove.VideoFilter{PathIncludes: prefix}, nil)
@@ -124,11 +145,11 @@ func (s *Server) folder(ctx context.Context, dir string) ([]folderFile, []cove.T
 	if err != nil {
 		return nil, nil, fmt.Errorf("cove: listing texts in %s: %w", dir, err)
 	}
-	var texts []cove.TextFile
+	var texts []folderText
 	for _, t := range ts {
 		for _, f := range t.Files {
 			if path.Dir(f.Path) == dir {
-				texts = append(texts, f)
+				texts = append(texts, folderText{TextFile: f, textID: t.ID})
 			}
 		}
 	}
@@ -173,7 +194,7 @@ func (s *Server) MoveFiles(ctx context.Context, fileIDs []string, to stash.MoveT
 	defer s.wroteFiles(ids...)
 	if _, err := s.c.MoveFiles(ctx, ids, dir); err != nil {
 		if errors.Is(err, cove.ErrIncomplete) {
-			return fmt.Errorf("cove: not moved into %s: a file of the same name is already there (Cove neither overwrites nor renames): %w", dir, err)
+			return fmt.Errorf("cove: not moved into %s: Cove moved nothing — a file of the same name is there (Cove neither overwrites nor renames), or the file is missing on disk: %w", dir, err)
 		}
 		return fmt.Errorf("cove: moving file(s) %s into %s: %w", strings.Join(fileIDs, ", "), dir, err)
 	}
@@ -293,10 +314,11 @@ func pinned(w videoState) *cove.MergeMetadata {
 	for _, f := range []string{"title", "code", "details", "director", "date", "studioId", "organized"} {
 		m.Fields[f] = "target"
 	}
-	m.TagIDs = w.tags
-	m.PerformerIDs = w.performers
-	m.URLs = w.urls
-	m.RemoteIDs = w.remoteIDs
+	// Set even when empty: an empty list pins "none" where nil would union.
+	m.TagIDs = append([]int{}, w.tags...)
+	m.PerformerIDs = append([]int{}, w.performers...)
+	m.URLs = append([]string{}, w.urls...)
+	m.RemoteIDs = append([]cove.RemoteID{}, w.remoteIDs...)
 	return m
 }
 
@@ -458,6 +480,10 @@ func (s *Server) EnsureTag(ctx context.Context, name string) (string, error) {
 	return "", fmt.Errorf("cove: tag %q could neither be found nor created", name)
 }
 
+// minBackupBytes is the least a real backup weighs: a pg_dump's header and
+// schema alone are tens of KiB.
+const minBackupBytes = 4 << 10
+
 // ServerBackup has Cove dump its database on its own disk. A dump Cove
 // reports as empty, or without a path, is not a backup.
 func (s *Server) ServerBackup(ctx context.Context) (server.BackupInfo, error) {
@@ -465,8 +491,8 @@ func (s *Server) ServerBackup(ctx context.Context) (server.BackupInfo, error) {
 	if err != nil {
 		return server.BackupInfo{}, fmt.Errorf("cove: database backup: %w", err)
 	}
-	if b.Path == "" || b.SizeBytes <= 0 {
-		return server.BackupInfo{}, fmt.Errorf("cove: database backup reported %d bytes at %q, which is not a backup", b.SizeBytes, b.Path)
+	if b.Path == "" || b.SizeBytes < minBackupBytes {
+		return server.BackupInfo{}, fmt.Errorf("cove: database backup reported %d bytes at %q; a pg_dump of even an empty library is several KiB, so custodian wants at least %d", b.SizeBytes, b.Path, minBackupBytes)
 	}
 	return server.BackupInfo{Path: b.Path, Bytes: b.SizeBytes, Timestamp: b.Timestamp}, nil
 }
@@ -784,28 +810,8 @@ func intIDs(kind string, ids []string) ([]int, error) {
 	return out, nil
 }
 
-// The calls below come to Cove in later waves.
-
-func (s *Server) ScrapeMultiScenes(context.Context, string, []string) ([][]stash.ScrapedScene, error) {
-	return nil, notSupported("scraping a stash-box")
-}
-
-func (s *Server) ScrapeSceneURL(context.Context, string) (stash.ScrapedScene, bool, error) {
-	return stash.ScrapedScene{}, false, notSupported("scraping a URL")
-}
-
-func (s *Server) MetadataIdentify(context.Context, stash.IdentifyOptions) (string, error) {
-	return "", notSupported("identify")
-}
-
-func (s *Server) MetadataGenerate(context.Context, stash.GenerateOptions) (string, error) {
-	return "", notSupported("generating phashes")
-}
-
-func (s *Server) FindJob(context.Context, string) (*stash.Job, bool, error) {
-	return nil, false, notSupported("reading a job")
-}
-
+// RunPluginOperation: Cove has no plugin operations custodian uses; it moves
+// sidecars through its own API (SidecarFS).
 func (s *Server) RunPluginOperation(context.Context, string, map[string]any) (json.RawMessage, error) {
-	return nil, notSupported("running a plugin")
+	return nil, notSupported("running a Stash plugin")
 }

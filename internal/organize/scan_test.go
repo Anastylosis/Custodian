@@ -289,3 +289,70 @@ func TestScanLimit(t *testing.T) {
 		t.Fatalf("res = %+v, want exactly 1 scene processed", res)
 	}
 }
+
+// fixedServer keeps names and has only the folders in ok.
+type fixedServer struct {
+	ok    map[string]bool
+	asked map[string]int
+}
+
+func (f *fixedServer) UsableFolder(_ context.Context, dir string) (string, error) {
+	f.asked[dir]++
+	if f.ok[dir] {
+		return "", nil
+	}
+	return dir + " does not exist", nil
+}
+
+func (f *fixedServer) FolderNames(context.Context, string) ([]string, error) { return nil, nil }
+
+func TestScanOnAServerThatKeepsNames(t *testing.T) {
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{
+		{ID: "1", Title: "T1", Date: "2024-01-01", Performers: performers("P1"),
+			Files: []stash.File{file("f1", "/incoming/x.mp4", "x.mp4", 1080)}},
+		{ID: "2", Title: "T2", Date: "2024-01-02", Performers: performers("P1"),
+			Files: []stash.File{file("f2", "/incoming/y.mp4", "y.mp4", 1080)}},
+		{ID: "3", Title: "T3", Date: "2024-01-03", Performers: performers("P2"),
+			Files: []stash.File{file("f3", "/incoming/z.mp4", "z.mp4", 1080)}},
+		{ID: "4", Title: "T4", Date: "2024-01-04", Performers: performers("P1"),
+			Files: []stash.File{file("f4", "/incoming/w.mp4", "w.mp4", 1080)}},
+	})
+	ctx := context.Background()
+	fs := &fixedServer{ok: map[string]bool{"/data/P1": true}, asked: map[string]int{}}
+
+	renaming := &config.Config{Organize: *defaultCfg()}
+	res, err := Scan(ctx, l, renaming, ScanOptions{Fixed: fs, ServerName: "Cove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Moves != 0 || res.NotPossible != 4 {
+		t.Fatalf("renaming template: moves %d, not possible %d", res.Moves, res.NotPossible)
+	}
+	if r := res.Entries[0].Reason; r != "not possible on Cove (it would have to be renamed 2024-01-01_P1-T1_1080p.mp4, and the server cannot rename a file)" {
+		t.Errorf("reason = %q", r)
+	}
+
+	keeping := &config.Config{Organize: *defaultCfg()}
+	keeping.Organize.PathTemplate = "{performer}/{stem}.{ext}"
+	res, err = Scan(ctx, l, keeping, ScanOptions{Fixed: fs, ServerName: "Cove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Moves != 3 || res.NotPossible != 1 {
+		t.Fatalf("name-keeping template: moves %d, not possible %d: %+v", res.Moves, res.NotPossible, res.Entries)
+	}
+	for _, e := range res.Entries {
+		if e.SceneID == "3" && (e.Status != "not_possible" || e.Reason != "not possible on Cove (/data/P2 does not exist)") {
+			t.Errorf("scene 3 = %+v", e)
+		}
+	}
+	if fs.asked["/data/P1"] != 1 {
+		t.Errorf("folder /data/P1 asked %d times, want once", fs.asked["/data/P1"])
+	}
+
+	plain, err := Scan(ctx, l, keeping, ScanOptions{})
+	if err != nil || plain.Moves != 4 || plain.NotPossible != 0 {
+		t.Errorf("without a fixed server: %+v, %v", plain, err)
+	}
+}

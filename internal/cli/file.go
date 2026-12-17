@@ -9,6 +9,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
+	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/spf13/cobra"
 )
@@ -26,12 +27,15 @@ func newFileCmd() *cobra.Command {
 		Use:   "file",
 		Short: "Move and rename files to match the organize template",
 		Long: `Computes an ideal path for every live scene in the ledger from a
-configurable template and Stash metadata (performer, studio, title, date,
-resolution), and reports what would move. Video moves go through Stash's
-moveFiles API and are logged to the ledger's mutation log; sidecar files
-(subtitles, and anything else sharing a video's stem) travel with their
-video via internal/sidecar, since Stash does not index them and moveFiles
-cannot carry them.
+configurable template and the server's metadata (performer, studio, title,
+date, resolution), and reports what would move. Video moves go through the
+server's own file move and are logged to the ledger's mutation log; sidecar
+files (subtitles, and anything else sharing a video's stem) travel with
+their video, since the server's move does not carry them.
+
+On Cove a file can only move into a folder that already exists inside the
+library, under its own name: a move that would rename the file or needs a
+new folder is reported as not possible, and left where it is.
 
 Scenes that are the losing side of a quarantined or partial duplicate
 group are left alone — they are about to leave the library.
@@ -53,9 +57,6 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "file"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
@@ -64,7 +65,11 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return forgetPending(ctx, out, l, flagFileForget)
 	}
 
-	result, err := organize.Scan(ctx, l, cfg, organize.ScanOptions{Limit: flagFileLimit})
+	opts := organize.ScanOptions{Limit: flagFileLimit}
+	if nr, ok := client.(server.NoRename); ok {
+		opts.Fixed, opts.ServerName = nr, serverName(cfg)
+	}
+	result, err := organize.Scan(ctx, l, cfg, opts)
 	if err != nil {
 		return err
 	}
@@ -124,7 +129,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(out, "  %s: its file is no longer in the library; --commit stops tracking it\n", g.Src)
 		}
 		if total > 0 || len(pending) > 0 || len(gone) > 0 {
-			fmt.Fprintln(out, "\nDry run. Re-run with --commit to move these via Stash.")
+			fmt.Fprintf(out, "\nDry run. Re-run with --commit to move these via %s.\n", serverName(cfg))
 		}
 		return nil
 	}
@@ -143,6 +148,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 			return nil
 		}
 		ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
+			Server: serverLabel,
 			Action: "settle subtitles left behind", GroupCount: n, SceneCount: n,
 		}, flagFileYes)
 		if err != nil || !ok {
@@ -158,6 +164,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	}
 
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
+		Server: serverLabel,
 		Action: "move/rename files", GroupCount: total, SceneCount: total,
 	}, flagFileYes)
 	if err != nil || !ok {
@@ -221,6 +228,7 @@ func forgetPending(ctx context.Context, out io.Writer, l *ledger.Ledger, srcs []
 		return nil
 	}
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
+		Server: serverLabel,
 		Action: "stop tracking subtitles left behind", GroupCount: len(found), SceneCount: len(found),
 	}, flagFileYes)
 	if err != nil || !ok {

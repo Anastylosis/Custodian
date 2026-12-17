@@ -41,8 +41,14 @@ type fakeCove struct {
 	ids   map[string]*idSpace
 	dirs  map[string]bool
 	roots []string
-	// texts are the paths of text files (scanned subtitles) Cove holds.
-	texts []string
+	// texts are the paths of text files (scanned subtitles) Cove holds; a
+	// test may set it. textIDs are their file ids, kept by syncTexts.
+	texts   []string
+	textIDs []int
+	nextTxt int
+	// offDisk are paths Cove still lists that are gone from its disk: deleted
+	// behind its back, kept until a clean.
+	offDisk map[string]bool
 	// tagNames is Cove's own tag registry, by model tag id.
 	tagNames map[string]string
 	nextTag  int
@@ -122,6 +128,7 @@ func (fc *fakeCove) client() *coveAdapter {
 // observe learns every folder a model file sits in: folders exist once
 // anything was there, and never go away.
 func (fc *fakeCove) observe() {
+	fc.syncTexts()
 	for _, sc := range fc.f.scenes {
 		for _, fl := range sc.Files {
 			for d := path.Dir(fl.Path); d != "/" && d != "." && !fc.dirs[d]; d = path.Dir(d) {
@@ -239,6 +246,8 @@ func (fc *fakeCove) answer(r *http.Request, body []byte) (int, any) {
 		return fc.createTag(body)
 	case p == "/api/texts/find":
 		return fc.findTexts(body)
+	case p == "/api/files/browse":
+		return fc.browse(r.URL.Query().Get("path"))
 	case p == "/api/metadata/library-folders":
 		return fc.libraryFolders(r.URL.Query().Get("path"))
 	case p == "/api/database/backup":
@@ -330,7 +339,7 @@ func (fc *fakeCove) video(sc stash.Scene) cove.Video {
 			// Cove's basename is its path's, whatever the model's field says.
 			ID: fc.ids["file"].num(fl.ID), Path: fl.Path, Basename: path.Base(fl.Path), Format: "mp4", Size: fl.Size,
 			Duration: fl.Duration, Width: fl.Width, Height: fl.Height, BitRate: fl.BitRate, FrameRate: fl.FrameRate,
-			Fingerprints: []cove.Fingerprint{}, Captions: []cove.Caption{},
+			Fingerprints: []cove.Fingerprint{}, Captions: fc.captionsBeside(fl.Path),
 		}
 		for _, fp := range fl.Fingerprints {
 			cf.Fingerprints = append(cf.Fingerprints, cove.Fingerprint{Type: fp.Type, Value: fp.Value})
@@ -347,6 +356,33 @@ func (fc *fakeCove) video(sc stash.Scene) cove.Video {
 	return v
 }
 
+// syncTexts gives every text a file id that stays with it as it moves.
+func (fc *fakeCove) syncTexts() {
+	for len(fc.textIDs) < len(fc.texts) {
+		fc.nextTxt++
+		fc.textIDs = append(fc.textIDs, 900000+fc.nextTxt)
+	}
+}
+
+// text finds a text by file id.
+func (fc *fakeCove) text(fileID int) (int, bool) {
+	i := slices.Index(fc.textIDs, fileID)
+	return i, i >= 0 && i < len(fc.texts)
+}
+
+// captionsBeside are the texts beside a video file named for its stem: the
+// captions a rescan would have attached.
+func (fc *fakeCove) captionsBeside(p string) []cove.Caption {
+	stem := strings.ToLower(strings.TrimSuffix(path.Base(p), path.Ext(p))) + "."
+	out := []cove.Caption{}
+	for i, t := range fc.texts {
+		if path.Dir(t) == path.Dir(p) && strings.HasPrefix(strings.ToLower(path.Base(t)), stem) {
+			out = append(out, cove.Caption{ID: i + 1, Filename: path.Base(t), CaptionType: "srt"})
+		}
+	}
+	return out
+}
+
 // locate finds a model file by Cove id: its scene and index.
 func (fc *fakeCove) locate(fileID int) (string, int, bool) {
 	model := fc.ids["file"].str(fileID)
@@ -361,6 +397,9 @@ func (fc *fakeCove) locate(fileID int) (string, int, bool) {
 }
 
 func (fc *fakeCove) pathTaken(p string) bool {
+	if slices.Contains(fc.texts, p) {
+		return true
+	}
 	for _, sc := range fc.f.scenes {
 		for _, fl := range sc.Files {
 			if fl.Path == p {
@@ -679,8 +718,21 @@ func (fc *fakeCove) move(body []byte) (int, any) {
 	if in.DestinationPath == "" || !fc.dirExists(dest) {
 		return 400, "Destination directory does not exist"
 	}
-	moved := 0
+	moved, known := 0, 0
 	for _, fid := range in.FileIDs {
+		if _, ok := fc.text(fid); ok {
+			known++
+		} else if _, _, ok := fc.locate(fid); ok {
+			known++
+		}
+		if ti, ok := fc.text(fid); ok {
+			to := path.Join(dest, path.Base(fc.texts[ti]))
+			if path.Dir(fc.texts[ti]) != dest && !fc.pathTaken(to) {
+				fc.texts[ti] = to
+				moved++
+			}
+			continue
+		}
 		sid, i, ok := fc.locate(fid)
 		if !ok {
 			continue
@@ -698,7 +750,8 @@ func (fc *fakeCove) move(body []byte) (int, any) {
 		fc.f.scenes[sid] = sc
 		moved++
 	}
-	return 200, map[string]any{"moved": moved, "total": len(in.FileIDs)}
+	// Cove counts only the ids it knows in total.
+	return 200, map[string]any{"moved": moved, "total": known}
 }
 
 // del refuses the whole request when one file is its video's primary or
@@ -717,6 +770,12 @@ func (fc *fakeCove) del(body []byte) (int, any) {
 	}
 	deleted := 0
 	for _, fid := range in.FileIDs {
+		if ti, ok := fc.text(fid); ok {
+			fc.texts = slices.Delete(fc.texts, ti, ti+1)
+			fc.textIDs = slices.Delete(fc.textIDs, ti, ti+1)
+			deleted++
+			continue
+		}
 		sid, i, ok := fc.locate(fid)
 		if !ok {
 			continue
@@ -740,7 +799,7 @@ func (fc *fakeCove) findTexts(body []byte) (int, any) {
 	items := []cove.Text{}
 	for i, p := range fc.texts {
 		if c := q.ObjectFilter.PathCriterion; c == nil || strings.Contains(strings.ToLower(p), strings.ToLower(c.Value)) {
-			items = append(items, cove.Text{ID: i + 1, Files: []cove.TextFile{{ID: 900000 + i, Path: p, Basename: path.Base(p)}}})
+			items = append(items, cove.Text{ID: fc.textIDs[i], Files: []cove.TextFile{{ID: fc.textIDs[i], Path: p, Basename: path.Base(p)}}})
 		}
 	}
 	return 200, map[string]any{"totalCount": len(items), "items": items}
@@ -792,6 +851,26 @@ func (fc *fakeCove) createTag(body []byte) (int, any) {
 	model := fmt.Sprintf("ct%d", fc.nextTag)
 	fc.tagNames[model] = in.Name
 	return 200, cove.Tag{ID: fc.ids["tag"].num(model), Name: in.Name, Aliases: []string{}}
+}
+
+// browse lists the disk: every file Cove lists there, but those gone from it.
+func (fc *fakeCove) browse(dir string) (int, any) {
+	dir = path.Clean(dir)
+	out := []cove.DirEntry{}
+	add := func(p string) {
+		if path.Dir(p) == dir && !fc.offDisk[p] {
+			out = append(out, cove.DirEntry{Path: p})
+		}
+	}
+	for _, sc := range fc.f.scenes {
+		for _, fl := range sc.Files {
+			add(fl.Path)
+		}
+	}
+	for _, t := range fc.texts {
+		add(t)
+	}
+	return 200, out
 }
 
 func (fc *fakeCove) libraryFolders(p string) (int, any) {
@@ -912,6 +991,8 @@ func (a *coveAdapter) UsableFolder(ctx context.Context, dir string) (string, err
 func (a *coveAdapter) FolderNames(ctx context.Context, dir string) ([]string, error) {
 	return a.s.FolderNames(ctx, dir)
 }
+
+func (a *coveAdapter) OnDisk(ctx context.Context, p string) (bool, error) { return a.s.OnDisk(ctx, p) }
 
 func (a *coveAdapter) ServerBackup(ctx context.Context) (server.BackupInfo, error) {
 	return a.s.ServerBackup(ctx)

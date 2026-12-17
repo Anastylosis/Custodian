@@ -118,11 +118,11 @@ func TestIntegrationCoveSyncAndScan(t *testing.T) {
 	root := NewRootCmd("test", "", "")
 	root.SetOut(&bytes.Buffer{})
 	root.SetErr(&bytes.Buffer{})
-	root.SetArgs([]string{"--config", cfgPath, "canon", "--ledger", ledgerPath})
+	root.SetArgs([]string{"--config", cfgPath, "canon", "--source", "stash-box", "--ledger", ledgerPath})
 	err = root.Execute()
 	flagConfigPath = ""
-	if err == nil || !strings.Contains(err.Error(), "not supported yet") {
-		t.Errorf("canon on Cove: err = %v, want it refused", err)
+	if err == nil || !strings.Contains(err.Error(), "metadata server") {
+		t.Errorf("canon --source stash-box on a Cove with no metadata server: err = %v, want it refused", err)
 	}
 
 	run("status", "--ledger", ledgerPath)

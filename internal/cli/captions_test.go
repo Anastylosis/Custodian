@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,21 @@ func TestCaptionsCollectAndMatch_OrphanIsMatched(t *testing.T) {
 	}
 	if matches[0].Subtitle.Path != "/loose/orphan.srt" {
 		t.Errorf("matched subtitle = %q", matches[0].Subtitle.Path)
+	}
+}
+
+func TestKeepNamesLeavesWhatCoveCannotDo(t *testing.T) {
+	plan := subs.Plan{Moves: []subs.Placement{
+		{SrcStash: "/media/q/clip.en.srt", DstStash: "/media/a/clip.en.srt"},
+		{SrcStash: "/media/q/Some Title.srt", DstStash: "/media/a/clip.en.srt"},
+	}}
+	got := keepNames(plan, "Cove", false)
+	if len(got.Moves) != 1 || got.Moves[0].SrcStash != "/media/q/clip.en.srt" || len(got.Skipped) != 1 ||
+		got.Skipped[0].Reason != "not possible on Cove: it would have to be renamed clip.en.srt, and Cove cannot rename a file" {
+		t.Errorf("plan = %+v", got)
+	}
+	if got := keepNames(plan, "Cove", true); len(got.Moves) != 0 || len(got.Skipped) != 2 ||
+		!strings.Contains(got.Skipped[0].Reason, "on this machine") {
+		t.Errorf("local subtitles: %+v", got)
 	}
 }

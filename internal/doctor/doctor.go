@@ -118,7 +118,7 @@ func ageGap(ctx context.Context, client server.Server, l *ledger.Ledger) (AgeGap
 	ag.LedgerScenes = stats.ScenesLive
 
 	if client == nil {
-		ag.StashErr = "no Stash client configured"
+		ag.StashErr = "no server configured"
 		return ag, nil
 	}
 	libStats, err := client.LibraryStats(ctx)
@@ -180,7 +180,7 @@ func tombstonedLine(refs []ledger.TombstonedGroupRef) string {
 		return "tombstoned:     none"
 	}
 	return fmt.Sprintf(
-		"tombstoned:     %d scene(s) gone from Stash still referenced by a live group — `custodian scan`",
+		"tombstoned:     %d scene(s) gone from the server still referenced by a live group — `custodian scan`",
 		len(refs))
 }
 
@@ -189,15 +189,15 @@ func ageLine(a AgeGap) string {
 		return "sync age:       never synced — `custodian sync --full`"
 	}
 	if a.StashErr != "" {
-		return fmt.Sprintf("sync age:       last %s (%s); could not reach Stash to compare: %s",
+		return fmt.Sprintf("sync age:       last %s (%s); could not reach the server to compare: %s",
 			a.LastSync, a.LastSyncKind, a.StashErr)
 	}
 	diff := a.StashScenes - a.LedgerScenes
 	if diff == 0 {
-		return fmt.Sprintf("sync age:       last %s (%s); ledger matches Stash at %d scenes",
+		return fmt.Sprintf("sync age:       last %s (%s); ledger matches the server at %d scenes",
 			a.LastSync, a.LastSyncKind, a.LedgerScenes)
 	}
 	return fmt.Sprintf(
-		"sync age:       last %s (%s); ledger has %d scenes, Stash reports %d (%+d) — `custodian sync --full`",
+		"sync age:       last %s (%s); ledger has %d scenes, the server reports %d (%+d) — `custodian sync --full`",
 		a.LastSync, a.LastSyncKind, a.LedgerScenes, a.StashScenes, diff)
 }

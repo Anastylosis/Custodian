@@ -35,7 +35,7 @@ found.
 A stored duration is usable only while it can be tied to the scene as it is
 now: a stash-box answer to the stash_id the scene still carries on that
 endpoint, an FSS answer to the scene's current title and date. Correct a
-stash_id in Stash and sync, and the old answer stops counting and canon asks
+stash_id on the server and sync, and the old answer stops counting and canon asks
 again. A scene holding an answer that no longer counts, including one stored
 before custodian recorded this, is asked about whatever its group's verdict.
 When a source has no match for a scene it is asked about, its earlier answer
@@ -50,7 +50,12 @@ both entries' runtimes, release dates and metadata, and where they describe
 one scene the group rejoins the chain.
 
 "custodian rejudge" is what reads canon's results and moves groups between
-verdicts; canon itself only fetches and stores.`,
+verdicts; canon itself only fetches and stores.
+
+On Cove the stash-box is one of Cove's metadata servers, asked through Cove
+(Cove holds its key): a scene's entry is fetched by the remote id it carries
+for that endpoint. A Cove with no such metadata server is an error, never
+"no match".`,
 		RunE: runCanon,
 	}
 	cmd.Flags().StringVar(&flagCanonSource, "source", "", "stash-box, fss, or empty to run every configured source")
@@ -70,9 +75,6 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "canon"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	sources, complete, err := buildCanonSources(ctx, cfg, client)
@@ -152,7 +154,7 @@ func stashBoxSource(ctx context.Context, cfg *config.Config, client server.Serve
 		}
 		if len(boxes) != 1 {
 			return canonical.StashBoxSource{}, fmt.Errorf(
-				"canon: no --endpoint given and the server has %d stash-boxes configured (want exactly 1 to default to): %w", len(boxes), errNoDefaultBox)
+				"canon: no --endpoint given and the server has %d stash-boxes configured (on Cove, metadata servers; want exactly 1 to default to): %w", len(boxes), errNoDefaultBox)
 		}
 		endpoint = boxes[0].Endpoint
 	}

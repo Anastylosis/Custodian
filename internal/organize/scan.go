@@ -9,6 +9,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -21,7 +22,7 @@ type Entry struct {
 	CurrentPath string
 	TargetPath  string
 	Size        int64  // the file's size as the ledger has it, 0 if unknown
-	Status      string // move|rename|already_correct|skip_no_metadata|conflict
+	Status      string // move|rename|already_correct|skip_no_metadata|conflict|not_possible
 	Reason      string
 }
 
@@ -29,6 +30,11 @@ type Entry struct {
 type ScanOptions struct {
 	// Limit caps how many live scenes are considered (0 = no limit).
 	Limit int
+	// Fixed is the server when it cannot rename a file or create a folder
+	// (Cove): a move that needs either is "not_possible", with the reason.
+	Fixed server.NoRename
+	// ServerName names that server in the reason.
+	ServerName string
 }
 
 // ScanResult summarizes the scan for the CLI and carries the per-scene entries.
@@ -41,6 +47,7 @@ type ScanResult struct {
 	Conflicts        int
 	MultiFileWarning int // scenes with >1 file where only the primary gets moved
 	SkippedDuplicate int // losers of a quarantined/partial group, left alone: about to leave
+	NotPossible      int // moves the server cannot make (ScanOptions.Fixed)
 	Entries          []Entry
 }
 
@@ -90,6 +97,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 	}
 
 	res := &ScanResult{}
+	folders := map[string]string{}    // target folder → why the server cannot take a file there
 	targetSeen := map[string]*Entry{} // folded target_path → first entry that claimed it
 	var entries []*Entry              // pointers: a later conflict can still flip an earlier entry
 
@@ -125,6 +133,16 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		default:
 			e.Status, e.TargetPath = "move", target
 			res.Moves++
+		}
+
+		if (e.Status == "move" || e.Status == "rename") && opts.Fixed != nil {
+			why, err := fixedReason(ctx, opts.Fixed, e, folders)
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
+				notPossible(e, res, opts.ServerName, why)
+			}
 		}
 
 		// Conflict detection: a target already occupied by a different
@@ -177,6 +195,40 @@ func claimTarget(e *Entry, target, sceneID string, existing, stems map[string][]
 		return
 	}
 	targetSeen[stem] = e
+}
+
+// fixedReason says why a server that keeps names and creates no folder
+// cannot make e's move, or "" when it can. Folder answers are kept in
+// folders, one question per folder.
+func fixedReason(ctx context.Context, nr server.NoRename, e *Entry, folders map[string]string) (string, error) {
+	if path.Base(e.TargetPath) != path.Base(e.CurrentPath) {
+		return fmt.Sprintf("it would have to be renamed %s, and the server cannot rename a file", path.Base(e.TargetPath)), nil
+	}
+	dir := path.Dir(e.TargetPath)
+	why, ok := folders[dir]
+	if !ok {
+		var err error
+		if why, err = nr.UsableFolder(ctx, dir); err != nil {
+			return "", fmt.Errorf("organize: checking folder %s: %w", dir, err)
+		}
+		folders[dir] = why
+	}
+	return why, nil
+}
+
+// notPossible flips e to "not_possible", undoing its move/rename count.
+func notPossible(e *Entry, res *ScanResult, serverName, why string) {
+	switch e.Status {
+	case "move":
+		res.Moves--
+	case "rename":
+		res.Renames--
+	}
+	if serverName == "" {
+		serverName = "this server"
+	}
+	e.Status, e.Reason = "not_possible", "not possible on "+serverName+" ("+why+")"
+	res.NotPossible++
 }
 
 // conflict flips e to "conflict", undoing whichever move/rename count it was

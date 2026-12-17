@@ -78,6 +78,8 @@ func (tc *textCove) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			tc.textMove = append(tc.textMove, in.DestinationPath)
 		}
 		jsonOut(map[string]int{"moved": 1, "total": 1})
+	case p == "/api/texts/5/file":
+		_, _ = io.WriteString(w, "1\n00:00:01,000 --> 00:00:02,000\nhello\n")
 	case p == "/api/files/delete":
 		tc.deletes++
 		tc.text = ""
@@ -146,5 +148,36 @@ func TestSidecarFSLeavesACaptionItDoesNotKnowAsAText(t *testing.T) {
 	}
 	if err := fs.Remove(ctx, "/media/a/clip.en.srt"); err != nil || tc.deletes != 1 {
 		t.Errorf("remove of a text = %v, deletes %d", err, tc.deletes)
+	}
+}
+
+func TestSidecarFSReadsATextThroughCove(t *testing.T) {
+	_, s := newTextCove(t)
+	fs := s.SidecarFS()
+	ctx := context.Background()
+	rc, err := fs.Open(ctx, "/media/a/clip.en.srt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !strings.Contains(string(b), "hello") {
+		t.Errorf("read %q", b)
+	}
+	if _, err := fs.Open(ctx, "/media/a/clip.de.srt"); !errors.Is(err, errNotText) {
+		t.Errorf("a caption with no text item: %v", err)
+	}
+	es, err := fs.ReadDir(ctx, "/media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, e := range es {
+		if e.IsDir {
+			dirs = append(dirs, e.Name)
+		}
+	}
+	if !slices.Equal(dirs, []string{"a", "q"}) {
+		t.Errorf("subfolders of /media = %v", dirs)
 	}
 }
