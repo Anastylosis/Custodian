@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/evidence"
-	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -23,12 +22,30 @@ import (
 
 var r20Extra = []string{"applylimit", "prunelimit", "reprobe", "handmerge", "sidedit", "isync", "iscan", "organize"}
 
+var r21Extra = []string{"renew", "outage", "back", "back", "qdir"}
+
 func (w *r19World) gen20(kinds []string) r19Op {
 	if w.r.IntN(3) != 0 {
 		return w.gen(kinds)
 	}
-	k := r20Extra[w.r.IntN(len(r20Extra))]
+	extra := r20Extra
+	if os.Getenv("CUSTODIAN_R21_OPS") != "" {
+		extra = append(slices.Clone(r20Extra), r21Extra...)
+	}
+	k := extra[w.r.IntN(len(extra))]
 	switch k {
+	case "renew":
+		ids := w.scenesWhere(func(sc stash.Scene) bool { return len(sc.Files) > 0 })
+		if len(ids) == 0 {
+			return r19Op{Op: "sync"}
+		}
+		return r19Op{Op: "renew", A: ids[w.r.IntN(len(ids))]}
+	case "outage":
+		return r19Op{Op: "outage", N: 1 + w.r.IntN(2)}
+	case "back":
+		return r19Op{Op: "back"}
+	case "qdir":
+		return r19Op{Op: "qdir"}
 	case "applylimit":
 		return r19Op{Op: "applylimit", N: 1 + w.r.IntN(2)}
 	case "prunelimit":
@@ -104,7 +121,7 @@ func (w *r19World) isync() {
 //nolint:gocyclo // one case per operation
 func (w *r19World) exec20(o r19Op) {
 	switch o.Op {
-	case "applylimit", "prunelimit", "reprobe", "handmerge", "sidedit", "isync", "iscan", "organize", "rm":
+	case "applylimit", "prunelimit", "reprobe", "handmerge", "sidedit", "isync", "iscan", "organize", "rm", "renew", "outage", "back", "qdir":
 	default:
 		w.exec(o)
 		w.check20(o)
@@ -113,10 +130,10 @@ func (w *r19World) exec20(o r19Op) {
 	w.trail = append(w.trail, o)
 	switch o.Op {
 	case "applylimit":
-		_, _ = Apply(w.ctx(), w.c, w.l, Options{Commit: true, Limit: o.N, BackupDir: w.t.TempDir()})
+		_, _ = Apply(w.ctx(), w.c, w.l, Options{Commit: true, Limit: o.N, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
 	case "prunelimit":
 		ageApplied(w.t, w.l)
-		_, _ = Prune(w.ctx(), w.c, w.l, PruneOptions{Commit: true, Limit: o.N, BackupDir: w.t.TempDir()})
+		_, _ = Prune(w.ctx(), w.c, w.l, PruneOptions{Commit: true, Limit: o.N, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
 	case "reprobe":
 		w.f.mu.Lock()
 		for id, sc := range w.f.scenes {
@@ -183,6 +200,19 @@ func (w *r19World) exec20(o r19Op) {
 		w.f.mu.Unlock()
 	case "isync":
 		w.isync()
+	case "renew":
+		w.doRenew(o)
+	case "outage":
+		w.doOutage(o)
+	case "back":
+		w.doBack()
+	case "qdir":
+		if w.qdir == "" {
+			w.qdir = r21Q2
+		} else {
+			w.qdir = ""
+		}
+		w.counts["qdir"]++
 	case "rm": // the operator deletes a scene and its files in Stash
 		w.f.mu.Lock()
 		if sc, ok := w.f.scenes[o.A]; ok {
@@ -203,7 +233,7 @@ func (w *r19World) exec20(o r19Op) {
 			if o.N == 2 {
 				i = len(sc.Files) - 1
 			}
-			if !insideDir(sc.Files[i].Path, DefaultQuarantineDir) {
+			if !inAnyQ(sc.Files[i].Path) {
 				sc.Files = slices.Clone(sc.Files)
 				sc.Files[i].Path = "/data/filed/" + o.A + "/" + sc.Files[i].ID + "-" + sc.Files[i].Basename
 				w.f.scenes[o.A] = sc
@@ -212,7 +242,7 @@ func (w *r19World) exec20(o r19Op) {
 		}
 		w.f.mu.Unlock()
 	}
-	w.checkGone(o)
+	w.oracle(o)
 	w.check20(o)
 }
 
@@ -243,11 +273,15 @@ func (w *r19World) check20(o r19Op) {
 			continue
 		}
 		w.judged["u"+id] = true
-		rts := w.onFile(cp.content)
-		if !keeper.Whole(cp.trueDur, rts, false, w.durs(cp.content)) {
-			continue
+		fileScene, _, _, live2, primary := w.snapshot()
+		cands := w.candidates(id, cp.scene)
+		bad := 0
+		for _, g := range cands {
+			if w.wholeIn(cp, cp.trueDur, g, fileScene, primary) && len(w.liveWholeIn(g, fileScene, primary, live2)) == 0 {
+				bad++
+			}
 		}
-		if !w.liveWhole(cp.content, live, false) {
+		if len(cands) > 0 && bad == len(cands) {
 			w.viol = append(w.viol, fmt.Sprintf("DELETED-UNPROBED copy %s (true %.0f) deleted by %s; no live whole copy left: %s", id, cp.trueDur, o, w.desc(cp.content, live)))
 		}
 	}
@@ -283,10 +317,7 @@ func r20Run(t *testing.T, seed uint64, steps int, script []r19Op, strict bool) (
 		w.settle()
 	}
 	if len(w.viol) == 0 {
-		w.checkQuarantined()
-	}
-	if len(w.viol) == 0 {
-		w.liveness()
+		w.endChecks()
 	}
 	known := os.Getenv("CUSTODIAN_SESSIONS_KNOWN")
 	for _, v := range w.viol {
@@ -396,7 +427,7 @@ func r20Parse(spec string) []r19Op {
 		o := r19Op{Op: p[0]}
 		rest := p[1:]
 		numeric := map[string]bool{"new": true, "scan": true, "cycle": true, "rt": true, "canon": true, "apply": true, "prune": true,
-			"applylimit": true, "prunelimit": true, "reprobe": true, "organize": true, "iscan": true}
+			"applylimit": true, "prunelimit": true, "reprobe": true, "organize": true, "iscan": true, "outage": true}
 		if len(rest) > 0 && numeric[o.Op] {
 			if n, err := strconv.Atoi(rest[len(rest)-1]); err == nil {
 				o.N = n

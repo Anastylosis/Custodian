@@ -356,7 +356,8 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		pg.Skipped, pg.Reason = true, err.Error()
 		return pg
 	case !found:
-		pg.Skipped, pg.Reason = true, fmt.Sprintf("keeper %s is gone from Stash", g.Keeper)
+		pg.Skipped, pg.Reason = true, fmt.Sprintf(
+			"keeper %s is gone from Stash — its losers are not deleted; `custodian undo %s` brings them out of quarantine", g.Keeper, g.Signature)
 		return pg
 	}
 
@@ -987,6 +988,7 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 	}
 	var durations []float64
 	for _, id := range gone {
+		durations = append(durations, comparedLengths(byScene[id], last[id])...)
 		files := append(slices.Clone(byScene[id]), last[id]...)
 		if len(files) == 0 {
 			return nil, fmt.Sprintf("scene %s is gone and the ledger never saw its file, so its length cannot be kept — "+
@@ -1016,10 +1018,27 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 					}
 				}
 			}
-			durations = append(durations, f.Duration)
 		}
 	}
 	return durations, "", nil
+}
+
+// comparedLengths is what a gone loser holds the keeper to: its primary
+// file, the copy its group compared, not a file merged onto it later.
+func comparedLengths(applied, last []ledger.AppliedFile) []float64 {
+	var out []float64
+	for _, f := range last {
+		if f.Primary {
+			out = append(out, f.Duration)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, f := range append(slices.Clone(applied), last...) {
+		out = append(out, f.Duration)
+	}
+	return out
 }
 
 // livesOnReason is why a group whose loser's file lives on is not settled.

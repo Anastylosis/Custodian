@@ -84,6 +84,8 @@ type r19World struct {
 	notes   map[string]int
 	strict  bool
 	everSig map[string]bool
+	qdir    string // quarantine dir in config now ("" = default)
+	r21     *r21State
 }
 
 var r19Base = [2]float64{6000, 1500}
@@ -255,7 +257,7 @@ func (w *r19World) doNew(o r19Op) {
 func (w *r19World) doDupFile(o r19Op) {
 	w.f.mu.Lock()
 	sc, ok := w.f.scenes[o.A]
-	if !ok || len(sc.Files) == 0 || insideDir(sc.Files[0].Path, DefaultQuarantineDir) {
+	if !ok || len(sc.Files) == 0 || inAnyQ(sc.Files[0].Path) {
 		w.f.mu.Unlock()
 		return
 	}
@@ -313,7 +315,7 @@ func (w *r19World) gens(mask int) []evidence.Generator {
 	}
 	if mask&4 != 0 {
 		r := keeper.DefaultRules()
-		r.QuarantineDir = DefaultQuarantineDir
+		r.QuarantineDir = w.qd()
 		g = append(g, evidence.MultifileGenerator{Rules: r})
 	}
 	if mask&8 != 0 {
@@ -366,7 +368,7 @@ func (w *r19World) plan(v string) map[string]string {
 	}
 	files, _ := w.l.PrimaryFiles(ctx, ids)
 	r := keeper.DefaultRules()
-	r.QuarantineDir = DefaultQuarantineDir
+	r.QuarantineDir = w.qd()
 	if _, _, err := planning.Choose(ctx, w.l, groups, files, r); err != nil {
 		w.fail("plan: " + err.Error())
 	}
@@ -416,7 +418,7 @@ func (w *r19World) apply(failMove, cancelAt int) {
 		w.f.seen = map[string]int{}
 	}
 	ctx, done := w.cancelling(cancelAt)
-	rep, err := Apply(ctx, w.c, w.l, Options{Commit: true, BackupDir: w.t.TempDir()})
+	rep, err := Apply(ctx, w.c, w.l, Options{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
 	done()
 	w.f.failNth = map[string]int{}
 	if err != nil && cancelAt == 0 && failMove == 0 {
@@ -446,7 +448,7 @@ func (w *r19World) prune(failDelete bool, cancelAt int) []PruneGroup {
 		w.f.seen = map[string]int{}
 	}
 	ctx, done := w.cancelling(cancelAt)
-	rep, err := Prune(ctx, w.c, w.l, PruneOptions{Commit: true, BackupDir: w.t.TempDir()})
+	rep, err := Prune(ctx, w.c, w.l, PruneOptions{Commit: true, BackupDir: w.t.TempDir(), QuarantineDir: w.qd()})
 	done()
 	w.f.failNth = map[string]int{}
 	if err != nil && cancelAt == 0 && !failDelete {
@@ -472,7 +474,7 @@ func (w *r19World) prune(failDelete bool, cancelAt int) []PruneGroup {
 }
 
 func (w *r19World) undo(sig string) (bool, string) {
-	rep, err := Undo(w.ctx(), w.c, w.l, UndoOptions{Signature: sig, Commit: true})
+	rep, err := Undo(w.ctx(), w.c, w.l, UndoOptions{Signature: sig, Commit: true, QuarantineDir: w.qd()})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -608,7 +610,7 @@ func (w *r19World) scenesWhere(pred func(stash.Scene) bool) []string {
 
 func inQuar(sc stash.Scene) bool {
 	pf := sc.PrimaryFile()
-	return pf != nil && insideDir(pf.Path, DefaultQuarantineDir)
+	return pf != nil && inAnyQ(pf.Path)
 }
 
 // gen picks one op and resolves its arguments against the current state.
@@ -686,7 +688,7 @@ func (w *r19World) gen(kinds []string) r19Op {
 		w.f.mu.Lock()
 		for _, sc := range w.f.scenes {
 			for _, fl := range sc.Files {
-				if insideDir(fl.Path, DefaultQuarantineDir) {
+				if inAnyQ(fl.Path) {
 					ids = append(ids, fl.ID)
 				}
 			}
@@ -707,11 +709,16 @@ func (w *r19World) gen(kinds []string) r19Op {
 		return r19Op{Op: k, A: pickSig(ledger.VerdictDismissed, ledger.VerdictCertain)}
 	case "complete":
 		// The operator checks the file: only one not short of any copy known.
-		id := pickScene(func(sc stash.Scene) bool {
-			pf := sc.PrimaryFile()
-			return pf != nil && !inQuar(sc) && w.copies[pf.ID] != nil && w.wholeVsCopies(w.copies[pf.ID])
-		})
-		return r19Op{Op: k, A: id}
+		var ids []string
+		for _, id := range w.scenesWhere(func(sc stash.Scene) bool { pf := sc.PrimaryFile(); return pf != nil && !inQuar(sc) }) {
+			if cp := w.copies[w.primaryOf(id)]; cp != nil && w.r21VsCopies(cp) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return r19Op{Op: k}
+		}
+		return r19Op{Op: k, A: ids[w.r.IntN(len(ids))]}
 	case "uncomplete":
 		return r19Op{Op: k, A: pickScene(func(sc stash.Scene) bool { pf := sc.PrimaryFile(); return pf != nil && w.compl[pf.ID] })}
 	case "canon":
@@ -783,7 +790,7 @@ func (w *r19World) exec(o r19Op) {
 		w.f.mu.Lock()
 		for id, sc := range w.f.scenes {
 			for i, fl := range sc.Files {
-				if fl.ID != o.A || !insideDir(fl.Path, DefaultQuarantineDir) {
+				if fl.ID != o.A || !inAnyQ(fl.Path) {
 					continue
 				}
 				w.handDel[fl.ID] = true
@@ -849,7 +856,7 @@ func (w *r19World) exec(o r19Op) {
 		w.plan(ledger.VerdictCertain)
 		w.apply(0, 0)
 	}
-	w.checkGone(o)
+	w.oracle(o)
 	if os.Getenv("CUSTODIAN_SESSIONS_DEBUG") != "" {
 		w.dump(o.String())
 	}
@@ -939,7 +946,7 @@ func (w *r19World) where() (live, quar map[string]bool) {
 	defer w.f.mu.Unlock()
 	for _, sc := range w.f.scenes {
 		for _, fl := range sc.Files {
-			if insideDir(fl.Path, DefaultQuarantineDir) {
+			if inAnyQ(fl.Path) {
 				quar[fl.ID] = true
 			} else {
 				live[fl.ID] = true
@@ -1103,7 +1110,7 @@ func (w *r19World) settle() {
 				w.undo(g.Signature)
 			}
 		}
-		w.checkGone(r19Op{Op: "settle-prune"})
+		w.oracle(r19Op{Op: "settle-prune"})
 	}
 }
 
@@ -1115,10 +1122,10 @@ func (w *r19World) followNoKeeper(sig, detail string) {
 	}
 	if strings.Contains(detail, "groups complete") {
 		for _, id := range g.SceneIDs {
-			w.completeIfWhole(id)
+			w.completeIfWholeIn(id, g)
 		}
 	}
-	if strings.Contains(detail, "out of quarantine") || strings.Contains(detail, "inside "+DefaultQuarantineDir) {
+	if strings.Contains(detail, "out of quarantine") || strings.Contains(detail, "inside "+w.qd()) {
 		for _, q := range w.quarantined() {
 			for _, id := range q.SceneIDs {
 				if slices.Contains(g.SceneIDs, id) && id != q.Keeper {
@@ -1133,7 +1140,7 @@ func (w *r19World) followNoKeeper(sig, detail string) {
 
 func (w *r19World) completeIfWhole(sceneID string) {
 	fid := w.primaryOf(sceneID)
-	if cp := w.copies[fid]; cp != nil && w.wholeVsCopies(cp) && !w.compl[fid] {
+	if cp := w.copies[fid]; cp != nil && w.r21VsCopies(cp) && !w.compl[fid] {
 		w.exec(r19Op{Op: "complete", A: sceneID})
 	}
 }
@@ -1260,10 +1267,7 @@ func r19Run(t *testing.T, seed uint64, steps int, script []r19Op, strict bool) (
 		w.settle()
 	}
 	if len(w.viol) == 0 {
-		w.checkQuarantined()
-	}
-	if len(w.viol) == 0 {
-		w.liveness()
+		w.endChecks()
 	}
 	known := os.Getenv("CUSTODIAN_SESSIONS_KNOWN")
 	for _, v := range w.viol {

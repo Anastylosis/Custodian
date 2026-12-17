@@ -429,6 +429,13 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		return out, fmt.Sprintf("keeper %s's file %s is inside %s — move it into the library and sync, or re-plan",
 			g.Keeper, pf.Path, a.opts.QuarantineDir), nil
 	}
+	// By the ledger, not the path: quarantine_dir may have changed since.
+	if other, err := a.l.QuarantinedWith(ctx, g.Keeper, g.Signature); err != nil || other != "" {
+		if err != nil {
+			return out, "", err
+		}
+		return out, fmt.Sprintf("keeper %s is in quarantine for group %s — prune that group (or `custodian undo %s`), then `custodian plan` again", g.Keeper, other, other), nil
+	}
 	if reason, err := cutKeeperReason(ctx, a.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {
 		return out, reason, err
 	}
@@ -442,13 +449,13 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		if err != nil || reason != "" {
 			return freshGroup{}, reason, err
 		}
-		if pf := loser.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
-			if other, err := a.l.QuarantinedWith(ctx, id, g.Signature); err != nil || other != "" {
-				if err != nil {
-					return freshGroup{}, "", err
-				}
-				return freshGroup{}, fmt.Sprintf("scene %s is in quarantine for group %s — prune that group (or `custodian undo %s`), then `custodian plan` again", id, other, other), nil
+		if other, err := a.l.QuarantinedWith(ctx, id, g.Signature); err != nil || other != "" {
+			if err != nil {
+				return freshGroup{}, "", err
 			}
+			return freshGroup{}, fmt.Sprintf("scene %s is in quarantine for group %s — prune that group (or `custodian undo %s`), then `custodian plan` again", id, other, other), nil
+		}
+		if pf := loser.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
 			return freshGroup{}, alreadyQuarantinedReason("scene "+id, pf.Path, a.opts.QuarantineDir, g.Signature), nil
 		}
 		// Overlapping groups settle one at a time, or a copy one of them keeps

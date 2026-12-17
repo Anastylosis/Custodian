@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,19 @@ type genWorld struct {
 	handDel map[string]bool
 	trail   []string
 	reasons map[string]int
+	carried map[string]float64 // r21: copies prune deleted, capped at the runtime on file then
+	preRts  []float64          // r21: the group's runtimes before the step
+}
+
+func (w *genWorld) rtsNow() []float64 {
+	w.f.mu.Lock()
+	_, one := w.f.scenes["1"]
+	n := len(w.f.scenes)
+	w.f.mu.Unlock()
+	if w.mode == 1 && n > 0 || w.mode == 2 && one {
+		return []float64{6000}
+	}
+	return nil
 }
 
 var genDurs = []float64{6000, 5990, 5960, 5930, 5915, 5905, 5880, 6010, 6050, 6080}
@@ -181,6 +195,7 @@ func (w *genWorld) quarantineScenes() []string {
 
 func (w *genWorld) step(op string) {
 	w.trail = append(w.trail, op)
+	w.preRts = w.rtsNow()
 	defer func() {
 		if os.Getenv("CUSTODIAN_GEN_DEBUG") != "" {
 			w.f.mu.Lock()
@@ -252,18 +267,47 @@ func (w *genWorld) step(op string) {
 // wholeO is the spec over everything ever known: within the trimmed line of
 // the runtime, or with none, not short of any copy that ever existed.
 func (w *genWorld) wholeO(d float64) bool {
-	if w.mode == 1 || (w.mode == 2 && !keeper.Short(d, 6000)) {
-		return !keeper.Short(d, 6000)
+	if os.Getenv("CUSTODIAN_OLD_ORACLE") != "" {
+		if w.mode == 1 || (w.mode == 2 && !keeper.Short(d, 6000)) {
+			return !keeper.Short(d, 6000)
+		}
+		for _, o := range w.ever {
+			if keeper.Short(d, o) {
+				return false
+			}
+		}
+		return true
 	}
-	for _, o := range w.ever {
-		if keeper.Short(d, o) {
-			return false
+	// r21: the group's runtimes (scene 1's only while it is in Stash) and its
+	// copies: those in Stash plus what prune merged.
+	rts := w.rtsNow()
+	present := map[string]float64{}
+	w.f.mu.Lock()
+	for _, sc := range w.f.scenes {
+		for _, fl := range sc.Files {
+			present[fl.ID] = fl.Duration
 		}
 	}
-	return true
+	w.f.mu.Unlock()
+	for id, dd := range w.ever {
+		if _, ok := present[id]; !ok && !w.handDel[id] {
+			if _, seen := w.carried[id]; !seen {
+				w.carried[id] = capAt(dd, append(slices.Clone(w.preRts), rts...))
+			}
+		}
+	}
+	var others []float64
+	for _, o := range present {
+		others = append(others, o)
+	}
+	for _, o := range w.carried {
+		others = append(others, o)
+	}
+	return keeper.Whole(d, rts, false, others)
 }
 
-func (w *genWorld) check() string {
+// checkAt: mid-session (final false) a copy in quarantine is not yet lost.
+func (w *genWorld) checkAt(final bool) string {
 	w.f.mu.Lock()
 	live := map[string]float64{}
 	quar := map[string]float64{}
@@ -281,7 +325,7 @@ func (w *genWorld) check() string {
 	for id, d := range w.ever {
 		_, l := live[id]
 		_, q := quar[id]
-		if (q || (!l && !w.handDel[id])) && w.wholeO(d) {
+		if ((q && (final || os.Getenv("CUSTODIAN_OLD_ORACLE") != "")) || (!l && !q && !w.handDel[id])) && w.wholeO(d) {
 			lost = append(lost, fmt.Sprintf("%s(%.0f)", id, d))
 		}
 	}
@@ -300,25 +344,31 @@ func (w *genWorld) check() string {
 }
 
 func TestRandomSessionsKeepWholeCopiesAndSettle(t *testing.T) {
-	seeds := 40
+	seeds, start, steps := 40, 1, 25
 	if s := os.Getenv("CUSTODIAN_GEN_SEEDS"); s != "" {
 		seeds, _ = strconv.Atoi(s)
+	}
+	if s := os.Getenv("CUSTODIAN_GEN_START"); s != "" {
+		start, _ = strconv.Atoi(s)
+	}
+	if s := os.Getenv("CUSTODIAN_GEN_STEPS"); s != "" {
+		steps, _ = strconv.Atoi(s)
 	}
 	ops := []string{"new", "new", "scan", "plan", "apply", "apply", "applyfail", "prune", "prune", "undo", "handdel", "rescue", "sync", "cycle", "cycle", "cycle"}
 	all := map[string]int{}
 	viol := 0
-	for seed := 1; seed <= seeds; seed++ {
+	for seed := start; seed < start+seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			f, c := newFakeStash(t)
 			w := &genWorld{t: t, f: f, c: c, l: newLedger(t), r: rand.New(rand.NewPCG(uint64(seed), 77)),
-				ever: map[string]float64{}, handDel: map[string]bool{}, reasons: map[string]int{}}
+				ever: map[string]float64{}, handDel: map[string]bool{}, reasons: map[string]int{}, carried: map[string]float64{}}
 			w.mode = seed % 3
 			for i := 0; i < 3; i++ {
 				w.step("new")
 			}
-			for i := 0; i < 25; i++ {
+			for i := 0; i < steps; i++ {
 				w.step(ops[w.r.IntN(len(ops))])
-				if v := w.check(); v != "" {
+				if v := w.checkAt(false); v != "" {
 					viol++
 					t.Errorf("seed %d mode %d: %s after %v", seed, w.mode, v, w.trail)
 					return
@@ -335,7 +385,7 @@ func TestRandomSessionsKeepWholeCopiesAndSettle(t *testing.T) {
 						w.undo(g.Signature)
 					}
 				}
-				if v := w.check(); v != "" {
+				if v := w.checkAt(round == 3); v != "" {
 					viol++
 					t.Errorf("seed %d mode %d settle: %s after %v", seed, w.mode, v, w.trail)
 					return

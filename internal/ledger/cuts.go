@@ -426,6 +426,8 @@ func (l *Ledger) Wholeness(ctx context.Context, ids []string) ([]float64, map[st
 type AppliedFile struct {
 	SceneID, FileID, Path string
 	Duration              float64
+	// Primary is set by LastFiles only.
+	Primary bool
 }
 
 // RecordApplied notes a loser file apply is about to quarantine.
@@ -485,7 +487,7 @@ func (l *Ledger) LastFiles(ctx context.Context, sceneIDs []string) (map[string][
 	placeholders, args := inClause(sceneIDs)
 	// Only files the scene still had when it went: one it dropped long before
 	// was never a copy in its group.
-	rows, err := l.db.QueryContext(ctx, `SELECT f.scene_id, f.id, f.path, f.duration FROM file f JOIN scene s ON s.id = f.scene_id
+	rows, err := l.db.QueryContext(ctx, `SELECT f.scene_id, f.id, f.path, f.duration, f.is_primary FROM file f JOIN scene s ON s.id = f.scene_id
 		WHERE f.scene_id IN (`+placeholders+`) AND (f.gone_run IS NULL OR (s.gone_run IS NOT NULL AND f.gone_run >= s.gone_run))
 		ORDER BY f.scene_id, f.id`, args...)
 	if err != nil {
@@ -494,7 +496,7 @@ func (l *Ledger) LastFiles(ctx context.Context, sceneIDs []string) (map[string][
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var f AppliedFile
-		if err := rows.Scan(&f.SceneID, &f.FileID, &f.Path, &f.Duration); err != nil {
+		if err := rows.Scan(&f.SceneID, &f.FileID, &f.Path, &f.Duration, &f.Primary); err != nil {
 			return nil, err
 		}
 		out[f.SceneID] = append(out[f.SceneID], f)

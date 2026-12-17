@@ -493,7 +493,8 @@ group, so groups sharing one scene are applied one at a time. When `prune`
 finds every loser already gone (a delete Stash finished though the client
 gave up, or a merge done by hand) it settles the group, sending nothing — a
 loser gone while others remain is accounted for the same way before the rest
-are merged (one whose file lives on under another scene holds the group;
+are merged (the keeper stays held to the length of the primary file the
+group compared; one whose file lives on under another scene holds the group;
 `undo` then brings that file out of quarantine and releases it) —
 but only when every file `apply` quarantined for it is gone from Stash too; a
 loser file Stash re-homed under another scene is named and the group held. `plan` refuses
@@ -599,6 +600,9 @@ something it did not judge:
 - a loser's file is already inside the quarantine directory. `apply` never
   moves a file a second time — the move it logs is where `undo` takes the
   file back to — so run `custodian undo <signature>` first.
+- the keeper or a loser is a loser in another `quarantined` group. This goes
+  by the ledger, not the path, so a changed `quarantine_dir` cannot turn the
+  old quarantine into library: prune or undo that group first.
 
 A skipped group says what to re-run (`sync`, then `scan`).
 

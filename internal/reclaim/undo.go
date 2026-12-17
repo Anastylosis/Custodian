@@ -1296,19 +1296,12 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 	}
 	// Its files are gone too (deleted from quarantine by hand): nothing to
 	// bring back. The keeper stays held to the copy, and the group is released.
-	known := mine
-	if len(known) == 0 {
-		last, err := u.l.LastFiles(ctx, []string{sceneID})
-		if err != nil {
-			lr.Errs = append(lr.Errs, err.Error())
-			return
-		}
-		known = last[sceneID]
+	last, err := u.l.LastFiles(ctx, []string{sceneID})
+	if err != nil {
+		lr.Errs = append(lr.Errs, err.Error())
+		return
 	}
-	var durations []float64
-	for _, f := range known {
-		durations = append(durations, f.Duration)
-	}
+	durations := comparedLengths(mine, last[sceneID])
 	if len(durations) == 0 {
 		lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined, and its length was never seen")
 		return
