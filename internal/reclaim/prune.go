@@ -90,6 +90,9 @@ type PruneGroup struct {
 	// because the keeper already had that caption.
 	SidecarsRescued []sidecar.PlannedMove
 	SidecarsDeleted []sidecar.PlannedMove
+	// SidecarsLeft could follow the keeper only renamed, on a server that
+	// cannot rename: they stay in quarantine.
+	SidecarsLeft []sidecar.PlannedMove
 	// Multifile marks a group whose losers are files of the SAME scene as
 	// Keeper (REBUILD.md's Phase 5b) — no sceneMerge, just deleteFiles.
 	Multifile bool
@@ -223,6 +226,10 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 		fmt.Fprintf(b, "  sidecar: %s (%s — the keeper already has it)\n",
 			m.SrcStash, verb(dryRun, "deleted", "would delete"))
 	}
+	for _, m := range g.SidecarsLeft {
+		fmt.Fprintf(b, "  sidecar: %s stays — following the keeper would rename it %s, which the server cannot do; rename and move it by hand\n",
+			m.SrcStash, path.Base(m.DstStash))
+	}
 	for _, e := range g.Errs {
 		fmt.Fprintf(b, "  ERROR: %s\n", e)
 	}
@@ -241,6 +248,7 @@ func Prune(ctx context.Context, client server.Server, l *ledger.Ledger, opts Pru
 
 	rep := PruneReport{DryRun: !opts.Commit, Age: opts.Age, QuarantineDir: opts.QuarantineDir, Tag: opts.Tag}
 	rep.Backup.Dir = opts.BackupDir
+	_, rep.Backup.OnServer = client.(server.ServerBackup)
 
 	groups, err := l.Groups(ctx, ledger.GroupFilter{
 		Verdict:       ledger.VerdictQuarantined,
@@ -325,7 +333,7 @@ func (p *pruner) writeChanges(rep *PruneReport) {
 	if !p.opts.Commit || !rep.Backup.Taken {
 		return
 	}
-	path := rep.Backup.File + ".changes.json"
+	path := rep.Backup.changesPath()
 	entries := pruneChangeEntries(*rep, time.Now().UTC().Format(time.RFC3339))
 	if err := writeChanges(path, entries); err != nil {
 		rep.ChangesErr = err.Error()
@@ -343,6 +351,7 @@ func (p *pruner) backup(ctx context.Context, rep *PruneReport) error {
 		opts: Options{Commit: p.opts.Commit, BackupDir: p.opts.BackupDir}}
 	inner := Report{}
 	inner.Backup.Dir = p.opts.BackupDir
+	inner.Backup.OnServer = rep.Backup.OnServer
 	err := a.backup(ctx, &inner)
 	rep.Backup = inner.Backup
 	return err
@@ -768,9 +777,12 @@ func (p *pruner) retireSidecars(ctx context.Context, planned []sidecar.PlannedMo
 				pg.Errs = append(pg.Errs, err.Error())
 				continue
 			}
-			if exists {
+			switch {
+			case exists:
 				pg.SidecarsDeleted = append(pg.SidecarsDeleted, m)
-			} else {
+			case p.opts.Sidecars.CannotFollow(m):
+				pg.SidecarsLeft = append(pg.SidecarsLeft, m)
+			default:
 				pg.SidecarsRescued = append(pg.SidecarsRescued, m)
 			}
 		}
@@ -779,6 +791,7 @@ func (p *pruner) retireSidecars(ctx context.Context, planned []sidecar.PlannedMo
 	r := p.opts.Sidecars.Retire(ctx, planned)
 	pg.SidecarsRescued = append(pg.SidecarsRescued, r.Rescued...)
 	pg.SidecarsDeleted = append(pg.SidecarsDeleted, r.Deleted...)
+	pg.SidecarsLeft = append(pg.SidecarsLeft, r.Left...)
 	for _, f := range r.Failed {
 		pg.Errs = append(pg.Errs, fmt.Sprintf("sidecar %s: %v", f.Move.SrcStash, f.Err))
 	}

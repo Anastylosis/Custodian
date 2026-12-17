@@ -15,7 +15,8 @@ import (
 
 // Integration test against a real Cove; it runs only when
 // CUSTODIAN_INT_COVE_URL is set, with CUSTODIAN_INT_COVE_USER and
-// CUSTODIAN_INT_COVE_PASSWORD. CUSTODIAN_INT_COVE_SEEDED=1 promises the
+// CUSTODIAN_INT_COVE_PASSWORD (and CUSTODIAN_INT_COVE_QUARANTINE, a folder in
+// Cove's library, when /media/a is not one). CUSTODIAN_INT_COVE_SEEDED=1 promises the
 // fixture library, and turns every "found nothing" into a failure:
 //
 //   - a/alpha.mp4 and b/alpha.mp4, byte-identical, scanned together (two
@@ -41,8 +42,13 @@ func TestIntegrationCoveSyncAndScan(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	ledgerPath := filepath.Join(dir, "ledger.sqlite")
+	// doctor wants the quarantine folder to exist in Cove's library.
+	quarantine := os.Getenv("CUSTODIAN_INT_COVE_QUARANTINE")
+	if quarantine == "" {
+		quarantine = "/media/a"
+	}
 	cfg := "cove:\n  url: " + url + "\n  username: " + os.Getenv("CUSTODIAN_INT_COVE_USER") +
-		"\n  password_env: CUSTODIAN_INT_COVE_PW_VALUE\nsidecars:\n  enabled: false\n"
+		"\n  password_env: CUSTODIAN_INT_COVE_PW_VALUE\nquarantine:\n  dir: " + quarantine + "\nsidecars:\n  enabled: false\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +118,11 @@ func TestIntegrationCoveSyncAndScan(t *testing.T) {
 	root := NewRootCmd("test", "", "")
 	root.SetOut(&bytes.Buffer{})
 	root.SetErr(&bytes.Buffer{})
-	root.SetArgs([]string{"--config", cfgPath, "apply", "--ledger", ledgerPath})
+	root.SetArgs([]string{"--config", cfgPath, "canon", "--ledger", ledgerPath})
 	err = root.Execute()
 	flagConfigPath = ""
 	if err == nil || !strings.Contains(err.Error(), "not supported yet") {
-		t.Errorf("apply on Cove: err = %v, want it refused", err)
+		t.Errorf("canon on Cove: err = %v, want it refused", err)
 	}
 
 	run("status", "--ledger", ledgerPath)

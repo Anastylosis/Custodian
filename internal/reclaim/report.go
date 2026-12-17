@@ -2,6 +2,8 @@ package reclaim
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
@@ -47,6 +49,19 @@ type BackupStep struct {
 	Bytes    int64
 	Taken    bool
 	Err      string
+	// OnServer: the server backs up to its own disk (Cove), and ServerFile
+	// is where; File and Manifest stay empty, as there is no local copy.
+	OnServer   bool
+	ServerFile string
+}
+
+// changesPath is where a run's changes JSON goes: beside the local backup,
+// or in Dir under the server backup's name.
+func (b BackupStep) changesPath() string {
+	if b.File != "" {
+		return b.File + ".changes.json"
+	}
+	return filepath.Join(b.Dir, path.Base(b.ServerFile)) + ".changes.json"
 }
 
 // GroupReport is one candidate group's outcome: the union, the losers moved
@@ -288,9 +303,13 @@ func writeBackup(b *strings.Builder, bk BackupStep, dryRun bool) {
 	switch {
 	case bk.Err != "":
 		fmt.Fprintf(b, "backup:     FAILED — %s\n", bk.Err)
+	case bk.Taken && bk.OnServer:
+		fmt.Fprintf(b, "backup:     %s on the server (%s) — Cove keeps it on its own disk and offers no download; restore it there\n", bk.ServerFile, confirm.HumanBytes(bk.Bytes))
 	case bk.Taken:
 		fmt.Fprintf(b, "backup:     %s (%s)\n", bk.File, confirm.HumanBytes(bk.Bytes))
 		fmt.Fprintf(b, "manifest:   %s\n", bk.Manifest)
+	case dryRun && bk.OnServer:
+		fmt.Fprintf(b, "backup:     would have the server back its database up to its own disk first\n")
 	case dryRun:
 		fmt.Fprintf(b, "backup:     would download a verified backup to %s first\n", bk.Dir)
 	default:

@@ -72,9 +72,6 @@ func runUndo(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "undo"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	opts := reclaim.UndoOptions{
@@ -113,7 +110,7 @@ func confirmUndo(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, opts
 	if err != nil {
 		return false, err
 	}
-	summary := confirm.Summary{Action: "undo the quarantine of", GroupCount: len(groups)}
+	summary := confirm.Summary{Action: "undo the quarantine of", GroupCount: len(groups), Server: serverLabel}
 	for _, g := range groups {
 		summary.SceneCount += len(g.SceneIDs) - 1
 		summary.ReclaimableBytes += g.Reclaimable

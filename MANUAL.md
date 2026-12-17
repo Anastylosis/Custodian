@@ -686,6 +686,10 @@ A commit run also writes `<backup-name>.changes.json` beside its backup: per
 group, the keeper's pre-union field values, each loser's original path, the
 sidecars moved, and the tag added.
 
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
+
 ### `custodian prune`
 
 The only irreversible step, and it runs on nothing that was not first
@@ -761,6 +765,10 @@ hand carries no such record, and its file is reported, not deleted.
 
 `prune` is not undoable. Its verified backup is its reversal.
 
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
+
 ### `custodian undo`
 
 Reverses what `apply` did to one group — or, with `--run`, to every group one
@@ -809,6 +817,10 @@ custodian undo 009feb303cf8            # one group, by signature
 custodian undo --run 14                # everything one apply run quarantined
 custodian undo --run 14 --commit
 ```
+
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
 
 ### `custodian file`
 
@@ -1104,7 +1116,10 @@ plugin for its version first, and says plainly whether it is missing,
 disabled or too old rather than just "cannot be opened" (see
 [Stash-plugin access](#stash-plugin-access-access-stash)) — and that
 `sidecars.path_map` resolves real library paths to videos this machine can
-actually see (skipped for `access: stash`, which ignores `path_map`) — then
+actually see (skipped for `access: stash`, which ignores `path_map`). On
+Cove it also checks that `quarantine.dir` exists inside one of Cove's
+library folders, which `apply` needs, and says that the backup is Cove's own,
+on the Cove server — then
 prints a **gap report** from the ledger
 (REBUILD.md §7 phase 0): files with no phash, files sitting in the
 quarantine directory that no quarantined group holds ("foreign" quarantine:
@@ -1189,7 +1204,7 @@ organize:
 sidecars:
   enabled: true
   extensions: [srt, ass, ssa, vtt, sub, idx, smi]
-  access: auto                   # auto | local | ssh | stash | off
+  access: auto                   # auto | local | ssh | stash | cove | off
   path_map: []
   ssh: {host: "", port: 22, user: "", key_file: "", known_hosts_file: ""}
 
@@ -1232,12 +1247,59 @@ Cove support is partial so far. What works:
   `scan.phash_distance` is refused.
 - `plan`, `rejudge`, `status`, `groups` (with `dismiss` and `confirm`),
   `log`, `doctor`.
-  With `sidecars.access: stash` doctor skips the plugin check: that plugin is
-  Stash's.
+- `apply`, `prune` and `undo`, multifile groups included, with the
+  differences below.
 
-Not yet: `apply`, `prune`, `undo`, `canon`, `identify`, `file`, `captions`
-and `doctor --generate-phashes`. Against Cove they stop at once, dry run or
-not, with ``cove: `custodian apply` is not supported yet`` and the like.
+Not yet: `canon`, `identify`, `file`, `captions` and
+`doctor --generate-phashes`. Against Cove they stop at once, dry run or not,
+with ``cove: `custodian canon` is not supported yet`` and the like.
+
+#### `apply`, `prune` and `undo` on Cove
+
+- **Backup.** Cove has no backup download. Before its first write, every
+  `--commit` run has Cove dump its database on the Cove server (its backup
+  folder, `/backups` in the container) and goes on only if Cove reports a
+  file with something in it. The report and the mutation log say where it
+  is (`backup: /backups/cove_backup_….sql on the server`); restoring it is
+  done on the Cove host. The changes JSON goes into `quarantine.backup_dir`
+  on this machine, named after the server's backup.
+- **Folders.** Cove moves a file only into a folder that already exists, has
+  no way to create one, and would move a file outside its library without a
+  word. So `quarantine.dir` must exist inside one of Cove's library folders —
+  `apply` refuses to start otherwise, and `doctor` checks it. `undo` puts a
+  file back only into its original folder: if that folder is gone, the loser
+  stays in quarantine, still tagged, with the reason; create the folder and
+  undo again.
+- **No renames.** Cove keeps a file's name when it moves it. A loser keeps
+  its own name in quarantine, so a group is **skipped**, before anything is
+  written, when a loser's name (compared without its extension and without
+  case, as subtitles are matched) is already taken in the quarantine folder —
+  by a video, or by a subtitle left there — or is shared with another loser
+  of the same group. The reason names the file; the group waits until the
+  name is free (prune or undo what holds it), or until one file is renamed
+  in the library and synced. On Stash such a loser is renamed `<name>_<id>`
+  instead. `undo` brings a file back under the name it has: to the earliest
+  place it came from under that name; one that sits outside quarantine
+  under another name (moved out and renamed by hand) is left where it is.
+- **Merge.** Cove's own merge would add the losers' tags to the keeper
+  (custodian's quarantine tag among them), fill its empty fields from the
+  losers and union its links. `prune` merges, then puts the keeper's
+  metadata back exactly as it was before the merge, as Stash's merge leaves
+  it; the losers' files and play history go to the keeper.
+- **Sidecars.** With `sidecars.access: auto` (the default) on Cove,
+  subtitles move through Cove itself (`access: cove`): a subtitle a library
+  scan found is a Cove *text* with a file id, which Cove moves; the video is
+  rescanned afterwards so Cove attaches the caption at its new place. No
+  mount, SSH account or path map is involved (`path_map` must be empty). A
+  subtitle Cove knows only as a caption — no library scan has seen it — is
+  named in the report and left where it is: scan its folder in Cove first.
+  A subtitle that could only follow the keeper renamed (`prune` hands a
+  deleted loser's subtitles to the keeper under the keeper's name) stays in
+  quarantine, reported as such; one the keeper already has is deleted with
+  its video, through Cove, as on Stash. Custodian never touches the disk
+  itself on Cove.
+- Cove serves a read from a one-second cache; custodian waits that out
+  before reading a video it has just written.
 
 ### `scan`
 
@@ -1455,10 +1517,11 @@ command reads it the same way — the chain (`apply`, `prune`, `undo`, `file`),
 
 | Value | Meaning |
 |---|---|
-| `auto` (or empty) | `ssh` when `sidecars.ssh.host` is set, otherwise `local` |
+| `auto` (or empty) | `cove` on Cove, else `ssh` when `sidecars.ssh.host` is set, otherwise `local` |
 | `local` | this machine's filesystem — a mount, a mapped drive, or the NAS itself |
 | `ssh` | SFTP to `sidecars.ssh.host`; a missing host or user is refused at startup |
 | `stash` | through the custodian-fs Stash plugin, over the GraphQL connection Custodian already has — no mount, no SSH account. See [Stash-plugin access](#stash-plugin-access-access-stash) |
+| `cove` | through Cove itself, which moves the subtitles it has scanned as texts; what `auto` means on Cove. See [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove) |
 | `off` (or `none`) | Custodian does not touch the library's files |
 
 Case and surrounding spaces do not matter. Anything else — `lcoal`, `sftp` —

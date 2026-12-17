@@ -82,8 +82,25 @@ func TestDoctorSidecarsSkipsThePluginOnCove(t *testing.T) {
 	}
 }
 
-// doctor names the server it reached, with Cove's version unprefixed.
+// doctor names the server it reached, with Cove's version unprefixed, and
+// checks the quarantine directory is a folder inside Cove's library.
 func TestDoctorNamesCove(t *testing.T) {
+	for _, quarantine := range []string{"/data/_quarantine", "/data/elsewhere"} {
+		out := doctorOnCove(t, quarantine)
+		if !strings.Contains(out, "cove:      1.8.0 at ") {
+			t.Errorf("output is missing the version line:\n%s", out)
+		}
+		want := "quarantine: /data/_quarantine exists inside the library"
+		if quarantine != "/data/_quarantine" {
+			want = "quarantine: /data/elsewhere does not exist on the Cove server"
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func doctorOnCove(t *testing.T, quarantine string) string {
 	resetDoctorFlags()
 	t.Cleanup(resetDoctorFlags)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +109,12 @@ func TestDoctorNamesCove(t *testing.T) {
 			_, _ = w.Write([]byte(`{"version":"1.8.0"}`))
 		case "/api/system/stats":
 			_, _ = w.Write([]byte(`{"videoCount":0}`))
+		case "/api/metadata/library-folders":
+			if r.URL.Query().Get("path") == "" {
+				_, _ = w.Write([]byte(`[{"name":"data","path":"/data","hasChildren":true}]`))
+			} else {
+				_, _ = w.Write([]byte(`[{"name":"_quarantine","path":"/data/_quarantine","hasChildren":false}]`))
+			}
 		default:
 			w.WriteHeader(404)
 		}
@@ -100,7 +123,7 @@ func TestDoctorNamesCove(t *testing.T) {
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	yaml := "cove:\n  url: " + srv.URL + "\nsidecars:\n  enabled: false\n"
+	yaml := "cove:\n  url: " + srv.URL + "\nquarantine:\n  dir: " + quarantine + "\nsidecars:\n  enabled: false\n"
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -111,16 +134,14 @@ func TestDoctorNamesCove(t *testing.T) {
 	root.SetArgs([]string{"--config", cfgPath, "doctor", "--ledger", filepath.Join(dir, "l.sqlite")})
 	defer func() { flagConfigPath = "" }()
 	_ = root.Execute()
-	if want := "cove:      1.8.0 at " + srv.URL + "\n"; !strings.Contains(out.String(), want) {
-		t.Errorf("output is missing %q:\n%s", want, out.String())
-	}
+	return out.String()
 }
 
 func TestCommandsCoveCannotRunYetStopFirst(t *testing.T) {
-	if err := refuseOnCove(coveConfig(), "apply"); !errors.Is(err, coveserver.ErrNotSupported) || err.Error() != "cove: `custodian apply` is not supported yet" {
+	if err := refuseOnCove(coveConfig(), "canon"); !errors.Is(err, coveserver.ErrNotSupported) || err.Error() != "cove: `custodian canon` is not supported yet" {
 		t.Errorf("err = %v", err)
 	}
-	if err := refuseOnCove(&config.Config{Stash: config.Stash{URL: "http://stash:9999"}}, "apply"); err != nil {
+	if err := refuseOnCove(&config.Config{Stash: config.Stash{URL: "http://stash:9999"}}, "canon"); err != nil {
 		t.Errorf("on Stash: %v", err)
 	}
 }

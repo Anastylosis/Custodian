@@ -496,22 +496,11 @@ func TestVersionStatsAndBoxes(t *testing.T) {
 	}
 }
 
-func TestWritesAreNotSupportedYet(t *testing.T) {
+func TestTheLaterWavesAreNotSupportedYet(t *testing.T) {
 	s := New(Options{URL: "http://cove.invalid"})
 	ctx := context.Background()
-	errs := []error{
-		s.MoveFiles(ctx, []string{"1"}, stash.MoveTarget{}),
-		s.DeleteFiles(ctx, "1"),
-		s.MergeScenes(ctx, "1", []string{"2"}, nil, stash.MergeOptions{}),
-		s.SetPrimaryFile(ctx, "1", "2"),
-		s.UpdateScene(ctx, stash.SceneUpdate{}),
-		s.ClearSceneFields(ctx, "1"),
-		s.AddSceneTags(ctx, []string{"1"}, "1"),
-		s.RemoveSceneTags(ctx, []string{"1"}, "1"),
-	}
-	_, err := s.EnsureTag(ctx, "x")
-	errs = append(errs, err)
-	_, err = s.ScrapeMultiScenes(ctx, "e", nil)
+	var errs []error
+	_, err := s.ScrapeMultiScenes(ctx, "e", nil)
 	errs = append(errs, err)
 	_, _, err = s.ScrapeSceneURL(ctx, "u")
 	errs = append(errs, err)
@@ -520,8 +509,6 @@ func TestWritesAreNotSupportedYet(t *testing.T) {
 	_, err = s.MetadataGenerate(ctx, stash.GenerateOptions{})
 	errs = append(errs, err)
 	_, _, err = s.FindJob(ctx, "1")
-	errs = append(errs, err)
-	_, err = s.DownloadVerifiedBackup(ctx, stash.BackupOptions{}, t.TempDir())
 	errs = append(errs, err)
 	_, err = s.RunPluginOperation(ctx, "p", nil)
 	errs = append(errs, err)

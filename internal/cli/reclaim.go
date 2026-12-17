@@ -45,6 +45,12 @@ after that. A file already inside the quarantine directory is never moved a
 second time. Ctrl-C stops the run between writes: the one in flight finishes
 and is logged, and the report says what was done.
 
+On Cove the backup is Cove's own, written on the Cove server (Cove has no
+download); the report says where. Cove cannot rename a file as it moves it,
+so a group with a loser whose name is already taken in the quarantine
+directory, or shared with another loser, is skipped with the reason. The
+quarantine directory must exist inside one of Cove's library folders.
+
 Dry run by default: the plan above is computed in full — including the exact
 mutations that would be sent — and nothing is written anywhere.`,
 		RunE: runApply,
@@ -64,9 +70,6 @@ func runApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "apply"); err != nil {
-		return err
-	}
 
 	ctx := context.Background()
 	opts := reclaim.Options{
@@ -109,7 +112,7 @@ func runApply(cmd *cobra.Command, _ []string) error {
 // confirmApply reads the plan out of the ledger — no Stash calls — so the
 // YES gate can say how many groups and how many bytes are at stake.
 func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, limit int) (bool, error) {
-	summary := confirm.Summary{Action: "quarantine", Limit: limit}
+	summary := confirm.Summary{Action: "quarantine", Limit: limit, Server: serverLabel}
 	for _, verdict := range []string{ledger.VerdictCertain, ledger.VerdictPartial} {
 		groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: verdict})
 		if err != nil {
@@ -172,7 +175,11 @@ Everything that can fail harmlessly is done before the merge, which cannot be
 taken back. If the delete after it fails all the same, the losers' files are
 left hanging off the keeper inside quarantine and the group stays
 quarantined; the next prune finds them there — by the file ids apply logged
-and its own logged merge — and deletes them. Dry run by default.`,
+and its own logged merge — and deletes them. Dry run by default.
+
+On Cove the backup is Cove's own, written on the Cove server, and the merge
+leaves the keeper's metadata as it was (Cove's own merge would add the
+losers' tags, the quarantine tag among them).`,
 		RunE: runPrune,
 	}
 	cmd.Flags().StringVar(&flagPruneAge, "age", "30d", "how long a quarantine must have sat before it is pruned")
@@ -191,9 +198,6 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
-	if err := refuseOnCove(cfg, "prune"); err != nil {
-		return err
-	}
 
 	age, err := parseAge(flagPruneAge)
 	if err != nil {
@@ -252,7 +256,7 @@ func confirmPrune(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, opt
 	if err != nil {
 		return false, err
 	}
-	summary := confirm.Summary{Action: "delete quarantined files", GroupCount: len(groups), Limit: opts.Limit}
+	summary := confirm.Summary{Action: "delete quarantined files", GroupCount: len(groups), Limit: opts.Limit, Server: serverLabel}
 	for _, g := range groups {
 		summary.SceneCount += len(g.SceneIDs) - 1
 		summary.ReclaimableBytes += g.Reclaimable

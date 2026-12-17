@@ -53,3 +53,29 @@ var _ Server = (*stash.Client)(nil)
 type FullSyncOnly interface {
 	FullSyncOnly() string
 }
+
+// NoRename is a Server whose file moves keep the file's name and land only
+// in a folder that already exists inside its library (Cove). Custodian checks
+// both itself before it moves anything, and skips what would need a rename.
+type NoRename interface {
+	// UsableFolder says why files cannot be moved into dir, or "" when they can.
+	UsableFolder(ctx context.Context, dir string) (string, error)
+	// FolderNames is the basename of every file the server knows directly in
+	// dir, videos and sidecars alike.
+	FolderNames(ctx context.Context, dir string) ([]string, error)
+}
+
+// ServerBackup is a Server that backs its database up to its own disk and
+// offers no download (Cove): custodian checks what it reports and records
+// where the backup is, rather than keeping a copy.
+type ServerBackup interface {
+	ServerBackup(ctx context.Context) (BackupInfo, error)
+}
+
+// BackupInfo is a backup the server wrote.
+type BackupInfo struct {
+	// Path is on the server's own filesystem.
+	Path      string
+	Bytes     int64
+	Timestamp string
+}

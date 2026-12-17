@@ -50,9 +50,11 @@ func newDoctorCmd() *cobra.Command {
 		Short: "Check Stash, the ledger and filesystem access to the library",
 		Long: `Read-only. Verifies, in order:
 
-  - the server answers: Stash at stash.url, or Cove at cove.url when set
+  - the server answers: Stash at stash.url, or Cove at cove.url when set;
+    on Cove, quarantine.dir must exist inside one of Cove's library folders
+    (Cove cannot create a folder, and would move files outside its library)
   - the ledger exists and how much it holds
-  - the sidecar backend (local, ssh or stash) can be opened — with
+  - the sidecar backend (local, ssh, stash or cove) can be opened — with
     access: stash, the custodian-fs plugin is asked for its version first,
     so a plugin that is missing, disabled or too old is reported for what
     it is rather than as a generic "cannot be opened"
@@ -119,6 +121,9 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "%-10s unreachable at %s: %v\n", kind+":", url, err)
 	} else {
 		fmt.Fprintf(out, "%-10s %s at %s\n", kind+":", strings.TrimPrefix(version, kind+" "), url)
+		if nr, ok := client.(server.NoRename); ok {
+			failed += doctorFixedNames(ctx, out, nr, cfg.Quarantine.Dir)
+		}
 	}
 
 	stats, err := l.Stats(ctx)
@@ -232,6 +237,26 @@ func formatGenerateReport(rep doctor.GenerateReport) string {
 	return b.String()
 }
 
+// doctorFixedNames checks what apply needs on a server that cannot rename
+// or create folders (Cove): a quarantine directory that exists inside its
+// library. It also says where that server's backup goes.
+func doctorFixedNames(ctx context.Context, out io.Writer, nr server.NoRename, dir string) int {
+	why, err := nr.UsableFolder(ctx, dir)
+	switch {
+	case err != nil:
+		fmt.Fprintf(out, "quarantine: %s could not be checked: %v\n", dir, err)
+		return 1
+	case why != "":
+		fmt.Fprintf(out, "quarantine: %s — apply refuses to run until it is fixed\n", why)
+		return 1
+	}
+	fmt.Fprintf(out, "quarantine: %s exists inside the library; files keep their names there, so a loser whose name is taken waits\n", dir)
+	if _, ok := nr.(server.ServerBackup); ok {
+		fmt.Fprintln(out, "backup:    taken by the server on its own disk before every --commit; custodian records where, it cannot download it")
+	}
+	return 0
+}
+
 // doctorSidecars runs the filesystem half of the diagnosis and returns the
 // number of failures. client is only used by sidecars.access: stash, to talk
 // to the custodian-fs plugin and to open the backend built on it — the local
@@ -252,7 +277,7 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 
 	mode := sidecar.ResolvedAccessMode(cfg)
 	if mode == "stash" && cfg.UsesCove() {
-		fmt.Fprintln(out, "plugin:    not checked — sidecars.access is stash, which needs Stash's custodian-fs plugin; Cove has none (use local, ssh or off)")
+		fmt.Fprintln(out, "plugin:    not checked — sidecars.access is stash, which needs Stash's custodian-fs plugin; Cove has none (use cove, the default on Cove, or local, ssh or off)")
 		return 0
 	}
 	if mode == "stash" {
@@ -266,6 +291,8 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 		if failed := doctorStashPlugin(ctx, out, client); failed > 0 {
 			return failed
 		}
+	} else if mode == "cove" {
+		fmt.Fprintln(out, "path_map:  ignored — Cove moves subtitles it has scanned as text items, at its own paths")
 	} else if len(cfg.Sidecars.PathMap) == 0 {
 		fmt.Fprintln(out, "path_map:  none — assuming custodian sees the paths Stash reports")
 	} else {

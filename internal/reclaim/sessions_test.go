@@ -15,13 +15,14 @@ import (
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/planning"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
 type genWorld struct {
 	t       *testing.T
 	f       *fakeStash
-	c       *stash.Client
+	c       server.Server
 	l       *ledger.Ledger
 	r       *rand.Rand
 	next    int
@@ -360,7 +361,7 @@ func TestRandomSessionsKeepWholeCopiesAndSettle(t *testing.T) {
 	for seed := start; seed < start+seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			f, c := newFakeStash(t)
-			w := &genWorld{t: t, f: f, c: c, l: newLedger(t), r: rand.New(rand.NewPCG(uint64(seed), 77)),
+			w := &genWorld{t: t, f: f, c: sessionServer(t, f, c, uint64(seed)), l: newLedger(t), r: rand.New(rand.NewPCG(uint64(seed), 77)),
 				ever: map[string]float64{}, handDel: map[string]bool{}, reasons: map[string]int{}, carried: map[string]float64{}}
 			w.mode = seed % 3
 			for i := 0; i < 3; i++ {

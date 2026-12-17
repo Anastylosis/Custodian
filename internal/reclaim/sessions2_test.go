@@ -21,6 +21,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/planning"
+	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -65,7 +66,7 @@ type r19Copy struct {
 type r19World struct {
 	t       *testing.T
 	f       *fakeStash
-	c       *stash.Client
+	c       server.Server
 	pc      *stash.Client
 	l       *ledger.Ledger
 	r       *rand.Rand
@@ -95,7 +96,7 @@ func (w *r19World) ctx() context.Context { return w.t.Context() }
 
 func newR19World(t *testing.T, seed uint64) *r19World {
 	f, c := newFakeStash(t)
-	w := &r19World{t: t, f: f, c: c, l: newLedger(t), r: rand.New(rand.NewPCG(seed, 19)),
+	w := &r19World{t: t, f: f, c: sessionServer(t, f, c, seed), l: newLedger(t), r: rand.New(rand.NewPCG(seed, 19)),
 		copies: map[string]*r19Copy{}, content: map[string]int{}, sid: map[string]bool{},
 		compl: map[string]bool{}, handDel: map[string]bool{}, judged: map[string]bool{},
 		counts: map[string]int{}, notes: map[string]int{}}

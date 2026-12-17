@@ -50,6 +50,8 @@ func Lazy() Option {
 type backend struct {
 	label string
 	open  func(ctx context.Context) (vfs.FS, error)
+	// keepsNames: the backend moves files but cannot rename them.
+	keepsNames bool
 }
 
 // dialSSH opens the SFTP backend. It is a variable so tests can prove a run
@@ -110,7 +112,7 @@ func OpenFS(_ context.Context, cfg *config.Config, opts ...Option) (vfs.FS, func
 }
 
 // ResolvedAccessMode reports which backend sidecars.access resolves to —
-// "local", "ssh", "stash", "off" or "none" — without opening it or checking
+// "local", "ssh", "stash", "cove", "off" or "none" — without opening it or checking
 // that it is well-formed. `doctor` needs to know the mode ahead of the usual
 // checks, to probe the stash plugin specifically; nothing else outside this
 // package should ever branch on sidecars.access, or a mode added here and not
@@ -119,7 +121,10 @@ func ResolvedAccessMode(cfg *config.Config) string {
 	mode := strings.ToLower(strings.TrimSpace(cfg.Sidecars.Access))
 	if mode == "" || mode == "auto" {
 		mode = "local"
-		if cfg.Sidecars.SSH.Host != "" {
+		switch {
+		case cfg.UsesCove():
+			mode = "cove"
+		case cfg.Sidecars.SSH.Host != "":
 			mode = "ssh"
 		}
 	}
@@ -142,8 +147,10 @@ func backendFor(cfg *config.Config, o options) (backend, error) {
 		return sshBackend(cfg.Sidecars.SSH)
 	case "stash":
 		return stashBackend(cfg, o)
+	case "cove":
+		return coveBackend(cfg, o)
 	default:
-		return backend{}, fmt.Errorf("sidecars.access: unknown mode %q (want auto, local, ssh, stash or off)", cfg.Sidecars.Access)
+		return backend{}, fmt.Errorf("sidecars.access: unknown mode %q (want auto, local, ssh, stash, cove or off)", cfg.Sidecars.Access)
 	}
 }
 
@@ -178,6 +185,28 @@ func stashBackend(cfg *config.Config, o options) (backend, error) {
 			}
 			return fs, nil
 		},
+	}, nil
+}
+
+// coveFS is a server that moves sidecars itself (coveserver.Server).
+type coveFS interface{ SidecarFS() vfs.FS }
+
+// coveBackend builds sidecars.access: cove, which moves subtitles Cove has
+// scanned as text items through Cove's API: Cove's own paths, no mount.
+func coveBackend(cfg *config.Config, o options) (backend, error) {
+	if len(cfg.Sidecars.PathMap) > 0 {
+		return backend{}, errors.New("sidecars.access is cove but sidecars.path_map is set — Cove moves the files at its own paths; leave path_map empty")
+	}
+	c, ok := o.stash.(coveFS)
+	if !ok {
+		return backend{}, errors.New("sidecars.access is cove, which needs the server to be Cove (cove.url)")
+	}
+	fs := c.SidecarFS()
+	k, ok := fs.(vfs.NameKeeper)
+	return backend{
+		label:      fs.Describe(),
+		open:       func(context.Context) (vfs.FS, error) { return fs, nil },
+		keepsNames: ok && k.KeepsNames(),
 	}, nil
 }
 
@@ -272,6 +301,9 @@ func (l *lazyFS) Close() error {
 	}
 	return l.fs.Close()
 }
+
+// KeepsNames says whether the backend cannot rename, without opening it.
+func (l *lazyFS) KeepsNames() bool { return l.backend.keepsNames }
 
 // Describe names the backend without opening it: it is what reports print,
 // and a report must not be what dials.

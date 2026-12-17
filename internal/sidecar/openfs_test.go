@@ -64,7 +64,7 @@ func TestOpenFSResolvesTheAccessMode(t *testing.T) {
 		{name: "ssh without a host", access: "ssh", wantErr: "sidecars.ssh.host"},
 		{name: "a typo", access: "lcoal", wantErr: `"lcoal"`},
 		{name: "a typo next to a host", access: "shh", sshHost: "nas.invalid", wantErr: `"shh"`},
-		{name: "a mode that does not exist", access: "carrier-pigeon", wantErr: "auto, local, ssh, stash or off"},
+		{name: "a mode that does not exist", access: "carrier-pigeon", wantErr: "auto, local, ssh, stash, cove or off"},
 		{name: "stash without a Stash connection", access: "stash", wantErr: "no Stash connection was given"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

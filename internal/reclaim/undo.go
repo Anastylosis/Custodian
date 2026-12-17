@@ -193,6 +193,10 @@ func writeUndoGroup(b *strings.Builder, g UndoGroupReport, dryRun bool) {
 			if note == "" && !s.Done {
 				note = "planned"
 			}
+			if note == "" {
+				fmt.Fprintf(b, "    sidecar: %s → %s\n", s.From, s.To)
+				continue
+			}
 			fmt.Fprintf(b, "    sidecar: %s → %s (%s)\n", s.From, s.To, note)
 		}
 		for _, n := range l.Notes {
@@ -443,6 +447,21 @@ func (u *undoer) origin(moves []ledger.Mutation) (string, bool) {
 	return "", false
 }
 
+// originFor is origin for the file now at current. A server that cannot
+// rename takes it back to the earliest origin that carries its present name:
+// one renamed by hand between two applies goes back to where the later one
+// found it, not to a name it can no longer take.
+func (u *undoer) originFor(moves []ledger.Mutation, current string) (string, bool) {
+	if _, fixed := u.client.(server.NoRename); fixed {
+		for _, m := range moves {
+			if m.From != "" && !insideDir(m.From, u.opts.QuarantineDir) && pathmap.Base(m.From) == pathmap.Base(current) {
+				return m.From, true
+			}
+		}
+	}
+	return u.origin(moves)
+}
+
 // neverMoved reports that the file is not in quarantine and no pending move
 // for it is known to have succeeded: the move apply logged failed, and there is
 // nothing to bring back.
@@ -647,7 +666,7 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 	// a restore that has to be refused leaves the loser exactly as it was.
 	target, move := "", false
 	if len(moves) > 0 {
-		origin, ok := u.origin(moves)
+		origin, ok := u.originFor(moves, pf.Path)
 		switch {
 		case !ok:
 			lr.Errs = append(lr.Errs, fmt.Sprintf(
@@ -658,6 +677,8 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			lr.Notes = append(lr.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", origin))
 		case u.neverMoved(pf.Path, moves):
 			lr.Notes = append(lr.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", pf.Path))
+		case u.renamedOutside(pf.Path, origin):
+			lr.Notes = append(lr.Notes, renamedOutsideNote(pf.Path, origin, u.opts.QuarantineDir))
 		default:
 			target, move = origin, true
 		}
@@ -668,6 +689,10 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 	var planned []sidecar.PlannedMove
 	var planErr error
 	if move {
+		if why := u.cannotReturn(ctx, pf.Path, target); why != "" {
+			lr.Errs = append(lr.Errs, "left in quarantine, still tagged: "+why)
+			return lr
+		}
 		lr.From, lr.To = pf.Path, target
 		if last := moves[len(moves)-1]; pf.Path != last.To {
 			lr.Notes = append(lr.Notes, fmt.Sprintf(
@@ -727,6 +752,41 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 
 	lr.Sidecars = u.resolveSidecars(ctx, planned)
 	return lr
+}
+
+// renamedOutside: the file is out of quarantine already, under another name
+// than it came from, and the server cannot rename it back. Brought out by
+// hand, it is home enough.
+func (u *undoer) renamedOutside(at, origin string) bool {
+	_, fixed := u.client.(server.NoRename)
+	return fixed && pathmap.Base(at) != pathmap.Base(origin) && !insideDir(at, u.opts.QuarantineDir)
+}
+
+func renamedOutsideNote(at, origin, dir string) string {
+	return fmt.Sprintf("file sits outside %s at %s; going back to %s would rename it, which this server cannot do — left where it is", dir, at, origin)
+}
+
+// cannotReturn says why a file at from cannot be moved back to target on a
+// server that cannot rename and does not create folders, or "". Asked before
+// the first write, the tag included, so a refused restore leaves the loser
+// exactly as it was.
+func (u *undoer) cannotReturn(ctx context.Context, from, target string) string {
+	nr, ok := u.client.(server.NoRename)
+	if !ok {
+		return ""
+	}
+	if pathmap.Base(from) != pathmap.Base(target) {
+		return fmt.Sprintf("it is named %s now and was %s, and this server cannot rename a file as it moves it — rename it by hand, sync, and undo again",
+			pathmap.Base(from), pathmap.Base(target))
+	}
+	why, err := nr.UsableFolder(ctx, pathmap.Dir(target))
+	if err != nil {
+		return err.Error()
+	}
+	if why != "" {
+		return "the folder it came from cannot take it back: " + why
+	}
+	return ""
 }
 
 // checkFree refuses the restore when a different file already occupies the
@@ -944,7 +1004,7 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 
 	// As for a loser scene (loser): where the file goes is the earliest origin
 	// the log holds outside quarantine, and a file that never got there is left.
-	target, ok := u.origin(moves)
+	target, ok := u.originFor(moves, f.Path)
 	switch {
 	case !ok:
 		mv.Errs = append(mv.Errs, fmt.Sprintf(
@@ -956,6 +1016,13 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 		return mv
 	case u.neverMoved(f.Path, moves):
 		mv.Notes = append(mv.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", f.Path))
+		return mv
+	case u.renamedOutside(f.Path, target):
+		mv.Notes = append(mv.Notes, renamedOutsideNote(f.Path, target, u.opts.QuarantineDir))
+		return mv
+	}
+	if why := u.cannotReturn(ctx, f.Path, target); why != "" {
+		mv.Errs = append(mv.Errs, "left in quarantine: "+why)
 		return mv
 	}
 	mv.From, mv.To = f.Path, target
@@ -1322,9 +1389,13 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 // ever take it out again.
 func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path string, lr *UndoLoserReport) {
 	moves := u.quarantineMoves(g, fileID)
-	origin, ok := u.origin(moves)
+	origin, ok := u.originFor(moves, path)
 	if len(moves) == 0 || !ok {
 		lr.Errs = append(lr.Errs, fmt.Sprintf("file %s hangs off keeper %s inside %s and the log does not say where it came from — move it out by hand", fileID, g.Keeper, u.opts.QuarantineDir))
+		return
+	}
+	if why := u.cannotReturn(ctx, path, origin); why != "" {
+		lr.Errs = append(lr.Errs, fmt.Sprintf("file %s stays inside %s: %s", fileID, u.opts.QuarantineDir, why))
 		return
 	}
 	if err := u.do(ctx, ledger.Mutation{

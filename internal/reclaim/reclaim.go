@@ -105,6 +105,7 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 
 	rep := Report{DryRun: !opts.Commit, QuarantineDir: opts.QuarantineDir, Tag: opts.Tag, MistagTag: opts.MistagTag}
 	rep.Backup.Dir = opts.BackupDir
+	_, rep.Backup.OnServer = client.(server.ServerBackup)
 
 	// The limit counts groups acted on, not looked at (run): held groups
 	// would otherwise fill the window on every run.
@@ -125,8 +126,21 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 		return rep, err
 	}
 
-	names, err := takenQuarantineNames(ctx, l, opts.QuarantineDir)
-	if err != nil {
+	var names *quarantineNames
+	nr, fixed := client.(server.NoRename)
+	if fixed {
+		why, err := nr.UsableFolder(ctx, opts.QuarantineDir)
+		if err != nil {
+			return rep, err
+		}
+		if why != "" {
+			return rep, fmt.Errorf("reclaim: the quarantine directory cannot take files: %s — nothing was changed", why)
+		}
+		names, err = keptQuarantineNames(ctx, nr, l, opts.QuarantineDir)
+		if err != nil {
+			return rep, err
+		}
+	} else if names, err = takenQuarantineNames(ctx, l, opts.QuarantineDir); err != nil {
 		return rep, err
 	}
 
@@ -134,7 +148,7 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 	if err != nil {
 		return rep, err
 	}
-	a := &applier{client: client, l: l, opts: opts, names: names, oldDirs: oldDirs}
+	a := &applier{client: client, l: l, opts: opts, names: names, oldDirs: oldDirs, fixed: fixed}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "apply", "")
 		if err != nil {
@@ -174,6 +188,44 @@ type applier struct {
 	// current is the group being written to, so that its first write can put
 	// it on record (record).
 	current *claim
+	// fixed: the server cannot rename a file as it moves it (server.NoRename),
+	// so a file keeps its name in quarantine or is not quarantined at all.
+	fixed bool
+}
+
+// skipError is why a group was left alone before any write: a skip, not a
+// failure.
+type skipError struct{ reason string }
+
+func (e skipError) Error() string { return e.reason }
+
+// namedFile is a file about to be quarantined under its own name.
+type namedFile struct{ what, basename string }
+
+// claimKept claims each file's own name in the quarantine dir, for a server
+// that cannot rename: all of them, or none and why, when one is taken there
+// already or by another of these files. Names are compared as quarantineNames
+// does, by stem.
+func (a *applier) claimKept(files []namedFile) string {
+	seen := map[string]string{}
+	for _, f := range files {
+		k := stemKey(f.basename)
+		if a.names.stems[k] {
+			return fmt.Sprintf("%s's file %s cannot go into %s: a file with that name (before its extension) is there already, and this server cannot rename a file as it moves it — "+
+				"the group waits until the name is free (prune or undo what holds it), or rename the file in the library, sync and plan again",
+				f.what, f.basename, a.opts.QuarantineDir)
+		}
+		if other, ok := seen[k]; ok {
+			return fmt.Sprintf("%s and %s have files with the same name before the extension (%s), and this server cannot rename a file as it moves it, so they cannot both go into %s — "+
+				"rename one of them in the library, sync and plan again",
+				other, f.what, f.basename, a.opts.QuarantineDir)
+		}
+		seen[k] = f.what
+	}
+	for k := range seen {
+		a.names.stems[k] = true
+	}
+	return ""
 }
 
 // claim is one group's entry in the ledger as something apply has written to.
@@ -273,7 +325,7 @@ func (a *applier) writeChanges(rep *Report) {
 	if !a.opts.Commit || !rep.Backup.Taken {
 		return
 	}
-	path := rep.Backup.File + ".changes.json"
+	path := rep.Backup.changesPath()
 	entries := changeEntriesFromReport(*rep, time.Now().UTC().Format(time.RFC3339))
 	if err := writeChanges(path, entries); err != nil {
 		rep.ChangesErr = err.Error()
@@ -296,11 +348,17 @@ func (a *applier) backup(ctx context.Context, rep *Report) error {
 	// The rows are detached from cancellation like every other (sendLogged);
 	// the download is not — it writes nothing, and may be abandoned.
 	logCtx := context.WithoutCancel(ctx)
-	id, err := a.l.AppendMutation(logCtx, ledger.Mutation{
-		RunID: a.runID, Kind: "backup", Target: a.opts.BackupDir, Note: "DownloadVerifiedBackup",
-	})
+	sb, onServer := a.client.(server.ServerBackup)
+	row := ledger.Mutation{RunID: a.runID, Kind: "backup", Target: a.opts.BackupDir, Note: "DownloadVerifiedBackup"}
+	if onServer {
+		row.Target, row.Note = "server", "server-side database backup"
+	}
+	id, err := a.l.AppendMutation(logCtx, row)
 	if err != nil {
 		return err
+	}
+	if onServer {
+		return a.serverBackup(ctx, sb, id, rep)
 	}
 	// Never IncludeBlobs: with blobs on disk the server answers with a zip, which cannot be verified.
 	m, err := a.client.DownloadVerifiedBackup(ctx, stash.BackupOptions{}, a.opts.BackupDir)
@@ -314,6 +372,22 @@ func (a *applier) backup(ctx context.Context, rep *Report) error {
 	rep.Backup.Manifest = rep.Backup.File + stash.ManifestSuffix
 	rep.Backup.Bytes = m.Bytes
 	return a.l.MarkMutation(logCtx, id, true, rep.Backup.Manifest)
+}
+
+// serverBackup is the backup on a server that keeps it on its own disk: it
+// must report a file with something in it, and the report says where that is.
+func (a *applier) serverBackup(ctx context.Context, sb server.ServerBackup, id int64, rep *Report) error {
+	logCtx := context.WithoutCancel(ctx)
+	info, err := sb.ServerBackup(ctx)
+	if err != nil {
+		_ = a.l.MarkMutation(logCtx, id, false, err.Error())
+		rep.Backup.Err = err.Error()
+		return fmt.Errorf("reclaim: no backup, so nothing was written: %w", err)
+	}
+	rep.Backup.Taken = true
+	rep.Backup.ServerFile = info.Path
+	rep.Backup.Bytes = info.Bytes
+	return a.l.MarkMutation(logCtx, id, true, "on the server: "+info.Path)
 }
 
 // group runs §4.4 steps 2–5 over one candidate group. An error mid-group
@@ -343,6 +417,10 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 	// afterwards, it leaves the keeper carrying the metadata of a scene that
 	// never left.
 	plans, err := a.planLosers(ctx, fresh.losers)
+	if skip := (skipError{}); errors.As(err, &skip) {
+		gr.Skipped, gr.Reason = true, skip.reason
+		return gr
+	}
 	if err != nil {
 		for _, p := range plans {
 			gr.Losers = append(gr.Losers, p.report)
@@ -818,6 +896,15 @@ type loserPlan struct {
 // group — keeper and the other losers included — exactly as it was. The plans
 // made so far come back with the error, for the report.
 func (a *applier) planLosers(ctx context.Context, losers []stash.Scene) ([]loserPlan, error) {
+	if a.fixed {
+		files := make([]namedFile, 0, len(losers))
+		for i := range losers {
+			files = append(files, namedFile{"scene " + losers[i].ID, losers[i].PrimaryFile().Basename})
+		}
+		if why := a.claimKept(files); why != "" {
+			return nil, skipError{why}
+		}
+	}
 	plans := make([]loserPlan, 0, len(losers))
 	for i := range losers {
 		loser := &losers[i]
@@ -962,6 +1049,9 @@ func (a *applier) ensureTag(ctx context.Context) (string, error) {
 // quarantineName is the basename a loser's file takes in the quarantine
 // directory: its own, unless the stem is already taken there (quarantineNames).
 func (a *applier) quarantineName(basename, id string) string {
+	if a.fixed {
+		return basename // claimed whole by claimKept
+	}
 	if a.names == nil {
 		a.names = newQuarantineNames()
 	}
@@ -1046,6 +1136,46 @@ func takenQuarantineNames(ctx context.Context, l *ledger.Ledger, dir string) (*q
 		}
 	}
 	return names, nil
+}
+
+// keptQuarantineNames is what a quarantine dir holds now, for a server that
+// cannot rename: what the server lists there, and what the ledger last saw
+// there. Unlike takenQuarantineNames it does not hold a name against the dir
+// forever once used: no file could ever take it again.
+func keptQuarantineNames(ctx context.Context, nr server.NoRename, l *ledger.Ledger, dir string) (*quarantineNames, error) {
+	names := newQuarantineNames()
+	there, err := nr.FolderNames(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim: listing the quarantine directory: %w", err)
+	}
+	for _, n := range there {
+		names.claim(n)
+		// A subtitle left there (prune leaves one that could only follow its
+		// keeper renamed) would be taken up by a video of its owner's stem.
+		if ext := strings.TrimPrefix(path.Ext(n), "."); slices.Contains(sidecar.DefaultExtensions, strings.ToLower(ext)) {
+			stem := strings.TrimSuffix(n, path.Ext(n))
+			for i := strings.Index(stem, "."); i > 0; i = nextDot(stem, i) {
+				names.claim(stem[:i] + ".x")
+			}
+		}
+	}
+	live, err := l.LiveFilePaths(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim: reading the files already in quarantine: %w", err)
+	}
+	for p := range live {
+		if insideDir(p, dir) {
+			names.claim(pathmap.Base(p))
+		}
+	}
+	return names, nil
+}
+
+func nextDot(s string, i int) int {
+	if j := strings.Index(s[i+1:], "."); j >= 0 {
+		return i + 1 + j
+	}
+	return -1
 }
 
 // do sends one write (sendLogged), unless the run was interrupted before it,
@@ -1292,6 +1422,19 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	if a.opts.Sidecars == nil {
 		mr.Notes = append(mr.Notes,
 			"sidecars: no library access configured, so subtitles beside a moved file stay where they are")
+	}
+
+	if a.fixed {
+		var files []namedFile
+		for _, f := range sc.Files {
+			if f.ID != chosen {
+				files = append(files, namedFile{"file " + f.ID, f.Basename})
+			}
+		}
+		if why := a.claimKept(files); why != "" {
+			mr.Skipped, mr.Reason = true, why
+			return mr
+		}
 	}
 
 	// As for a group of scenes (planLosers): every file is looked at before

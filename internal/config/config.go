@@ -89,8 +89,10 @@ type SidecarsConfig struct {
 	// Extensions are the companion file types that follow a video.
 	Extensions []string `yaml:"extensions"`
 
-	// Access selects the backend: auto, local, ssh, stash or off.
-	// auto picks ssh when sidecars.ssh.host is set, otherwise local. stash
+	// Access selects the backend: auto, local, ssh, stash, cove or off.
+	// auto picks cove on Cove, else ssh when sidecars.ssh.host is set,
+	// otherwise local. cove moves subtitles Cove has scanned through Cove's
+	// API. stash
 	// reaches the files through the custodian-fs Stash plugin instead of a
 	// mount or an SSH account — see MANUAL.md, "Stash-plugin access".
 	Access string `yaml:"access"`
@@ -219,6 +221,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Quarantine.Tag == "" {
 		return errors.New("config: quarantine.tag must not be empty — prune finds losers by it")
+	}
+	if strings.ToLower(strings.TrimSpace(c.Sidecars.Access)) == "cove" && len(c.Sidecars.PathMap) > 0 {
+		return errors.New("config: sidecars.access is cove but sidecars.path_map is set — Cove moves the files at its own paths; leave path_map empty")
 	}
 	if strings.ToLower(strings.TrimSpace(c.Sidecars.Access)) == "stash" {
 		if len(c.Sidecars.PathMap) > 0 {

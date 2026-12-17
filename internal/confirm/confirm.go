@@ -18,6 +18,7 @@ import (
 // Summary describes what's about to happen, used in the prompt header.
 type Summary struct {
 	Action           string // e.g. "merge"
+	Server           string // "Cove"; empty means Stash
 	GroupCount       int
 	SceneCount       int
 	ReclaimableBytes int64
@@ -76,7 +77,11 @@ func formatSummary(s Summary) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString("================================================================\n")
-	fmt.Fprintf(&b, "  ABOUT TO %s — this will mutate your Stash library.\n", strings.ToUpper(s.Action))
+	server := s.Server
+	if server == "" {
+		server = "Stash"
+	}
+	fmt.Fprintf(&b, "  ABOUT TO %s — this will mutate your %s library.\n", strings.ToUpper(s.Action), server)
 	b.WriteString("================================================================\n")
 	fmt.Fprintf(&b, "  Groups affected:    %d\n", s.GroupCount)
 	fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)

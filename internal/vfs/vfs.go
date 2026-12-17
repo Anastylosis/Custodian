@@ -40,6 +40,12 @@ var ErrExist = errors.New("vfs: destination already exists")
 // that sees this must stop before it mutates another video.
 var ErrBackendDown = errors.New("vfs: backend is down")
 
+// NameKeeper is an FS whose Rename moves a file but cannot change its name
+// (Cove). A caller asks before a move that would.
+type NameKeeper interface {
+	KeepsNames() bool
+}
+
 // Entry is one directory entry.
 type Entry struct {
 	Name  string

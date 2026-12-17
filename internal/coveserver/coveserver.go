@@ -46,6 +46,9 @@ type Options struct {
 	Username, Password string
 	APIToken           string
 	Timeout            time.Duration
+	// StaleWait is how long to wait before reading a video again that Cove
+	// served from its one-second cache; 0 means 1.1 s.
+	StaleWait time.Duration
 }
 
 // Server is a Cove server behind custodian's server.Server.
@@ -56,6 +59,9 @@ type Server struct {
 	poll        time.Duration
 	// searchTimeout bounds the wait for a duplicate search.
 	searchTimeout time.Duration
+	staleWait     time.Duration
+	url           string
+	recent        recent
 }
 
 var (
@@ -74,11 +80,17 @@ func New(o Options) *Server {
 	if o.Timeout > 0 {
 		opts = append(opts, cove.WithHTTPClient(&http.Client{Timeout: o.Timeout}))
 	}
+	stale := o.StaleWait
+	if stale <= 0 {
+		stale = 1100 * time.Millisecond
+	}
 	return &Server{
 		c:             cove.NewClient(o.URL, opts...),
 		concurrency:   8,
 		poll:          500 * time.Millisecond,
 		searchTimeout: 30 * time.Minute,
+		staleWait:     stale,
+		url:           strings.TrimRight(o.URL, "/"),
 	}
 }
 
@@ -116,7 +128,7 @@ func (s *Server) FindScene(ctx context.Context, id string) (*stash.Scene, bool, 
 	if err != nil {
 		return nil, false, nil
 	}
-	v, err := s.c.GetVideo(ctx, n)
+	v, err := s.getVideo(ctx, n)
 	if errors.Is(err, cove.ErrNotFound) {
 		return nil, false, nil
 	}
@@ -239,7 +251,7 @@ func (s *Server) videos(ctx context.Context, ids []int) ([]*cove.Video, error) {
 	for range workers {
 		wg.Go(func() {
 			for i := range next {
-				v, err := s.c.GetVideo(ctx, ids[i])
+				v, err := s.getVideo(ctx, ids[i])
 				switch {
 				case err == nil:
 					out[i] = v

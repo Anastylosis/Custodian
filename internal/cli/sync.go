@@ -166,6 +166,9 @@ func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *led
 		cleanup()
 		return nil, nil, nil, nil, err
 	}
+	if cfg.UsesCove() {
+		serverLabel = "Cove"
+	}
 	return cfg, l, srv, cleanup, nil
 }
 
@@ -196,6 +199,9 @@ func checkServer(l *ledger.Ledger, cfg *config.Config, write bool) error {
 	}
 	return nil
 }
+
+// serverLabel names the server in confirmation prompts; empty is Stash.
+var serverLabel string
 
 // rebindServer lets sync record a moved server's new address.
 var rebindServer bool

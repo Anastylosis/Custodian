@@ -285,6 +285,20 @@ func (mv *Mover) confirmVisible(ctx context.Context, srcVideo, srcVideoLocal str
 	return nil
 }
 
+// CannotFollow reports that m would rename the sidecar and the backend
+// cannot rename (vfs.NameKeeper): it stays where it is.
+func (mv *Mover) CannotFollow(m PlannedMove) bool {
+	if mv == nil {
+		return false
+	}
+	k, ok := mv.fs.(vfs.NameKeeper)
+	return ok && k.KeepsNames() && pathmap.Base(m.SrcLocal) != pathmap.Base(m.DstLocal)
+}
+
+func cannotFollowReason(m PlannedMove) string {
+	return fmt.Sprintf("it would have to be renamed %s, which this library backend cannot do — it stays where it is", pathmap.Base(m.DstStash))
+}
+
 // Apply performs the planned moves.
 //
 // A sidecar whose destination already exists is skipped rather than
@@ -302,6 +316,10 @@ func (mv *Mover) Apply(ctx context.Context, moves []PlannedMove) Result {
 			// co-owner named here is still in the directory, so the file
 			// stays where it is for whichever of them does not move.
 			res.Skipped = append(res.Skipped, Skip{Move: m, Reason: fmt.Sprintf("shared with %s: stays with the copy that stays", m.Shared)})
+			continue
+		}
+		if mv.CannotFollow(m) {
+			res.Skipped = append(res.Skipped, Skip{Move: m, Reason: cannotFollowReason(m)})
 			continue
 		}
 		exists, err := mv.fs.Exists(ctx, m.DstLocal)
@@ -343,12 +361,15 @@ type Retirement struct {
 	// co-owning video still in the directory, so this video being deleted is
 	// not grounds to move or delete a file another live video still needs.
 	Shared []PlannedMove
+	// Left holds a sidecar the survivor lacks that could only follow it
+	// renamed, on a backend that cannot rename (CannotFollow).
+	Left   []PlannedMove
 	Failed []Failure
 }
 
 // Total returns how many sidecars the retirement accounts for.
 func (r Retirement) Total() int {
-	return len(r.Rescued) + len(r.Deleted) + len(r.Shared) + len(r.Failed)
+	return len(r.Rescued) + len(r.Deleted) + len(r.Shared) + len(r.Left) + len(r.Failed)
 }
 
 // DestinationExists reports whether the survivor already holds the caption a
@@ -403,6 +424,10 @@ func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
 				r.Failed = append(r.Failed, Failure{Move: m, Err: err})
 				r.Deleted = r.Deleted[:len(r.Deleted)-1]
 			}
+			continue
+		}
+		if mv.CannotFollow(m) {
+			r.Left = append(r.Left, m)
 			continue
 		}
 		switch err := vfs.Move(ctx, mv.src, mv.fs, m.SrcLocal, m.DstLocal); {
