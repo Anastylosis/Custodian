@@ -97,6 +97,10 @@ type GroupFilter struct {
 	AppliedBefore time.Time
 }
 
+// ErrSettledGroup refuses a verdict change on a group apply or prune acted on:
+// its keeper and steps are what prune and undo read.
+var ErrSettledGroup = errors.New("ledger: group was acted on; undo it first")
+
 // terminalVerdictList is the SQL literal set of verdicts a scan must leave
 // alone: `apply` writes quarantined and `prune` writes reclaimed, and both
 // sit outside the scan's authority.
@@ -673,6 +677,14 @@ func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason s
 		return fmt.Errorf("ledger: beginning UpdateVerdict transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var prior string
+	if err := tx.QueryRowContext(ctx, `SELECT verdict FROM candidate_group WHERE signature = ?`, signature).Scan(&prior); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("ledger: reading verdict of %s: %w", signature, err)
+	}
+	if prior == VerdictQuarantined || prior == VerdictReclaimed {
+		return fmt.Errorf("%w: %s is %s", ErrSettledGroup, signature, prior)
+	}
 
 	stale, err := staleUnderUpdate(ctx, tx, signature, verdict, evidence)
 	if err != nil {

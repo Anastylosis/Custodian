@@ -832,6 +832,10 @@ custodian groups confirm 0039ef80a339 --reason "same runtime, 9x size gap"
 custodian groups restore 00558d6a4f3a
 ```
 
+`dismiss` and `confirm` refuse a group `apply` has quarantined: run
+`custodian undo <signature>` first, then rule on it. A reclaimed group has
+nothing left to rule on.
+
 `dismiss` records the decision against the group's **file hashes**, not its
 scene ids — scene ids die on a merge and change on a rescan, so a decision
 keyed on one would not survive the thing it was made about. Every `scan`

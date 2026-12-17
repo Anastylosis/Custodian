@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -355,5 +356,37 @@ func TestDecisionCommandsReportLedgerFailures(t *testing.T) {
 	}
 	if _, err := dismissGroup(ctx, l, g, "why"); err == nil {
 		t.Error("dismissGroup should fail when the verdict cannot be written")
+	}
+}
+
+// A quarantined group's keeper and steps are what prune and undo read; a ruling
+// on it must wait for undo, and leaves no decision behind.
+func TestRulingsRefuseAQuarantinedGroup(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	seedDecisionGroups(t, l)
+	if err := l.SetChoice(ctx, "h1+h2", "1", []string{"2"}, []ledger.Step{{Rule: "tier", Outcome: "1 wins"}}); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+	if err := l.SetOutcome(ctx, "h1+h2", ledger.VerdictQuarantined, 1); err != nil {
+		t.Fatalf("SetOutcome: %v", err)
+	}
+	g := mustGroup(t, l, "h1+h2")
+
+	if _, err := dismissGroup(ctx, l, g, "not the same"); err == nil || !strings.Contains(err.Error(), "custodian undo") {
+		t.Errorf("dismissGroup error = %v, want a refusal naming undo", err)
+	}
+	if err := confirmGroup(ctx, l, g, "same"); err == nil || !strings.Contains(err.Error(), "custodian undo") {
+		t.Errorf("confirmGroup error = %v, want a refusal naming undo", err)
+	}
+	if _, ok, err := l.GetDecision(ctx, "h1+h2"); err != nil || ok {
+		t.Errorf("GetDecision = %v, %v; want no decision recorded", ok, err)
+	}
+	if err := l.UpdateVerdict(ctx, "h1+h2", ledger.VerdictDismissed, "", nil); !errors.Is(err, ledger.ErrSettledGroup) {
+		t.Errorf("UpdateVerdict error = %v, want ErrSettledGroup", err)
+	}
+	after := mustGroup(t, l, "h1+h2")
+	if after.Verdict != ledger.VerdictQuarantined || after.Keeper != "1" || len(after.Steps) == 0 {
+		t.Errorf("group = %+v, want it still quarantined with its keeper and steps", after)
 	}
 }

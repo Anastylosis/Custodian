@@ -133,6 +133,9 @@ func runConfirm(cmd *cobra.Command, args []string) error {
 // group the ledger already says no to. A dismissal of g itself is not in the
 // way: confirming is how the operator changes their mind about it.
 func confirmGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) error {
+	if err := refuseSettled(g); err != nil {
+		return err
+	}
 	if len(g.SceneIDs) < 2 {
 		return fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
 			shortSignature(g.Signature), len(g.SceneIDs))
@@ -153,6 +156,18 @@ func confirmGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason 
 		return err
 	}
 	return l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil)
+}
+
+// refuseSettled stops a ruling on a group apply or prune acted on, before any
+// decision is recorded.
+func refuseSettled(g ledger.Group) error {
+	switch g.Verdict {
+	case ledger.VerdictQuarantined:
+		return fmt.Errorf("%s is quarantined — `custodian undo %s` first, then rule on it", shortSignature(g.Signature), g.Signature)
+	case ledger.VerdictReclaimed:
+		return fmt.Errorf("%s was reclaimed by prune — its losers are gone and there is nothing to rule on", shortSignature(g.Signature))
+	}
+	return nil
 }
 
 // decisionNote is a decision's reason as the operator gave it.
@@ -210,6 +225,9 @@ func runDismiss(cmd *cobra.Command, args []string) error {
 // overlap, so the pair just ruled apart can be sitting in a second group
 // under another signature, `certain`. It reports how many of those it moved.
 func dismissGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) (int, error) {
+	if err := refuseSettled(g); err != nil {
+		return 0, err
+	}
 	if err := l.PutDecision(ctx, ledger.Decision{
 		Key:       g.Signature,
 		Kind:      "not_duplicate",
