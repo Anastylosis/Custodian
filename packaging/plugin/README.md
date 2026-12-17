@@ -27,8 +27,10 @@ everything it does not have to allow:
 3. **No escaping through symlinks.** Symlinks are resolved before the root
    check, so a link inside the library that points outside it leads nowhere;
    a path outside the library is refused even if a link there points in; and
-   an operation whose target is itself a symlink is refused. (A library path
-   that is itself a symlink is fine, as are links that stay inside.)
+   an operation whose target is itself a symlink is refused, except that
+   `readdir` and `exists` accept a link to a folder inside the library, which
+   is how Stash reports videos in a linked folder. (A library path that is
+   itself a symlink is fine, as are links that stay inside.)
 4. **Only subtitle sidecars.** `rename`, `remove`, `read` and `write` act only
    on regular files ending in `srt`, `ass`, `ssa`, `vtt`, `sub`, `idx` or
    `smi` (any case), plus custodian's own `<sidecar>.sj-partial` temporary.

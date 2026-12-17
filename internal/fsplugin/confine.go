@@ -115,7 +115,11 @@ func realPath(p string) (string, error) {
 // resolved check stops a link inside the library from leading out of it; the
 // written check stops a path outside the library from being let in merely
 // because a link somewhere happens to point inside.
-func (h *Handler) confine(ctx context.Context, p string) (target, error) {
+//
+// linkedDir admits a final symlink that resolves to a directory, for the
+// read-only listing ops: Stash follows a linked folder and reports videos
+// through it. A link to a file is still refused; a link is not a caption.
+func (h *Handler) confine(ctx context.Context, p string, linkedDir bool) (target, error) {
 	if err := checkShape(p); err != nil {
 		return target{}, err
 	}
@@ -153,11 +157,14 @@ func (h *Handler) confine(ctx context.Context, p string) (target, error) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			// A root is exempt: the operator pointed Stash at it, link or
 			// not. What it leads to is then what is there.
-			if !isRoot {
+			if !isRoot && !linkedDir {
 				return target{}, fail(CodeForbidden, "path %q is a symlink", p)
 			}
 			if info, err = os.Stat(p); err != nil {
 				return target{}, ioFail(err, "stat %q", p)
+			}
+			if !isRoot && !info.IsDir() {
+				return target{}, fail(CodeForbidden, "path %q is a symlink", p)
 			}
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -211,7 +218,7 @@ func (h *Handler) confineSidecar(ctx context.Context, p string) (target, error) 
 	if !h.sidecarName(p) {
 		return target{}, fail(CodeForbidden, "path %q is not a subtitle sidecar", p)
 	}
-	t, err := h.confine(ctx, p)
+	t, err := h.confine(ctx, p, false)
 	if err != nil {
 		return target{}, err
 	}

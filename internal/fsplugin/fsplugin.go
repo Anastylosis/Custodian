@@ -223,7 +223,7 @@ func argPath(args map[string]any, key string) string {
 // listing, as the vfs contract asks: callers treat "no directory" and "nothing
 // here" identically.
 func (h *Handler) readDir(ctx context.Context, p string) (Response, error) {
-	t, err := h.confine(ctx, p)
+	t, err := h.confine(ctx, p, true)
 	if err != nil {
 		return Response{}, err
 	}
@@ -257,7 +257,7 @@ func (h *Handler) readDir(ctx context.Context, p string) (Response, error) {
 // than reported: "the survivor already has this caption" is a claim prune
 // deletes files on, and a link is not a caption.
 func (h *Handler) exists(ctx context.Context, p string) (Response, error) {
-	t, err := h.confine(ctx, p)
+	t, err := h.confine(ctx, p, true)
 	if err != nil {
 		return Response{}, err
 	}
@@ -266,7 +266,7 @@ func (h *Handler) exists(ctx context.Context, p string) (Response, error) {
 
 // mkdirAll creates a directory, and any missing parents, under a root.
 func (h *Handler) mkdirAll(ctx context.Context, p string) (Response, error) {
-	t, err := h.confine(ctx, p)
+	t, err := h.confine(ctx, p, false)
 	if err != nil {
 		return Response{}, err
 	}

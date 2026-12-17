@@ -416,6 +416,18 @@ func TestRule3_LinksThatStayInsideAreAllowed(t *testing.T) {
 	if r.Content != b64("body") {
 		t.Errorf("content = %q", r.Content)
 	}
+	// A linked folder is where Stash reports videos; listing it must work.
+	if r := l.do(map[string]any{"op": "readdir", "path": l.in("alias")}); !r.OK || len(r.Entries) != 1 {
+		t.Errorf("readdir of a linked folder = %+v, want its one entry", r)
+	}
+	wantOK(t, l.do(map[string]any{"op": "exists", "path": l.in("alias")}))
+	// A link to a file is still not a caption, nor a place to create folders.
+	symlink(t, l.in("pool", "clip.en.srt"), l.in("link.en.srt"))
+	wantCode(t, l.do(map[string]any{"op": "exists", "path": l.in("link.en.srt")}), CodeForbidden)
+	wantCode(t, l.do(map[string]any{"op": "mkdirall", "path": l.in("alias")}), CodeForbidden)
+	outside := t.TempDir()
+	symlink(t, outside, l.in("out"))
+	wantCode(t, l.do(map[string]any{"op": "readdir", "path": l.in("out")}), CodeForbidden)
 
 	linkedRoot := filepath.Join(filepath.Dir(l.root), "linked-root")
 	symlink(t, l.root, linkedRoot)
