@@ -206,6 +206,71 @@ func (l *Ledger) ScenesNeedingCanonical(ctx context.Context, verdict string) ([]
 	return out, rows.Err()
 }
 
+// ScenesHoldingUntrustedCanonical lists scenes of open groups, any verdict,
+// holding a row Canonicals would not return: their group may have stood on it.
+func (l *Ledger) ScenesHoldingUntrustedCanonical(ctx context.Context) ([]string, error) {
+	rows, err := l.db.QueryContext(ctx, `
+		SELECT DISTINCT cs.scene_id
+		FROM candidate_scene cs
+		JOIN candidate_group g ON g.signature = cs.signature AND g.gone_run IS NULL
+		WHERE g.verdict NOT IN ('`+VerdictDismissed+`', `+terminalVerdictList+`)
+		  AND EXISTS (SELECT 1 FROM canonical c WHERE c.scene_id = cs.scene_id AND NOT `+canonicalTrusted+`)
+		ORDER BY cs.scene_id`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying scenes holding untrusted canonicals: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ledger: scanning scene id holding untrusted canonical: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ScenesAwaitingCanonical lists every scene holding a row canon has yet to refetch.
+func (l *Ledger) ScenesAwaitingCanonical(ctx context.Context) (map[string]bool, error) {
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT DISTINCT scene_id FROM canonical c WHERE NOT `+canonicalTrusted)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying scenes awaiting a canonical: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ledger: scanning scene awaiting a canonical: %w", err)
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// DeleteUntrustedCanonicals removes the scenes' rows Canonicals would not
+// return; only safe once every configured source has answered for them.
+func (l *Ledger) DeleteUntrustedCanonicals(ctx context.Context, sceneIDs []string) (int, error) {
+	if len(sceneIDs) == 0 {
+		return 0, nil
+	}
+	placeholders, ids := inClause(sceneIDs)
+	res, err := l.db.ExecContext(ctx, fmt.Sprintf(
+		`DELETE FROM canonical AS c WHERE scene_id IN (%s) AND NOT `+canonicalTrusted, placeholders), ids...)
+	if err != nil {
+		return 0, fmt.Errorf("ledger: deleting untrusted canonicals: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("ledger: counting deleted untrusted canonicals: %w", err)
+	}
+	return int(n), nil
+}
+
 // StashIDRef is one stash-box link on a SceneRef.
 type StashIDRef struct {
 	Endpoint string

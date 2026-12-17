@@ -49,6 +49,8 @@ type Options struct {
 	// predates lookup keys), so a runtime or release date the source has
 	// since corrected goes unnoticed.
 	Refresh bool
+	// Complete: sources is the whole configured set, so leftover untrusted rows may be retired.
+	Complete bool
 }
 
 // SourceReport is one source's tally from a Fetch run.
@@ -66,6 +68,8 @@ type SourceReport struct {
 // Report is what Fetch found, one entry per source it ran.
 type Report struct {
 	Sources []SourceReport
+	// Retired counts untrusted rows under a source no longer configured.
+	Retired int
 }
 
 // Summary is the one-line form recorded as the canon run's notes.
@@ -92,14 +96,18 @@ func (r Report) String() string {
 		fmt.Fprintf(&b, "  %-12s looked up %d, matched %d, unmatched %d, ambiguous %d, removed %d\n",
 			s.Source+":", s.LookedUp, s.Matched, s.Unmatched, s.Ambiguous, s.Removed)
 	}
+	if r.Retired > 0 {
+		fmt.Fprintf(&b, "  retired %d answer(s) filed under a source no longer configured\n", r.Retired)
+	}
 	return b.String()
 }
 
 // Fetch finds the scenes needing a canonical (belonging to a live group
-// with one of opts.Verdicts, default `conflicted`, and either carrying no
-// canonical row the ledger will still read back or carrying one it will
-// not), asks every source for them, stores what each source found, and
-// removes that source's earlier row for a scene it no longer matches. Sources run in order; a scene already matched by an
+// with one of opts.Verdicts, default `conflicted`, and carrying no canonical
+// row the ledger will still read back, or belonging to any group open to
+// judgement and carrying a row it will not), asks every source for them,
+// stores what each source found, and removes that source's earlier row for a
+// scene it no longer matches. Sources run in order; a scene already matched by an
 // earlier source is still offered to later ones, since a stash-box match
 // and an FSS match are different rows (source, origin) and
 // evidence.Rejudge is what decides whether they agree.
@@ -117,6 +125,18 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 			scenesFor = l.ScenesInLiveGroups
 		}
 		ids, err := scenesFor(ctx, v)
+		if err != nil {
+			return Report{}, fmt.Errorf("canonical: %w", err)
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				sceneIDs = append(sceneIDs, id)
+			}
+		}
+	}
+	if !opts.Refresh {
+		ids, err := l.ScenesHoldingUntrustedCanonical(ctx)
 		if err != nil {
 			return Report{}, fmt.Errorf("canonical: %w", err)
 		}
@@ -187,6 +207,13 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 			return rep, fmt.Errorf("canonical: %w", err)
 		}
 		rep.Sources = append(rep.Sources, sr)
+	}
+
+	if opts.Complete {
+		rep.Retired, err = l.DeleteUntrustedCanonicals(ctx, sceneIDs)
+		if err != nil {
+			return rep, fmt.Errorf("canonical: %w", err)
+		}
 	}
 
 	if err := l.FinishRun(ctx, runID, ledger.RunSummary{Notes: rep.Summary()}); err != nil {

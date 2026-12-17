@@ -35,9 +35,11 @@ A stored duration is usable only while it can be tied to the scene as it is
 now: a stash-box answer to the stash_id the scene still carries on that
 endpoint, an FSS answer to the scene's current title and date. Correct a
 stash_id in Stash and sync, and the old answer stops counting and canon asks
-again. Answers stored before custodian recorded this are asked for again too.
+again. A scene holding an answer that no longer counts, including one stored
+before custodian recorded this, is asked about whatever its group's verdict.
 When a source has no match for a scene it is asked about, its earlier answer
-for that scene is removed.
+for that scene is removed; when every configured source has answered, an
+answer filed under a source no longer configured is retired.
 
 Rejected groups are looked up because a rejection for a stash_id conflict is
 the one verdict the endpoint itself can overturn: "custodian rejudge" reads
@@ -67,7 +69,7 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	sources, err := buildCanonSources(ctx, cfg, client)
+	sources, complete, err := buildCanonSources(ctx, cfg, client)
 	if err != nil {
 		return err
 	}
@@ -79,6 +81,7 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 		Verdicts: splitVerdicts(flagCanonVerdict),
 		Limit:    flagCanonLimit,
 		Refresh:  flagCanonRefresh,
+		Complete: complete,
 	})
 	fmt.Fprint(cmd.OutOrStdout(), rep.String())
 	return err
@@ -99,28 +102,31 @@ func splitVerdicts(s string) []string {
 // buildCanonSources resolves --source into the canonical.Source(s) to run.
 // An explicit --source picks exactly one and fails if it can't be
 // configured; an empty --source runs every source that a flag or the
-// config makes available, silently skipping the rest.
-func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Client) ([]canonical.Source, error) {
+// config makes available, silently skipping the rest. complete: the
+// configured set ran as configured.
+func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Client) (sources []canonical.Source, complete bool, err error) {
 	switch flagCanonSource {
 	case "stash-box":
 		src, err := stashBoxSource(ctx, cfg, client)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return []canonical.Source{src}, nil
+		return []canonical.Source{src}, false, nil
 	case "fss":
-		return []canonical.Source{fssSource(cfg)}, nil
+		return []canonical.Source{fssSource(cfg)}, false, nil
 	case "":
-		var sources []canonical.Source
+		complete = flagCanonEndpoint == "" && flagCanonFSSDB == "" && flagCanonFSSJSON == ""
 		if src, err := stashBoxSource(ctx, cfg, client); err == nil {
 			sources = append(sources, src)
+		} else {
+			complete = false
 		}
 		if fss := fssSource(cfg); fss.DBPath != "" || fss.JSONDir != "" {
 			sources = append(sources, fss)
 		}
-		return sources, nil
+		return sources, complete, nil
 	default:
-		return nil, fmt.Errorf("canon: --source must be stash-box or fss, got %q", flagCanonSource)
+		return nil, false, fmt.Errorf("canon: --source must be stash-box or fss, got %q", flagCanonSource)
 	}
 }
 

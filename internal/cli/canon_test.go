@@ -45,7 +45,7 @@ func TestBuildCanonSourcesExplicitFSS(t *testing.T) {
 	flagCanonSource = "fss"
 	flagCanonFSSDB = "/data/fss.db"
 
-	sources, err := buildCanonSources(context.Background(), &config.Config{}, nil)
+	sources, _, err := buildCanonSources(context.Background(), &config.Config{}, nil)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestBuildCanonSourcesExplicitStashBoxUsesEndpointFlag(t *testing.T) {
 
 	// client is never dialled: the endpoint came from the flag, not from
 	// StashBoxes().
-	sources, err := buildCanonSources(context.Background(), &config.Config{}, nil)
+	sources, _, err := buildCanonSources(context.Background(), &config.Config{}, nil)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestBuildCanonSourcesStashBoxFallsBackToConfigEndpoint(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Sources.StashBoxEndpoint = "https://configured.test/graphql"
 
-	sources, err := buildCanonSources(context.Background(), cfg, nil)
+	sources, _, err := buildCanonSources(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestBuildCanonSourcesStashBoxRequiresEndpointWhenServerHasSeveral(t *testin
 	flagCanonSource = "stash-box"
 	client := stashBoxesServer(t, "https://a.test/graphql", "https://b.test/graphql")
 
-	if _, err := buildCanonSources(context.Background(), &config.Config{}, client); err == nil {
+	if _, _, err := buildCanonSources(context.Background(), &config.Config{}, client); err == nil {
 		t.Fatal("buildCanonSources should fail when no endpoint is given and the server has more than one stash-box")
 	}
 }
@@ -100,7 +100,7 @@ func TestBuildCanonSourcesStashBoxDefaultsToTheOnlyOne(t *testing.T) {
 	flagCanonSource = "stash-box"
 	client := stashBoxesServer(t, "https://only.test/graphql")
 
-	sources, err := buildCanonSources(context.Background(), &config.Config{}, client)
+	sources, _, err := buildCanonSources(context.Background(), &config.Config{}, client)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
@@ -115,12 +115,50 @@ func TestBuildCanonSourcesDefaultRunsEveryConfiguredSource(t *testing.T) {
 	cfg.Sources.StashBoxEndpoint = "https://sb.test/graphql"
 	cfg.Sources.FSS.DB = "/data/fss.db"
 
-	sources, err := buildCanonSources(context.Background(), cfg, nil)
+	sources, complete, err := buildCanonSources(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
 	if len(sources) != 2 {
 		t.Fatalf("sources = %+v, want both stash-box and fss", sources)
+	}
+	if !complete {
+		t.Error("complete = false, want true: every configured source runs")
+	}
+}
+
+func TestBuildCanonSourcesIsCompleteOnlyForTheConfiguredSet(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Sources.StashBoxEndpoint = "https://sb.test/graphql"
+	cfg.Sources.FSS.DB = "/data/fss.db"
+	for _, tc := range []struct {
+		name string
+		set  func()
+	}{
+		{"explicit source", func() { flagCanonSource = "fss" }},
+		{"endpoint flag", func() { flagCanonEndpoint = "https://other.test/graphql" }},
+		{"fss json flag", func() { flagCanonFSSJSON = "/elsewhere" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCanonFlags()
+			tc.set()
+			_, complete, err := buildCanonSources(context.Background(), cfg, nil)
+			if err != nil {
+				t.Fatalf("buildCanonSources: %v", err)
+			}
+			if complete {
+				t.Error("complete = true, want false")
+			}
+		})
+	}
+
+	resetCanonFlags()
+	_, complete, err := buildCanonSources(context.Background(), &config.Config{}, stashBoxesServer(t))
+	if err != nil {
+		t.Fatalf("buildCanonSources: %v", err)
+	}
+	if complete {
+		t.Error("complete = true with no stash-box reachable, want false")
 	}
 }
 
@@ -130,7 +168,7 @@ func TestBuildCanonSourcesDefaultSkipsUnconfiguredOnes(t *testing.T) {
 	// stashBoxSource errors, and the default branch swallows that error
 	// rather than failing the whole command.
 	client := stashBoxesServer(t)
-	sources, err := buildCanonSources(context.Background(), &config.Config{}, client)
+	sources, _, err := buildCanonSources(context.Background(), &config.Config{}, client)
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
@@ -148,7 +186,7 @@ func TestStashBoxSourcePropagatesClientError(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := stash.NewClient(srv.URL)
 
-	if _, err := buildCanonSources(context.Background(), &config.Config{}, client); err == nil {
+	if _, _, err := buildCanonSources(context.Background(), &config.Config{}, client); err == nil {
 		t.Fatal("buildCanonSources should propagate the client error from StashBoxes")
 	}
 }
@@ -156,7 +194,7 @@ func TestStashBoxSourcePropagatesClientError(t *testing.T) {
 func TestBuildCanonSourcesUnknownSourceErrors(t *testing.T) {
 	resetCanonFlags()
 	flagCanonSource = "bogus"
-	if _, err := buildCanonSources(context.Background(), &config.Config{}, nil); err == nil {
+	if _, _, err := buildCanonSources(context.Background(), &config.Config{}, nil); err == nil {
 		t.Fatal("buildCanonSources should reject an unknown --source")
 	}
 }

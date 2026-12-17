@@ -263,11 +263,27 @@ said about the scene before is removed (`removed N` in the report): an entry
 that was withdrawn, or a link you deleted, should not leave its runtime
 behind. `--refresh` extends the question to scenes whose answers still look
 fine, which is how a runtime the stash-box has since corrected gets noticed.
-Other sources' and other endpoints' answers are never touched.
+Another source's answer is never touched while it still describes the scene.
+One that no longer does, filed under an endpoint or catalogue path you have
+since removed from the config, is retired (`retired N` in the report) by a
+plain `canon` that ran every configured source, unchanged by flags.
 
 Answers stored by a custodian from before this rule carry no such record.
-They are treated as unknown, not trusted: after upgrading, `rejudge` does
-nothing until a plain `custodian canon` has fetched them again.
+They are treated as unknown, not trusted. After upgrading, `scan` and
+`rejudge` send every `partial` and `mistag` group back to review and clear its
+plan, and `scan` holds a group that would be `certain` on durations alone as
+`conflicted` while one of its scenes still has such an answer. A plain
+`canon` asks again for every scene holding one, whatever its group's verdict.
+The order is:
+
+```
+custodian canon
+custodian rejudge
+custodian plan
+```
+
+To see how many answers are waiting, on the ledger:
+`SELECT COUNT(*) FROM canonical WHERE lookup_key = ''`.
 
 ```
 canon

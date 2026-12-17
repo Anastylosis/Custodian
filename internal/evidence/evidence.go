@@ -274,6 +274,15 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		genSummaries[gen.Name()] = gs
 	}
 
+	stored, err := l.LiveVerdicts(ctx)
+	if err != nil {
+		return Summary{}, fmt.Errorf("evidence: reading stored verdicts: %w", err)
+	}
+	awaiting, err := l.ScenesAwaitingCanonical(ctx)
+	if err != nil {
+		return Summary{}, fmt.Errorf("evidence: %w", err)
+	}
+
 	groups := make([]Group, 0, len(order))
 	var settledCount int
 	for _, sig := range order {
@@ -289,7 +298,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if err := applyDecision(ctx, l, &groups[i]); err != nil {
 			return Summary{}, err
 		}
-		if err := p.judgeCanonical(ctx, l, &groups[i]); err != nil {
+		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], awaiting); err != nil {
 			return Summary{}, err
 		}
 	}
@@ -337,7 +346,10 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 // fetched by title says nothing about whether two such scenes are one. A
 // group the operator confirmed is `certain` by now and is judged like any
 // other; a `rejected` one must have its conflict settled first.
-func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group) error {
+//
+// Without usable canonicals the duration-only verdict can be `certain` for a
+// cut, so a stored partial/mistag, or a group awaiting a refetch, goes to review.
+func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict string, awaiting map[string]bool) error {
 	switch g.Verdict {
 	case Certain, Conflicted, Rejected:
 	default:
@@ -347,13 +359,34 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group) 
 	if err != nil {
 		return err
 	}
-	if j.State != canonJudged {
+	switch j.State {
+	case canonJudged:
+	case canonMissing, canonUnresolved, canonSingleScene:
+		if derivedVerdict(storedVerdict) {
+			g.Verdict, g.Reason, _ = revert(storedVerdict, *g, g.Verdict)
+			return nil
+		}
+		if g.Verdict == Certain && anyScene(g.SceneIDs, awaiting) {
+			g.Verdict = Conflicted
+			g.Reason = "a canonical runtime is waiting to be fetched again; run `custodian canon`, then `custodian rejudge`"
+		}
+		return nil
+	default:
 		return nil
 	}
 	g.Reason = standingReason(*g, j.Verdict, j.Reason)
 	g.Verdict = j.Verdict
 	g.Evidence = append(g.Evidence, j.Evidence...)
 	return nil
+}
+
+func anyScene(ids []string, set map[string]bool) bool {
+	for _, id := range ids {
+		if set[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeGroup folds g into index by signature: a first sighting is copied in

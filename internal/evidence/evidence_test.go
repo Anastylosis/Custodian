@@ -3,6 +3,7 @@ package evidence
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -607,6 +608,50 @@ func TestRunJudgesAGroupAgainstItsCanonicalsTheWayRejudgeDoes(t *testing.T) {
 	}
 	if !strings.Contains(last.Notes, "partial 1") {
 		t.Errorf("last run Notes = %q, want the partial counted", last.Notes)
+	}
+}
+
+// Keyless canonicals must not let scan turn a partial group certain.
+func TestRunSendsAGroupWhoseCanonicalsStoppedCountingToReview(t *testing.T) {
+	for _, rejudgeFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rejudge first %v", rejudgeFirst), func(t *testing.T) {
+			ctx := context.Background()
+			l := newTestLedger(t)
+			sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+			seedScenes(t, l, []stash.Scene{
+				fixtureScene("1", 6000, 1_000_000, "h1", sid),
+				fixtureScene("2", 5895, 4_000_000, "h2", sid),
+			})
+			putCanonical(t, l, "1", "stash-box", "https://sb", 6000)
+			putCanonical(t, l, "2", "stash-box", "https://sb", 6000)
+			policy := Policy{Tolerance: DefaultTolerance, Trimmed: DefaultTrimmed}
+			if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, policy); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			if _, err := l.DB().ExecContext(ctx, `UPDATE canonical SET lookup_key = ''`); err != nil {
+				t.Fatalf("blanking lookup keys: %v", err)
+			}
+			if rejudgeFirst {
+				if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+					t.Fatalf("Rejudge: %v", err)
+				}
+			}
+			summary, err := Run(ctx, l, []Generator{StashIDGenerator{}}, policy)
+			if err != nil {
+				t.Fatalf("Run after upgrade: %v", err)
+			}
+			if summary.Certain != 0 || summary.Conflicted != 1 {
+				t.Fatalf("summary = %+v, want the group conflicted, not certain", summary)
+			}
+			groups, err := l.Groups(ctx, ledger.GroupFilter{})
+			if err != nil || len(groups) != 1 {
+				t.Fatalf("Groups = %+v, %v", groups, err)
+			}
+			if !strings.Contains(groups[0].Reason, "custodian canon") {
+				t.Errorf("reason = %q, want it to point at canon", groups[0].Reason)
+			}
+		})
 	}
 }
 

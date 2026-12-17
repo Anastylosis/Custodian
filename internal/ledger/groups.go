@@ -445,6 +445,25 @@ func (l *Ledger) ExistingSignatures(ctx context.Context) (map[string]bool, error
 	return out, rows.Err()
 }
 
+// LiveVerdicts maps every live group's signature to its stored verdict.
+func (l *Ledger) LiveVerdicts(ctx context.Context) (map[string]string, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT signature, verdict FROM candidate_group WHERE gone_run IS NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying live verdicts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]string{}
+	for rows.Next() {
+		var sig, v string
+		if err := rows.Scan(&sig, &v); err != nil {
+			return nil, fmt.Errorf("ledger: scanning live verdict: %w", err)
+		}
+		out[sig] = v
+	}
+	return out, rows.Err()
+}
+
 // Groups returns candidate groups matching filter, each with its scenes and
 // evidence populated.
 func (l *Ledger) Groups(ctx context.Context, filter GroupFilter) ([]Group, error) {

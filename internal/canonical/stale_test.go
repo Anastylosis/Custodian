@@ -2,6 +2,7 @@ package canonical
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -251,5 +252,54 @@ func TestFSSRowsAreKeyedToTheScenesTitleAndDate(t *testing.T) {
 	}
 	if rep.Sources[0].LookedUp != 1 || rep.Sources[0].Matched != 0 || rep.Sources[0].Removed != 1 {
 		t.Errorf("SourceReport = %+v, want the retitled scene looked up, unmatched, and its old row removed", rep.Sources[0])
+	}
+}
+
+func TestFetchAsksAgainForKeylessRowsAndRetiresUnconfiguredOnes(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("complete %v", complete), func(t *testing.T) {
+			ctx := context.Background()
+			l := newTestLedger(t)
+			seedConflictedGroup(t, l, "sig-1",
+				fixtureScene("1", "Scene One", "2024-01-01"),
+				fixtureScene("2", "Scene Two", "2024-01-02"))
+			if _, err := l.DB().ExecContext(ctx, `UPDATE candidate_group SET verdict = 'partial'`); err != nil {
+				t.Fatalf("marking the group partial: %v", err)
+			}
+			for _, id := range []string{"1", "2"} {
+				if _, err := l.DB().ExecContext(ctx,
+					`INSERT INTO canonical(scene_id, source, origin, duration, title, matched_by, lookup_key, fetched_run)
+					 VALUES(?, 'fss', 'DIR', 600, '', 'title', '', 0)`, id); err != nil {
+					t.Fatalf("seeding a keyless row: %v", err)
+				}
+			}
+
+			src := &fakeSource{name: "fss", origin: "DB;DIR", canonical: map[string]ledger.Canonical{"1": {Duration: 600}, "2": {Duration: 600}}}
+			for run := 1; run <= 2; run++ {
+				src.asked = nil
+				rep, err := Fetch(ctx, l, []Source{src}, Options{
+					Verdicts: []string{ledger.VerdictConflicted, ledger.VerdictRejected},
+					Complete: complete,
+				})
+				if err != nil {
+					t.Fatalf("Fetch %d: %v", run, err)
+				}
+				wantAsked := run == 1 || !complete
+				if got := len(src.asked) == 1; got != wantAsked {
+					t.Errorf("run %d: asked = %v, want asked %v", run, src.asked, wantAsked)
+				}
+				if run == 1 && complete && rep.Retired != 2 {
+					t.Errorf("run 1: Retired = %d, want 2", rep.Retired)
+				}
+			}
+
+			var stale int
+			if err := l.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM canonical WHERE origin = 'DIR'`).Scan(&stale); err != nil {
+				t.Fatalf("counting stale rows: %v", err)
+			}
+			if want := map[bool]int{false: 2, true: 0}[complete]; stale != want {
+				t.Errorf("rows under the old origin = %d, want %d", stale, want)
+			}
+		})
 	}
 }

@@ -120,7 +120,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 			if !derivedVerdict(g.Verdict) {
 				continue
 			}
-			newVerdict, reason, evs = revert(g, base)
+			newVerdict, reason, evs = revert(g.Verdict, g, base)
 			sum.Reverted++
 		}
 
@@ -201,12 +201,12 @@ func scanVerdict(ctx context.Context, l *ledger.Ledger, g ledger.Group) (string,
 // partial group's complete copies out of those rows, and `apply` acts on
 // `partial` by default, so leaving either behind keeps a quarantine
 // plannable on an answer custodian has itself stopped trusting.
-func revert(g ledger.Group, base string) (verdict, reason string, evs []Evidence) {
+func revert(was string, g ledger.Group, base string) (verdict, reason string, evs []Evidence) {
 	if base == Rejected {
 		detail, _ := stashIDConflictReason(&g)
 		return Rejected, detail, nil
 	}
-	return Conflicted, "canonical runtime no longer on file for every scene — was " + g.Verdict + "; run `custodian scan`", nil
+	return Conflicted, "canonical runtime no longer on file for every scene — was " + was + "; run `custodian canon`, then `custodian rejudge`", nil
 }
 
 // standingReason keeps the reason a group already has when a canonical
