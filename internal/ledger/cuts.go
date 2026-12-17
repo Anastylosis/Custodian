@@ -248,38 +248,24 @@ func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
 // current one in one transaction, keeping every mark it held as a carried-over
 // mark (no source, origin or accuser), which no answer lifts.
 func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
+	// Read without a lock first: a current table, the usual case, needs no
+	// write, so a read-only copy opens and a reader never waits on a writer.
+	if current, _, err := cutTableShape(ctx, l.db); err != nil || current {
+		return false, err
+	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// The write lock before the shape is read: a second process upgrading at
-	// once waits, then finds the table already rebuilt.
+	// The write lock before the shape is read again: a second process
+	// upgrading at once waits, then finds the table already rebuilt.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM cut_suspect WHERE 0`); err != nil {
 		return false, fmt.Errorf("ledger: locking cut_suspect: %w", err)
 	}
-	cols := map[string]bool{}
-	pk := 0
-	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
-	if err != nil {
-		return false, fmt.Errorf("ledger: reading cut_suspect: %w", err)
-	}
-	for rows.Next() {
-		var cid, notnull, pkPos int
-		var name, typ string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pkPos); err != nil {
-			_ = rows.Close()
-			return false, err
-		}
-		cols[name] = true
-		if pkPos > 0 {
-			pk++
-		}
-	}
-	_ = rows.Close()
-	if pk == 5 && cols["accuser"] {
-		return false, nil
+	current, cols, err := cutTableShape(ctx, tx)
+	if err != nil || current {
+		return false, err
 	}
 	detail := "'carried over from an earlier build'"
 	if cols["detail"] {
@@ -300,6 +286,34 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, tx.Commit()
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// cutTableShape reports whether cut_suspect has the current key, and its columns.
+func cutTableShape(ctx context.Context, q querier) (bool, map[string]bool, error) {
+	cols := map[string]bool{}
+	pk := 0
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
+	if err != nil {
+		return false, nil, fmt.Errorf("ledger: reading cut_suspect: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, notnull, pkPos int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pkPos); err != nil {
+			return false, nil, err
+		}
+		cols[name] = true
+		if pkPos > 0 {
+			pk++
+		}
+	}
+	return pk == 5 && cols["accuser"], cols, rows.Err()
 }
 
 // CompleteFor reports whether the operator marked the file with this oshash

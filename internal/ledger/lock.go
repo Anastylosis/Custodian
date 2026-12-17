@@ -29,6 +29,11 @@ func Lock(path string) (func(), error) {
 }
 
 func followLinks(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	// The target does not exist yet: follow the links by hand, each relative
+	// one from the real folder it sits in, as the kernel does.
 	for range 40 {
 		fi, err := os.Lstat(path)
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -39,7 +44,11 @@ func followLinks(path string) string {
 			break
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
+			dir := filepath.Dir(path)
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = resolved
+			}
+			target = filepath.Join(dir, target)
 		}
 		path = target
 	}

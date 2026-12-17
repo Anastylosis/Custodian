@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
-	"github.com/Anastylosis/Custodian/internal/fsplugin"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
@@ -76,13 +75,6 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	// with nothing to move has no business needing the NAS. A setting that
 	// cannot be acted on is still refused here, before anything else.
 	mover, moverCleanup, err := buildMover(ctx, cfg, client, sidecar.Lazy())
-	if err == nil && mover != nil {
-		// Without them a subtitle's emptied folder is never read as proof the
-		// share is there: it stays pending, the safe side.
-		if roots, rerr := (fsplugin.StashRoots{Client: client}).Roots(ctx); rerr == nil {
-			mover.SetRoots(roots)
-		}
-	}
 	if err != nil {
 		return fmt.Errorf(doctorHint, err)
 	}

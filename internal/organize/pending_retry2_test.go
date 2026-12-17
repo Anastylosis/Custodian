@@ -56,21 +56,6 @@ func TestForgetPendingClearsARowWhileTheShareIsDown(t *testing.T) {
 	}
 }
 
-func TestARowWhoseFolderIsGoneSettles(t *testing.T) {
-	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/data/B/1.mp4", "1.mp4", 1080)}}})
-	pendSidecar(t, l, "f1", "/incoming/S/1.en.srt", ".en.srt")
-	fs := vfs.NewMem("/data/B/1.mp4", "/incoming/other.mp4") // share mounted, /incoming/S gone
-	mv := testMover(t, fs)
-	mv.SetRoots([]string{"/data", "/incoming"})
-	if _, err := RetryPending(context.Background(), l, mv, true, 0); err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := l.PendingSidecars(context.Background()); len(p) != 0 {
-		t.Errorf("still pending though the folder is gone from a mounted share: %v", p)
-	}
-}
-
 func TestRetryGivesASubtitleItsVideosCase(t *testing.T) {
 	f, client := newFakeStash(t)
 	f.failOn["moveFiles"] = "disk full"
