@@ -1577,6 +1577,14 @@ func liveShortReason(ctx context.Context, l *ledger.Ledger, keeper *stash.Scene,
 	for id, m := range merged {
 		all["a copy already merged into scene "+id] = m
 	}
+	// A longer file the keeper holds besides its primary (a hand merge's)
+	// is a copy too, and prune would delete it as a leftover.
+	for i, f := range keeper.Files {
+		if i > 0 && f.Duration > 0 && keeperpkg.Short(d, f.Duration) {
+			return fmt.Sprintf("keeper %s's file runs %.0fs in Stash, short of the %.0fs file %s the same scene holds — make that file the scene's primary in Stash, or move it to a scene of its own%s",
+				keeper.ID, d, f.Duration, f.ID, wayOut(undoSig)), nil
+		}
+	}
 	names := slices.Sorted(maps.Keys(all))
 	for _, n := range names {
 		if all[n] <= 0 {

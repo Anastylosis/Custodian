@@ -165,7 +165,7 @@ func (w *r19World) others(g ledger.Group, self string, fileScene map[string]stri
 }
 
 func (w *r19World) wholeIn(cp *r19Copy, d float64, g ledger.Group, fileScene, primary map[string]string) bool {
-	return d > 0 && keeper.Whole(d, w.rts(g), w.compl[cp.file], w.others(g, cp.file, fileScene, primary))
+	return d > 0 && keeper.Whole(d, w.rts(g), w.complTwin(cp.file), w.others(g, cp.file, fileScene, primary))
 }
 
 // liveWholeIn lists the member scenes holding a live file whole in g (any
@@ -348,6 +348,24 @@ func (w *r19World) r21Observe(o r19Op) {
 	for _, g := range all {
 		st.verdict[g.Signature] = g.Verdict
 	}
+}
+
+// complTwin: a complete mark goes by content (oshash), so a same-bytes twin
+// shares it.
+func (w *r19World) complTwin(fid string) bool {
+	if w.compl[fid] {
+		return true
+	}
+	cp := w.copies[fid]
+	if cp == nil {
+		return false
+	}
+	for id, o := range w.copies {
+		if w.compl[id] && (o.twin == fid || (cp.twin != "" && (cp.twin == id || o.twin == cp.twin))) {
+			return true
+		}
+	}
+	return false
 }
 
 // doctorNames: a file custodian never moved (re-created by Stash, put there by
@@ -637,7 +655,7 @@ func (w *r19World) completeIfWholeIn(sceneID string, g ledger.Group) {
 	}
 	fid := w.primaryOf(sceneID)
 	cp := w.copies[fid]
-	if cp == nil || w.compl[fid] || w.eff(cp) <= 0 {
+	if cp == nil || w.complTwin(fid) || w.eff(cp) <= 0 {
 		return
 	}
 	fileScene, _, _, _, primary := w.snapshot()
@@ -682,7 +700,7 @@ func (w *r19World) othersAll(sc r21Scope, self string, fileScene map[string]stri
 }
 
 func (w *r19World) wholeAll(cp *r19Copy, d float64, sc r21Scope, fileScene map[string]string) bool {
-	return d > 0 && keeper.Whole(d, sc.rts, w.compl[cp.file], w.othersAll(sc, cp.file, fileScene))
+	return d > 0 && keeper.Whole(d, sc.rts, w.complTwin(cp.file), w.othersAll(sc, cp.file, fileScene))
 }
 
 func (w *r19World) liveWholeAll(sc r21Scope, fileScene map[string]string, live map[string]bool) []string {

@@ -73,3 +73,11 @@ func TestR24AMultifileNeverKeepsAFileInAnOldQuarantine(t *testing.T) {
 		t.Errorf("%s\ntrail %v", v, trail)
 	}
 }
+
+// A longer file hand-merged onto the keeper holds it: a shorter group's copy
+// is not deleted, nor that file as a leftover.
+func TestR27AKeepersOtherFileHoldsIt(t *testing.T) {
+	if v, trail, _ := r20Run(t, 1, 0, r20Parse("new:15:59:59150 new:18:48:58800 cycle:7 handmerge:18:15 reprobe:f18:1150 new:22:27:59900 sidedit:22 sidedit:22"), false); v != "" {
+		t.Errorf("%s\ntrail %v", v, trail)
+	}
+}
