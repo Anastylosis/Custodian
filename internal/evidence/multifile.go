@@ -63,7 +63,11 @@ func (m MultifileGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group
 		return nil, fmt.Errorf("evidence: multifile: %w", err)
 	}
 
-	filed := m.Rules.FiledPredicate()
+	rules := m.Rules
+	if rules.OldQuarantineDirs, err = l.QuarantineDirs(ctx); err != nil {
+		return nil, fmt.Errorf("evidence: multifile: %w", err)
+	}
+	filed := rules.FiledPredicate()
 	groups := make([]Group, 0, len(sceneIDs))
 	for _, id := range sceneIDs {
 		groups = append(groups, multifileGroup(id, bySceneID[id], primaries[id], filed))

@@ -350,6 +350,32 @@ func (w *r19World) r21Observe(o r19Op) {
 	}
 }
 
+// doctorNames: a file custodian never moved (re-created by Stash, put there by
+// hand) that doctor's quarantine gap lists has its way out named.
+func (w *r19World) doctorNames(fid string) bool {
+	var moved int
+	if err := w.l.DB().QueryRow(`SELECT COUNT(*) FROM mutation_log WHERE kind = 'move' AND target = ?`, "file "+fid).Scan(&moved); err != nil {
+		w.fail("moved: " + err.Error())
+	}
+	if moved > 0 {
+		return false
+	}
+	gap, err := w.l.QuarantineGap(w.ctx(), w.qd())
+	if err != nil {
+		w.fail("quarantine gap: " + err.Error())
+	}
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	for _, sc := range w.f.scenes {
+		for _, f := range sc.Files {
+			if f.ID == fid {
+				return slices.Contains(gap.Paths, f.Path)
+			}
+		}
+	}
+	return false
+}
+
 // r21Quarantined: no whole copy left in quarantine with no live whole copy in
 // its group. Every hit is reported.
 func (w *r19World) r21Quarantined() {
@@ -373,12 +399,12 @@ func (w *r19World) r21Quarantined() {
 			}
 		}
 		if len(cands) == 0 {
-			if w.r21VsCopies(cp) && !w.liveWhole(cp.content, live, false) {
+			if w.r21VsCopies(cp) && !w.liveWhole(cp.content, live, false) && !w.doctorNames(fid) {
 				w.viol = append(w.viol, fmt.Sprintf("QUARANTINED-NOGROUP whole copy %s (%.0f): %s", fid, cp.dur, w.desc(cp.content, live)))
 			}
 			continue
 		}
-		if why := w.strandedIn(cp, cands, fileScene, live); why != "" {
+		if why := w.strandedIn(cp, cands, fileScene, live); why != "" && !w.doctorNames(fid) {
 			kind := "QUARANTINED"
 			if cp.twin != "" {
 				kind = "QUARANTINEDTWIN"

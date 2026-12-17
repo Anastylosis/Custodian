@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -143,39 +144,47 @@ func (l *Ledger) PhashGapScenes(ctx context.Context) ([]PhashGapFile, error) {
 	return out, nil
 }
 
-// QuarantineGap is live files sitting inside a directory that no logged
-// 'move' mutation put there — occupants custodian never quarantined.
+// QuarantineGap is live files sitting inside the quarantine directory that no
+// quarantined group holds: put there by hand, left by a failed prune, or a
+// copy Stash re-created there under a new id that nothing will ever release.
 type QuarantineGap struct {
 	Count int      `json:"count"`
 	Bytes int64    `json:"bytes"`
 	Paths []string `json:"paths"`
 }
 
-// QuarantineGap finds live files under dir whose current path is not the
-// to_value of any logged 'move' mutation. Returns the zero value when dir
-// is empty — nothing configured to check against.
+// QuarantineGap finds live files under dir, or under an earlier quarantine dir
+// (QuarantineDirs), that no live quarantined group recorded moving
+// (applied_file, by file id).
 func (l *Ledger) QuarantineGap(ctx context.Context, dir string) (QuarantineGap, error) {
-	dir = strings.TrimRight(dir, "/")
-	if dir == "" {
+	// Earlier quarantine dirs too: a copy stranded there is as lost.
+	dirs, err := l.QuarantineDirs(ctx)
+	if err != nil {
+		return QuarantineGap{}, err
+	}
+	if dir = strings.TrimRight(dir, `/\`); dir != "" {
+		dirs = append(dirs, dir)
+	}
+	if len(dirs) == 0 {
 		return QuarantineGap{}, nil
 	}
 
-	rows, err := l.db.QueryContext(ctx, `SELECT path, size FROM file WHERE gone_run IS NULL ORDER BY path`)
+	rows, err := l.db.QueryContext(ctx, `SELECT id, path, size FROM file WHERE gone_run IS NULL ORDER BY path`)
 	if err != nil {
 		return QuarantineGap{}, fmt.Errorf("ledger: querying live files for the quarantine gap: %w", err)
 	}
 	type liveFile struct {
-		path string
-		size int64
+		id, path string
+		size     int64
 	}
 	var under []liveFile
 	for rows.Next() {
 		var f liveFile
-		if err := rows.Scan(&f.path, &f.size); err != nil {
+		if err := rows.Scan(&f.id, &f.path, &f.size); err != nil {
 			_ = rows.Close()
 			return QuarantineGap{}, fmt.Errorf("ledger: scanning live file row: %w", err)
 		}
-		if underDir(f.path, dir) {
+		if slices.ContainsFunc(dirs, func(d string) bool { return inDir(f.path, d) }) {
 			under = append(under, f)
 		}
 	}
@@ -185,14 +194,14 @@ func (l *Ledger) QuarantineGap(ctx context.Context, dir string) (QuarantineGap, 
 	}
 	_ = rows.Close()
 
-	own, err := l.moveDestinations(ctx)
+	own, err := l.heldInQuarantine(ctx)
 	if err != nil {
 		return QuarantineGap{}, err
 	}
 
 	var gap QuarantineGap
 	for _, f := range under {
-		if own[f.path] {
+		if own[f.id] {
 			continue
 		}
 		gap.Count++
@@ -202,62 +211,88 @@ func (l *Ledger) QuarantineGap(ctx context.Context, dir string) (QuarantineGap, 
 	return gap, nil
 }
 
-// underDir reports whether path is dir itself or sits inside it. Paths here
-// are always Stash's own POSIX notation, so a plain prefix check is exact.
-func underDir(path, dir string) bool {
-	if path == dir {
-		return true
-	}
-	return strings.HasPrefix(path, dir+"/")
-}
-
-// moveDestinations is the set of paths a logged 'move' mutation has ever
-// sent a file to — what QuarantineGap treats as "custodian put this here".
-func (l *Ledger) moveDestinations(ctx context.Context) (map[string]bool, error) {
+// heldInQuarantine is the file ids live quarantined groups moved there.
+func (l *Ledger) heldInQuarantine(ctx context.Context) (map[string]bool, error) {
 	rows, err := l.db.QueryContext(ctx,
-		`SELECT DISTINCT to_value FROM mutation_log WHERE kind = 'move' AND to_value != ''`)
+		`SELECT af.file_id FROM applied_file af JOIN candidate_group cg ON cg.signature = af.signature
+		 WHERE cg.gone_run IS NULL AND cg.verdict = ?`, VerdictQuarantined)
 	if err != nil {
-		return nil, fmt.Errorf("ledger: querying move destinations: %w", err)
+		return nil, fmt.Errorf("ledger: querying quarantined files: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
 	out := map[string]bool{}
 	for rows.Next() {
-		var to string
-		if err := rows.Scan(&to); err != nil {
-			return nil, fmt.Errorf("ledger: scanning move destination row: %w", err)
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("ledger: scanning quarantined file row: %w", err)
 		}
-		out[to] = true
+		out[id] = true
 	}
 	return out, rows.Err()
 }
 
-// QuarantineDirs is every folder an apply run moved a file into and undo did
-// not take it back from: earlier quarantine dirs stay quarantine after
-// quarantine_dir changes. Paths are in Stash's notation.
+// QuarantineDirs is every folder an apply run moved a file into that still
+// holds it — at the path it was moved to (whatever id Stash gives it now) or,
+// renamed, under its own id. A folder emptied by undo or by hand is released;
+// one quarantine_dir no longer names stays quarantine while it holds files.
+// Paths are in Stash's notation.
 func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
 	rows, err := l.db.QueryContext(ctx,
-		`SELECT DISTINCT m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
-		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != '' AND m.ok = 1
-		   AND NOT EXISTS (SELECT 1 FROM mutation_log u WHERE u.kind = 'undo:move' AND u.ok = 1
-		     AND u.target = m.target AND u.from_value = m.to_value AND u.id > m.id)`)
+		`SELECT m.target, m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
+		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != '' ORDER BY m.id`)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: querying quarantine dirs: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	seen := map[string]bool{}
-	var out []string
+	type move struct{ fileID, to string }
+	var moves []move
 	for rows.Next() {
-		var to string
-		if err := rows.Scan(&to); err != nil {
+		var target, to string
+		if err := rows.Scan(&target, &to); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("ledger: scanning quarantine dir row: %w", err)
 		}
-		if d := pathmap.Dir(to); !seen[d] {
+		moves = append(moves, move{strings.TrimPrefix(target, "file "), to})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	live, err := l.LiveFilePaths(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pathOf := make(map[string]string, len(live))
+	for p, f := range live {
+		pathOf[f.FileID] = p
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range moves {
+		d := pathmap.Dir(m.to)
+		if seen[d] {
+			continue
+		}
+		_, there := live[m.to]
+		if p, ok := pathOf[m.fileID]; there || (ok && inDir(p, d)) {
 			seen[d] = true
 			out = append(out, d)
 		}
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// inDir reports whether p lies inside dir, in either path notation.
+func inDir(p, dir string) bool {
+	dir = strings.TrimRight(dir, `/\`)
+	if dir == "" || !strings.HasPrefix(p, dir) {
+		return false
+	}
+	rest := p[len(dir):]
+	return rest != "" && (rest[0] == '/' || rest[0] == '\\')
 }
 
 // ScenesWithoutPrimaryFile returns the ids of live scenes holding no live

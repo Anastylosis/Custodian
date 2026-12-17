@@ -70,7 +70,7 @@ func TestFormatSummaryListsGeneratorsInOrder(t *testing.T) {
 }
 
 func TestBuildGeneratorsSkipsPhashWithoutURL(t *testing.T) {
-	gens, notes := buildGenerators([]string{"stash_id", "phash"}, &config.Config{}, nil, nil)
+	gens, notes := buildGenerators([]string{"stash_id", "phash"}, &config.Config{}, nil)
 	if len(gens) != 1 {
 		t.Fatalf("gens = %d, want 1 (phash skipped)", len(gens))
 	}
@@ -84,7 +84,7 @@ func TestBuildGeneratorsIncludesPhashWithURL(t *testing.T) {
 	cfg.Stash.URL = "http://example.test:9999"
 	cfg.Scan.PhashDistance = 4
 	cfg.Scan.DurationDiffSeconds = 1
-	gens, notes := buildGenerators([]string{"phash"}, cfg, stash.NewClient(cfg.Stash.URL), nil)
+	gens, notes := buildGenerators([]string{"phash"}, cfg, stash.NewClient(cfg.Stash.URL))
 	if len(gens) != 1 {
 		t.Fatalf("gens = %d, want 1", len(gens))
 	}
@@ -101,7 +101,7 @@ func TestBuildGeneratorsIncludesPhashWithURL(t *testing.T) {
 }
 
 func TestBuildGeneratorsNotesUnknownName(t *testing.T) {
-	gens, notes := buildGenerators([]string{"bogus"}, &config.Config{}, nil, nil)
+	gens, notes := buildGenerators([]string{"bogus"}, &config.Config{}, nil)
 	if len(gens) != 0 {
 		t.Errorf("gens = %d, want 0", len(gens))
 	}
@@ -111,7 +111,7 @@ func TestBuildGeneratorsNotesUnknownName(t *testing.T) {
 }
 
 func TestBuildGeneratorsDefaultListCoversEveryName(t *testing.T) {
-	gens, notes := buildGenerators(allGenerators, &config.Config{}, nil, nil)
+	gens, notes := buildGenerators(allGenerators, &config.Config{}, nil)
 	if len(notes) != 1 {
 		t.Errorf("notes = %v, want just the phash skip note (no stash.url)", notes)
 	}
@@ -160,7 +160,7 @@ func TestBuildGeneratorsGivesMultifileTheConfiguredRules(t *testing.T) {
 	cfg.Organize.BaseDir = "/data"
 	cfg.Organize.PathTemplate = "{performer}/{title}"
 
-	gens, notes := buildGenerators([]string{"multifile"}, cfg, nil, nil)
+	gens, notes := buildGenerators([]string{"multifile"}, cfg, nil)
 	if len(gens) != 1 || len(notes) != 0 {
 		t.Fatalf("gens = %d, notes = %v, want one generator", len(gens), notes)
 	}

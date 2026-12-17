@@ -145,14 +145,15 @@ func (s *FSSSource) loadRows(ctx context.Context) ([]fssRow, error) {
 // otherwise make every title ambiguous.
 func dedupeRows(rows []fssRow) []fssRow {
 	type key struct {
-		title, date string
-		dur         int
-		has         bool
+		title, day, date string
+		dur              int
+		has              bool
 	}
 	seen := make(map[key]bool, len(rows))
 	out := rows[:0]
 	for _, r := range rows {
-		k := key{textmatch.Key(r.Title), utcDay(r.Date), r.Duration, r.HasDuration}
+		// Both days: one instant in two zones collapses, one across midnight does not.
+		k := key{textmatch.Key(r.Title), utcDay(r.Date), dateOnly(r.Date), r.Duration, r.HasDuration}
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, r)

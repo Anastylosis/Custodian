@@ -16,6 +16,10 @@ import (
 // another unsettled group already decides — applied, or planned under another
 // verdict — waits for it (keeper.Overlaps).
 func Choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files map[string]ledger.PrimaryFile, rules keeper.Rules) ([]int, int64, error) {
+	var err error
+	if rules.OldQuarantineDirs, err = l.QuarantineDirs(ctx); err != nil {
+		return nil, 0, err
+	}
 	var choices keeper.Overlaps
 	planning := map[string]bool{}
 	for _, g := range groups {

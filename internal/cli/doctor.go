@@ -60,8 +60,8 @@ func newDoctorCmd() *cobra.Command {
     (skipped for access: stash, which ignores path_map)
 
 ...then prints a gap report from the ledger (REBUILD.md §7 phase 0): files
-with no phash, files sitting in the quarantine directory that no logged move
-put there, scenes with no primary file, scenes tombstoned in the ledger but
+with no phash, files sitting in the quarantine directory that no quarantined
+group holds, scenes with no primary file, scenes tombstoned in the ledger but
 still referenced by a live duplicate group, and how the ledger's last sync
 compares to what Stash reports now. Each finding suggests an action.
 

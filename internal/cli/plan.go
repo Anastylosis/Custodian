@@ -105,11 +105,7 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 // in Keeper/Steps/Reclaimable on groups in place. Returns a rule-name
 // histogram of what decided each group and the total reclaimable bytes.
 func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files map[string]ledger.PrimaryFile, cfg *config.Config) (map[string]int, int64, error) {
-	oldDirs, err := l.QuarantineDirs(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	planned, total, err := planning.Choose(ctx, l, groups, files, keeperRules(cfg, oldDirs))
+	planned, total, err := planning.Choose(ctx, l, groups, files, keeperRules(cfg))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -126,9 +122,8 @@ func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 // (REBUILD.md §4.3's already_correct) when cfg has an organize template
 // configured; otherwise Filed stays nil and Choose falls back to the
 // StagingPrefixes heuristic.
-func keeperRules(cfg *config.Config, oldDirs []string) keeper.Rules {
+func keeperRules(cfg *config.Config) keeper.Rules {
 	rules := keeper.DefaultRules()
-	rules.OldQuarantineDirs = oldDirs
 	if cfg != nil {
 		rules.QuarantineDir = cfg.Quarantine.Dir
 	}

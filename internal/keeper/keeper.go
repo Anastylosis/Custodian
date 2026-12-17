@@ -158,6 +158,20 @@ func (r Rules) FiledPredicate() func(string) bool {
 	}
 }
 
+// quarantineNames lists the quarantine dirs holding ids' files, for a message.
+func (r Rules) quarantineNames(files map[string]ledger.PrimaryFile, ids []string) string {
+	var dirs []string
+	for _, id := range ids {
+		if d := r.quarantineOf(files[id].Path); d != "" && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if len(dirs) == 0 {
+		return "quarantine"
+	}
+	return strings.Join(dirs, ", ")
+}
+
 // quarantineOf is the quarantine dir, current or earlier, holding p, or "".
 func (r Rules) quarantineOf(p string) string {
 	if insideDir(p, r.QuarantineDir) {
@@ -242,7 +256,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	if len(outside) == 0 {
 		return Choice{Steps: []Step{{
 			Rule: "location", Outcome: "no keeper",
-			Detail: "every scene's file is inside " + r.QuarantineDir,
+			Detail: "every scene's file is inside " + r.quarantineNames(files, ids),
 		}}}
 	}
 	// A file a canonical judgement found shorter is a cut until shown otherwise.
@@ -306,7 +320,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 		if len(filterEligible(pool, r.Eligible)) == 0 && len(filterEligible(ids, r.Eligible)) > 0 {
 			return Choice{Steps: []Step{{
 				Rule: "completeness", Outcome: "no keeper",
-				Detail: "every complete copy is inside " + r.QuarantineDir + " or found shorter than a runtime on file or another copy — bring one out of quarantine, sync and plan again",
+				Detail: "every complete copy is inside " + r.quarantineNames(files, filterEligible(ids, r.Eligible)) + " or found shorter than a runtime on file or another copy — bring one out of quarantine, sync and plan again",
 			}}}
 		}
 		if restricted := filterEligible(pool, r.Eligible); len(restricted) > 0 {

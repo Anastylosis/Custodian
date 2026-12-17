@@ -609,10 +609,11 @@ something it did not judge:
 - the keeper or a loser is a loser in another `quarantined` group. This goes
   by the ledger, not the path, so a changed `quarantine_dir` cannot turn the
   old quarantine into library: prune or undo that group first.
-- the copy to keep sits in the quarantine directory or in any earlier one an
-  `apply` moved files into and `undo` did not take them back from (a scene
-  Stash re-created there after an outage). `plan` and `scan` rank those
-  folders as quarantine too, so a re-plan picks another copy.
+- the copy to keep sits in the quarantine directory, or in an earlier one that
+  still holds a file an `apply` moved there (a scene Stash re-created there
+  after an outage). `plan` and `scan` rank those folders as quarantine too, so
+  a re-plan picks another copy; a folder emptied by `undo` or by hand is
+  released.
 
 A skipped group says what to re-run (`sync`, then `scan`).
 
@@ -1096,7 +1097,8 @@ disabled or too old rather than just "cannot be opened" (see
 actually see (skipped for `access: stash`, which ignores `path_map`) — then
 prints a **gap report** from the ledger
 (REBUILD.md §7 phase 0): files with no phash, files sitting in the
-quarantine directory that no logged move put there ("foreign" quarantine),
+quarantine directory that no quarantined group holds ("foreign" quarantine:
+put there by hand, left by a failed delete, or a copy Stash re-created there),
 scenes with no primary file, scenes tombstoned in the ledger but still
 referenced by a live duplicate group, and how the ledger's last sync
 compares to what Stash reports right now. Each finding is one line with a
@@ -1109,7 +1111,7 @@ gap report:
                     /data/tmp4: 1360 of 4071 live
                     /data/tmp3: 23 of 5040 live
                     /data/_quarantine: 16 of 16 live
-  quarantine:     16 foreign file(s), 13.86 GiB — not put there by any logged move; inspect by hand
+  quarantine:     16 foreign file(s), 13.86 GiB — no quarantined group holds them; inspect by hand
                     /data/_quarantine/…
   no primary:     none
   tombstoned:     none

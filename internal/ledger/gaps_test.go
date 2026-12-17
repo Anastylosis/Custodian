@@ -177,15 +177,12 @@ func TestQuarantineGapSeparatesOwnFromForeign(t *testing.T) {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
 
-	// custodian itself moved f1 there — log the move that put it there.
-	mutID, err := l.AppendMutation(ctx, Mutation{
-		Kind: "move", Target: "file f1", From: "/data/orig/own.mp4", To: "/data/_quarantine/own.mp4",
-	})
-	if err != nil {
-		t.Fatalf("AppendMutation: %v", err)
+	// A quarantined group moved f1 there.
+	if err := l.ReplaceGroups(ctx, runID, []Group{{Signature: "h1+h9", SceneIDs: []string{"1", "9"}, Verdict: VerdictQuarantined}}); err != nil {
+		t.Fatalf("ReplaceGroups: %v", err)
 	}
-	if err := l.MarkMutation(ctx, mutID, true, ""); err != nil {
-		t.Fatalf("MarkMutation: %v", err)
+	if err := l.RecordApplied(ctx, "h1+h9", AppliedFile{SceneID: "1", FileID: "f1", Path: "/data/_quarantine/own.mp4"}); err != nil {
+		t.Fatalf("RecordApplied: %v", err)
 	}
 
 	gap, err := l.QuarantineGap(ctx, "/data/_quarantine")
