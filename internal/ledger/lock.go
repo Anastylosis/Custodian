@@ -34,7 +34,7 @@ func followLinks(path string) string {
 	}
 	// The ledger does not exist yet: let the kernel create it through the
 	// links (an empty file is a new ledger to Open), then resolve it.
-	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o666); err == nil { // as SQLite would, under the umask
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644); err == nil { // SQLite's own mode
 		_ = f.Close()
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
 			return resolved

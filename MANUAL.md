@@ -813,8 +813,11 @@ it — beside the real file, when the ledger path is a symlink), so a second
 custodian run against the same ledger is refused until the first finishes;
 `status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
 (listing) only read and take none: they leave an upgrade's seeding to the
-next locked run, and open a copy in a read-only folder or mount read-only,
-reading its WAL too (it must already be at this build's schema). The OS releases
+next locked run (`status` says when one is pending), and open a ledger they
+cannot write — another user's, or one in a read-only folder or mount —
+read-only, reading its WAL too, without leaving files beside it. Such a copy
+must already be at this build's schema; one with a WAL but no `-shm` file is
+refused, since it cannot be read without writing one. The OS releases
 the lock if a run dies.
 `doctor --generate-phashes --commit` holds it while it waits on Stash's
 job, which can take hours: other runs are refused until it finishes.

@@ -48,6 +48,9 @@ func runStatus(cmd *cobra.Command, _ []string) error {
 	}
 
 	fmt.Fprint(out, formatStats(stats))
+	if l.UpgradePending(ctx) {
+		fmt.Fprintln(out, "upgrade pending:   cut marks this build adds appear after the next run that writes (e.g. `custodian scan`)")
+	}
 	return nil
 }
 

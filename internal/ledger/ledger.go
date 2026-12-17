@@ -274,27 +274,62 @@ func transient(err error) bool {
 // written at all (a read-only folder or mount, or another user's file) opens
 // it read-only. Such a copy must already be at this build's schema.
 func OpenForReading(path string) (*Ledger, error) {
-	l, err := open(path, true)
-	if err == nil || !readOnlyErr(err) {
-		return l, err
+	// A ledger this user cannot write is never opened the ordinary way: that
+	// leaves -wal and -shm owned by the reader, which its owner then cannot
+	// write.
+	if writable(path) {
+		l, err := open(path, true)
+		if err == nil || !readOnlyErr(err) {
+			return l, err
+		}
 	}
-	// mode=ro still reads the WAL; immutable, which skips it, only when there
-	// is none to skip.
-	dsn := "file:" + path + "?mode=ro"
-	if fi, serr := os.Stat(path + "-wal"); serr != nil || fi.Size() == 0 {
-		dsn += "&immutable=1"
+	wal, walErr := os.Stat(path + "-wal")
+	_, shmErr := os.Stat(path + "-shm")
+	var dsn string
+	switch {
+	case walErr != nil || wal.Size() == 0:
+		dsn = "file:" + path + "?mode=ro&immutable=1" // nothing in a WAL to miss
+	case shmErr == nil:
+		dsn = "file:" + path + "?mode=ro"
+	default:
+		return nil, fmt.Errorf("ledger: %s cannot be written and has a write-ahead log but no -shm: open it once as its owner", path)
 	}
-	db, oerr := sql.Open("sqlite", dsn)
-	if oerr != nil {
-		return nil, err
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: opening %s read-only: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
 	var v int
-	if qerr := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v); qerr != nil || v < currentSchemaVersion {
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("%w (opened read-only, and its schema is older than this build's: open it once where it can be written)", err)
+		return nil, fmt.Errorf("ledger: reading %s read-only: %w", path, err)
+	}
+	if v < currentSchemaVersion {
+		_ = db.Close()
+		return nil, fmt.Errorf("ledger: %s is read-only here and its schema (v%d) is older than this build's: open it once where it can be written", path, v)
 	}
 	return &Ledger{db: db}, nil
+}
+
+// writable reports whether this user can open the ledger for writing; a
+// ledger not there yet is created by the ordinary open.
+func writable(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	_ = f.Close()
+	return true
+}
+
+// UpgradePending reports an upgrade step a reader left to the next locked
+// run (seeding cut marks): until then marks the upgrade brings are missing.
+func (l *Ledger) UpgradePending(ctx context.Context) bool {
+	var n int
+	if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upgrade_todo`).Scan(&n); err != nil {
+		return false
+	}
+	return n > 0
 }
 
 func readOnlyErr(err error) bool {
