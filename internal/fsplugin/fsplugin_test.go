@@ -421,10 +421,11 @@ func TestRule3_LinksThatStayInsideAreAllowed(t *testing.T) {
 		t.Errorf("readdir of a linked folder = %+v, want its one entry", r)
 	}
 	wantOK(t, l.do(map[string]any{"op": "exists", "path": l.in("alias")}))
-	// A link to a file is still not a caption, nor a place to create folders.
+	// A linked folder is a folder to create into; a link to a file is not a caption.
+	wantOK(t, l.do(map[string]any{"op": "mkdirall", "path": l.in("alias")}))
 	symlink(t, l.in("pool", "clip.en.srt"), l.in("link.en.srt"))
 	wantCode(t, l.do(map[string]any{"op": "exists", "path": l.in("link.en.srt")}), CodeForbidden)
-	wantCode(t, l.do(map[string]any{"op": "mkdirall", "path": l.in("alias")}), CodeForbidden)
+	wantCode(t, l.do(map[string]any{"op": "mkdirall", "path": l.in("link.en.srt")}), CodeForbidden)
 	outside := t.TempDir()
 	symlink(t, outside, l.in("out"))
 	wantCode(t, l.do(map[string]any{"op": "readdir", "path": l.in("out")}), CodeForbidden)

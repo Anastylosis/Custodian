@@ -28,8 +28,8 @@ everything it does not have to allow:
    check, so a link inside the library that points outside it leads nowhere;
    a path outside the library is refused even if a link there points in; and
    an operation whose target is itself a symlink is refused, except that
-   `readdir` and `exists` accept a link to a folder inside the library, which
-   is how Stash reports videos in a linked folder. (A library path that is
+   `readdir`, `exists` and `mkdirall` accept a link to a folder inside the
+   library, which is how Stash reports videos in a linked folder. (A library path that is
    itself a symlink is fine, as are links that stay inside.) The file itself
    is then opened through the library root (Go's `os.Root`), so a link
    swapped in after these checks still cannot lead out.

@@ -17,7 +17,7 @@
 //   - it lies under one of the library roots Stash itself is configured with,
 //     both as written and after symlinks are resolved;
 //   - its final element is not a symlink, except a link to a folder inside
-//     the library for readdir and exists;
+//     the library for readdir, exists and mkdirall;
 //   - and, for anything that reads or changes a file, the file is a subtitle
 //     sidecar by extension — never a video, never a directory.
 //
@@ -289,7 +289,7 @@ func (h *Handler) exists(ctx context.Context, p string) (Response, error) {
 
 // mkdirAll creates a directory, and any missing parents, under a root.
 func (h *Handler) mkdirAll(ctx context.Context, p string) (Response, error) {
-	t, err := h.confine(ctx, p, false)
+	t, err := h.confine(ctx, p, true)
 	if err != nil {
 		return Response{}, err
 	}
