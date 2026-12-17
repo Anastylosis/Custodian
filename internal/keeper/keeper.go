@@ -220,9 +220,15 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	}
 	// A file a canonical judgement found shorter is a cut until shown otherwise.
 	var cutStep *Step
+	measured := false
+	for _, id := range outside {
+		measured = measured || files[id].Duration > 0
+	}
 	var whole, cut []string
 	for _, id := range outside {
-		if _, ok := r.Cuts[id]; ok {
+		// A file never probed cannot be shown complete; beside one that was,
+		// it is not the copy kept.
+		if _, ok := r.Cuts[id]; ok || (measured && files[id].Duration <= 0) {
 			cut = append(cut, id)
 		} else {
 			whole = append(whole, id)

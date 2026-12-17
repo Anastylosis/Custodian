@@ -368,7 +368,12 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			g.Keeper, keeperPath, p.opts.QuarantineDir)
 		return pg
 	}
-	if reason, err := cutKeeperReason(ctx, p.l, g.Keeper); err != nil || reason != "" {
+	if !slices.Contains(ledger.SignatureTokens(g.Signature), signatureToken(keeper)) {
+		pg.Skipped, pg.Reason = true, fmt.Sprintf(
+			"keeper %s's file has changed since apply (it is not one of the files this group was judged on) — its losers are not deleted; run `custodian sync` and `custodian scan`", g.Keeper)
+		return pg
+	}
+	if reason, err := cutKeeperReason(ctx, p.l, g.Keeper, g.SceneIDs); err != nil || reason != "" {
 		pg.Skipped, pg.Reason = true, reason
 		if err != nil {
 			pg.Reason = err.Error()

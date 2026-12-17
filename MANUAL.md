@@ -441,7 +441,8 @@ endpoint and are never lifted automatically. `status` counts the marks, and
 those whose answer is no longer on file; if you have checked such a file and
 the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
 mark and keeps it off that file. It needs the file's oshash, so it cannot cover
-a later file; `--undo` withdraws it.
+a later file; `--undo` withdraws it and puts back the marks it lifted. A file
+Stash never probed (no duration) is not kept while another copy has one.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 
@@ -610,7 +611,8 @@ The only irreversible step, and it runs on nothing that was not first
 quarantined and logged. **Dry run by default.** Before it acts it measures
 every grouped file against the runtimes on file, quarantined groups included,
 so a keeper found shorter since `apply` is refused; run `canon` first to fetch
-runtimes that have appeared since.
+runtimes that have appeared since. A keeper whose file in Stash is no longer
+the one the group was judged on is refused too: run `sync` and `scan`.
 
 For every group `apply` quarantined more than `--age` ago, whose losers still
 carry the quarantine tag:

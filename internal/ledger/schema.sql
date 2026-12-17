@@ -252,3 +252,17 @@ CREATE TABLE IF NOT EXISTS cut_suspect (
   run_id   INTEGER,
   PRIMARY KEY (file_key, scene_id, source, origin, accuser)
 );
+
+-- Marks `groups complete` lifted, kept so `groups complete --undo` can put
+-- back the ones no current answer would make again.
+CREATE TABLE IF NOT EXISTS cut_lifted (
+  file_key TEXT NOT NULL,
+  scene_id TEXT NOT NULL,
+  source   TEXT NOT NULL DEFAULT '',
+  origin   TEXT NOT NULL DEFAULT '',
+  accuser  TEXT NOT NULL DEFAULT '',
+  canon    REAL NOT NULL DEFAULT 0,
+  detail   TEXT NOT NULL DEFAULT '',
+  run_id   INTEGER,
+  PRIMARY KEY (file_key, scene_id, source, origin, accuser)
+);

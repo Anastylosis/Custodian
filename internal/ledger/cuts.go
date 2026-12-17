@@ -108,6 +108,10 @@ func (l *Ledger) MarkComplete(ctx context.Context, sceneID, reason, decidedAt st
 	if err := l.PutDecision(ctx, Decision{Key: key, Kind: "complete", DecidedAt: decidedAt, Notes: reason}); err != nil {
 		return err
 	}
+	if _, err := l.db.ExecContext(ctx, `INSERT OR REPLACE INTO cut_lifted SELECT file_key, scene_id, source, origin, accuser, canon, detail, run_id
+		FROM cut_suspect WHERE `+cutKeysSQL, sceneID); err != nil {
+		return fmt.Errorf("ledger: keeping the lifted marks of scene %s: %w", sceneID, err)
+	}
 	return l.ClearCut(ctx, sceneID)
 }
 
@@ -118,7 +122,16 @@ func (l *Ledger) UnmarkComplete(ctx context.Context, sceneID string) error {
 	if err != nil {
 		return err
 	}
-	return l.DeleteDecision(ctx, key)
+	if err := l.DeleteDecision(ctx, key); err != nil {
+		return err
+	}
+	// Put back what complete lifted: some no answer on file would make again.
+	if _, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO cut_suspect SELECT file_key, scene_id, source, origin, accuser, canon, detail, run_id
+		FROM cut_lifted WHERE `+cutKeysSQL, sceneID); err != nil {
+		return fmt.Errorf("ledger: restoring the marks of scene %s: %w", sceneID, err)
+	}
+	_, err = l.db.ExecContext(ctx, `DELETE FROM cut_lifted WHERE `+cutKeysSQL, sceneID)
+	return err
 }
 
 func (l *Ledger) markedComplete(ctx context.Context, sceneID string) (bool, error) {
@@ -232,12 +245,12 @@ func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
 // rebuildCutTable brings a cut_suspect table of an earlier shape to the
 // current one in one transaction, keeping every mark it held as a carried-over
 // mark (no source, origin or accuser), which no answer lifts.
-func (l *Ledger) rebuildCutTable(ctx context.Context) error {
+func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
 	cols := map[string]bool{}
 	pk := 0
 	rows, err := l.db.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
 	if err != nil {
-		return fmt.Errorf("ledger: reading cut_suspect: %w", err)
+		return false, fmt.Errorf("ledger: reading cut_suspect: %w", err)
 	}
 	for rows.Next() {
 		var cid, notnull, pkPos int
@@ -245,7 +258,7 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) error {
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pkPos); err != nil {
 			_ = rows.Close()
-			return err
+			return false, err
 		}
 		cols[name] = true
 		if pkPos > 0 {
@@ -254,7 +267,7 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) error {
 	}
 	_ = rows.Close()
 	if pk == 5 && cols["accuser"] {
-		return nil
+		return false, nil
 	}
 	detail := "'carried over from an earlier build'"
 	if cols["detail"] {
@@ -262,7 +275,7 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) error {
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, q := range []string{
@@ -276,8 +289,8 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) error {
 		`ALTER TABLE cut_suspect_new RENAME TO cut_suspect`,
 	} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
-			return fmt.Errorf("ledger: rebuilding cut_suspect: %w", err)
+			return false, fmt.Errorf("ledger: rebuilding cut_suspect: %w", err)
 		}
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
