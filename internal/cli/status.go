@@ -28,7 +28,7 @@ func newStatusCmd() *cobra.Command {
 }
 
 func runStatus(cmd *cobra.Command, _ []string) error {
-	_, l, _, cleanup, err := loadLedgerAndClient(flagStatusLedger)
+	_, l, _, cleanup, err := loadLedgerForReading(flagStatusLedger)
 	if err != nil {
 		return err
 	}

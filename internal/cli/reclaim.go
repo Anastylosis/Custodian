@@ -274,7 +274,7 @@ attempting. A dry run writes nothing here.`,
 }
 
 func runLog(cmd *cobra.Command, _ []string) error {
-	_, l, _, cleanup, err := loadLedgerAndClient(flagLogLedger)
+	_, l, _, cleanup, err := loadLedgerForReading(flagLogLedger)
 	if err != nil {
 		return err
 	}

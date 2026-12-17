@@ -104,7 +104,17 @@ func newStashClient(cfg *config.Config) *stash.Client {
 // loadLedgerAndClient is the boilerplate `sync` and `status` share: parse
 // config, open the ledger, build a Stash client. Returns a cleanup func the
 // caller MUST defer.
+// loadLedgerAndClient opens the ledger for a command that may write it, under
+// the run lock; loadLedgerForReading opens it without.
 func loadLedgerAndClient(ledgerOverride string) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
+	return openLedgerAndClient(ledgerOverride, true)
+}
+
+func loadLedgerForReading(ledgerOverride string) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
+	return openLedgerAndClient(ledgerOverride, false)
+}
+
+func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *ledger.Ledger, *stash.Client, func(), error) {
 	cfgPath := flagConfigPath
 	if cfgPath == "" {
 		cfgPath = config.DefaultConfigPath()
@@ -122,11 +132,18 @@ func loadLedgerAndClient(ledgerOverride string) (*config.Config, *ledger.Ledger,
 		return nil, nil, nil, nil, fmt.Errorf("creating ledger directory: %w", err)
 	}
 
+	release := func() {}
+	if lock {
+		if release, err = ledger.Lock(ledgerPath); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	l, err := ledger.Open(ledgerPath)
 	if err != nil {
+		release()
 		return nil, nil, nil, nil, fmt.Errorf("opening ledger at %s: %w", ledgerPath, err)
 	}
-	cleanup := func() { _ = l.Close() }
+	cleanup := func() { _ = l.Close(); release() }
 
 	return cfg, l, newStashClient(cfg), cleanup, nil
 }

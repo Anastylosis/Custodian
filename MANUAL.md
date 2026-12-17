@@ -780,6 +780,11 @@ not mounted, so its subtitle stays pending: `custodian file --forget-pending`
 lists every pending subtitle, and with `--commit` (after a `YES`) stops
 tracking them; the files are not touched.
 
+Commands that may write the ledger take a run lock (`<ledger>.lock` beside
+it), so a second custodian run against the same ledger is refused until the
+first finishes; `status`, `log`, `doctor` and `groups` (listing) only read and
+take none. The OS releases the lock if a run dies.
+
 A file the ledger still has at an old path but that already sits at its
 target under exactly that name (and size, where both are known), and no other
 file the ledger knows is there — moved outside custodian, or by an older

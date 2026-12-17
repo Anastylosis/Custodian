@@ -108,6 +108,8 @@ type ApplyReport struct {
 	SidecarsMoved   int
 	SidecarsSkipped int
 	SidecarsFailed  int
+	// SidecarsDropped are pending subtitles whose file has left the library.
+	SidecarsDropped int
 	// SidecarNotes carries the per-file detail worth surfacing: skips and
 	// failures. Successful moves are counted, not listed, to keep the
 	// report readable on large batches.
@@ -343,6 +345,21 @@ func (a *applier) moveSidecars(ctx context.Context, e Entry, sideMoves []sidecar
 // settle records what one Apply did with a file's subtitles.
 func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result, report *ApplyReport) {
 	logCtx := context.WithoutCancel(ctx)
+	// "Vanished" from a folder that lists nothing is a share not mounted: the
+	// subtitle stays pending.
+	var skipped []sidecar.Skip
+	for _, s := range res.Skipped {
+		if strings.HasPrefix(s.Reason, "source vanished") && a.mover != nil {
+			if seen, _ := a.mover.FolderListed(ctx, s.Move.SrcStash); !seen {
+				report.SidecarsFailed++
+				report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending --commit`)", s.Move.SrcStash))
+				_ = a.l.NotePendingSidecar(logCtx, ledger.PendingSidecar{FileID: fileID, Src: s.Move.SrcStash, Suffix: s.Move.Suffix, Note: "its folder listed nothing"})
+				continue
+			}
+		}
+		skipped = append(skipped, s)
+	}
+	res.Skipped = skipped
 	report.SidecarsMoved += len(res.Moved)
 	report.SidecarsSkipped += len(res.Skipped)
 	report.SidecarsFailed += len(res.Failed)
@@ -358,7 +375,7 @@ func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result,
 	for _, f := range res.Failed {
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("FAILED %s → %s: %v (kept pending; the next `custodian file` tries again)", f.Move.SrcStash, f.Move.DstStash, f.Err))
 		a.logSidecar(ctx, f.Move.SrcStash, f.Move.DstStash, false, f.Err.Error())
-		_ = a.l.NotePendingSidecar(logCtx, fileID, f.Move.SrcStash, f.Err.Error())
+		_ = a.l.NotePendingSidecar(logCtx, ledger.PendingSidecar{FileID: fileID, Src: f.Move.SrcStash, Suffix: f.Move.Suffix, Note: f.Err.Error()})
 	}
 }
 
@@ -524,7 +541,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its video is not at %s (a share not mounted, or run `custodian sync`)", p.Src, p.Path))
 			continue
 		}
-		if path.Dir(dst) == path.Dir(p.Src) && strings.EqualFold(path.Base(dst), path.Base(p.Src)) {
+		if dst == p.Src {
 			// The video never left: the subtitle is beside it already.
 			if commit {
 				_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), p.FileID, p.Src)
@@ -538,21 +555,8 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 		res, err := mover.MoveOne(ctx, p.Src, dst)
 		if err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: %v (kept pending)", p.Src, err))
-			continue
-		}
-		// "Vanished" from a folder that lists nothing is a share not mounted.
-		vanished := false
-		for _, s := range res.Skipped {
-			if strings.HasPrefix(s.Reason, "source vanished") {
-				if seen, _ := mover.FolderListed(ctx, s.Move.SrcStash); !seen {
-					vanished = true
-				}
-			}
-		}
-		if vanished {
 			report.SidecarsFailed++
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending --commit`)", p.Src))
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: %v (kept pending)", p.Src, err))
 			continue
 		}
 		a.settle(ctx, p.FileID, res, report)
@@ -562,6 +566,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		return report, err
 	}
 	for _, g := range gone {
+		report.SidecarsDropped++
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: left where it is — its file is no longer in the library", g.Src))
 		if commit {
 			_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), g.FileID, g.Src)

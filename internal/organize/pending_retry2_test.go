@@ -57,7 +57,7 @@ func TestForgetPendingClearsARowWhoseFolderIsGone(t *testing.T) {
 	}
 }
 
-func TestRetryLeavesASubtitleBesideAnUnmovedVideo(t *testing.T) {
+func TestRetryGivesASubtitleItsVideosCase(t *testing.T) {
 	f, client := newFakeStash(t)
 	f.failOn["moveFiles"] = "disk full"
 	l := newTestLedger(t)
@@ -68,8 +68,9 @@ func TestRetryLeavesASubtitleBesideAnUnmovedVideo(t *testing.T) {
 	if _, err := RetryPending(context.Background(), l, mv, true, rep.RunID); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("files=%v", fs.Sorted())
-	if fs.Files["/incoming/a.en.srt"] && !fs.Files["/incoming/A.en.srt"] {
-		t.Errorf("subtitle of a video that never moved was renamed A.en.srt -> a.en.srt")
+	// Find tells case apart, so the subtitle takes its video's exact name.
+	pending, _ := l.PendingSidecars(context.Background())
+	if !fs.Files["/incoming/a.en.srt"] || len(pending) != 0 {
+		t.Errorf("files=%v pending=%v; want a.en.srt beside a.mp4 and nothing pending", fs.Sorted(), pending)
 	}
 }

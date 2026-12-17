@@ -112,7 +112,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	if !flagFileCommit {
 		if len(pending) > 0 && mover != nil {
 			rep, _ := organize.RetryPending(ctx, l, mover, false, 0)
-			fmt.Fprintf(out, "\nSubtitles left behind by earlier runs: %d\n", len(pending))
+			fmt.Fprintf(out, "\nPending subtitles: %d\n", len(pending))
 			for _, note := range rep.SidecarNotes {
 				fmt.Fprintf(out, "  %s\n", note)
 			}
@@ -175,16 +175,13 @@ func runFile(cmd *cobra.Command, _ []string) error {
 // retryPending brings the subtitles earlier runs left behind, and says how
 // that went.
 func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *sidecar.Mover, runID int64) error {
-	if mover == nil {
-		return nil
-	}
 	rep, err := organize.RetryPending(ctx, l, mover, true, runID)
 	if err != nil {
 		return err
 	}
-	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed; n > 0 {
-		fmt.Fprintf(out, "\nSubtitles left behind by earlier runs: %d brought, %d settled where they were, %d still pending\n",
-			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsFailed)
+	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed + rep.SidecarsDropped; n > 0 || len(rep.SidecarNotes) > 0 {
+		fmt.Fprintf(out, "\nPending subtitles: %d brought, %d settled where they were, %d of files gone dropped, %d still pending (the next `custodian file --commit` tries again)\n",
+			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsDropped, rep.SidecarsFailed)
 		for _, note := range rep.SidecarNotes {
 			fmt.Fprintf(out, "  %s\n", note)
 		}

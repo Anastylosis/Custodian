@@ -311,7 +311,7 @@ func resolveSignature(ctx context.Context, l *ledger.Ledger, arg string) (ledger
 }
 
 func runGroups(cmd *cobra.Command, _ []string) error {
-	_, l, _, cleanup, err := loadLedgerAndClient(flagGroupsLedger)
+	_, l, _, cleanup, err := loadLedgerForReading(flagGroupsLedger)
 	if err != nil {
 		return err
 	}

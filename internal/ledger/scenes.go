@@ -415,8 +415,9 @@ func (l *Ledger) AddPendingSidecar(ctx context.Context, p PendingSidecar) error 
 }
 
 // NotePendingSidecar records why a pending subtitle is still pending.
-func (l *Ledger) NotePendingSidecar(ctx context.Context, fileID, src, note string) error {
-	_, err := l.db.ExecContext(ctx, `UPDATE pending_sidecar SET note = ? WHERE file_id = ? AND src = ?`, note, fileID, src)
+func (l *Ledger) NotePendingSidecar(ctx context.Context, p PendingSidecar) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO pending_sidecar (file_id, src, suffix, note) VALUES (?, ?, ?, ?)
+		ON CONFLICT (file_id, src) DO UPDATE SET note = excluded.note`, p.FileID, p.Src, p.Suffix, p.Note)
 	return err
 }
 
