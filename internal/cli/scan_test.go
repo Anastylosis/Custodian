@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +181,12 @@ func TestBuildGeneratorsGivesMultifileTheConfiguredRules(t *testing.T) {
 		if got := filed(path); got != want {
 			t.Errorf("filed(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
+func TestFormatSummaryReportsGroupsDismissedByAnEarlierRuling(t *testing.T) {
+	got := formatSummary(evidence.Summary{Dismissed: 2, DismissedBytes: 2 << 30, VetoDismissed: 1, VetoDismissedBytes: 1 << 30})
+	if !strings.Contains(got, "    of which 1 (1.00 GiB): only because they hold two files an earlier dismissal ruled apart") {
+		t.Errorf("formatSummary =\n%s\nwant the veto-dismissed line", got)
 	}
 }

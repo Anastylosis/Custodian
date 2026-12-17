@@ -342,8 +342,12 @@ func TestRunKeepsANotDuplicateRulingWhenTheGroupLosesAMember(t *testing.T) {
 		t.Fatalf("PutDecision: %v", err)
 	}
 
-	if summary := runStashID(t, l); summary.Certain != 0 || summary.Dismissed != 1 {
+	summary := runStashID(t, l)
+	if summary.Certain != 0 || summary.Dismissed != 1 {
 		t.Errorf("summary = %+v, want the remaining pair dismissed", summary)
+	}
+	if summary.VetoDismissed != 1 || summary.VetoDismissedBytes != summary.DismissedBytes {
+		t.Errorf("VetoDismissed = %d (%d bytes), want the pair counted as dismissed by the earlier ruling", summary.VetoDismissed, summary.VetoDismissedBytes)
 	}
 }
 

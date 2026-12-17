@@ -156,6 +156,10 @@ func formatSummary(s evidence.Summary) string {
 	out += fmt.Sprintf("  probable:    %d (%s) — review only, plan does not choose a keeper yet\n", s.Probable, confirm.HumanBytes(s.ProbableBytes))
 	out += fmt.Sprintf("  rejected:    %d (%s)\n", s.Rejected, confirm.HumanBytes(s.RejectedBytes))
 	out += fmt.Sprintf("  dismissed:   %d (%s)\n", s.Dismissed, confirm.HumanBytes(s.DismissedBytes))
+	if s.VetoDismissed > 0 {
+		out += fmt.Sprintf("    of which %d (%s): only because they hold two files an earlier dismissal ruled apart — `custodian groups --verdict dismissed` names the ruling\n",
+			s.VetoDismissed, confirm.HumanBytes(s.VetoDismissedBytes))
+	}
 	if s.Settled > 0 {
 		out += fmt.Sprintf("  settled:     %d — already quarantined or reclaimed, left untouched\n", s.Settled)
 	}

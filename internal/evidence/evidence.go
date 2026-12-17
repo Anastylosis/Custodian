@@ -215,6 +215,11 @@ type Summary struct {
 	// operator has to look at in Stash because no rule here will pick one.
 	MultifileMismatch int
 
+	// VetoDismissed counts, among Dismissed, the groups dismissed only because
+	// they hold a pair an earlier dismissal ruled apart.
+	VetoDismissed      int
+	VetoDismissedBytes int64
+
 	// Settled counts groups the generators found again that `apply` or
 	// `prune` has already acted on. They are left exactly as the acting run
 	// recorded them, and judged by nobody.
@@ -283,6 +288,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		return Summary{}, fmt.Errorf("evidence: %w", err)
 	}
 
+	vetoed := map[string]bool{}
 	groups := make([]Group, 0, len(order))
 	var settledCount int
 	for _, sig := range order {
@@ -295,8 +301,12 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 
 	for i := range groups {
 		p.Judge(&groups[i])
-		if err := applyDecision(ctx, l, &groups[i]); err != nil {
+		byPair, err := applyDecision(ctx, l, &groups[i])
+		if err != nil {
 			return Summary{}, err
+		}
+		if byPair {
+			vetoed[groups[i].Signature] = true
 		}
 		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], awaiting); err != nil {
 			return Summary{}, err
@@ -308,6 +318,12 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	}
 
 	summary := summarize(groups)
+	for _, g := range groups {
+		if vetoed[g.Signature] && g.Verdict == Dismissed {
+			summary.VetoDismissed++
+			summary.VetoDismissedBytes += g.Reclaimable
+		}
+	}
 	summary.Settled = settledCount
 	summary.Generators = genSummaries
 	summary.Duration = time.Since(start)
@@ -480,40 +496,40 @@ func unionSceneIDs(a, b []string) []string {
 // in this direction costs nothing and `groups restore` lifts it. The group
 // is dismissed whole rather than split around the pair: which of the two a
 // third copy belongs with is exactly what nobody has looked at yet.
-func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) error {
+func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) (byPair bool, err error) {
 	d, ok, err := l.GetDecision(ctx, g.Signature)
 	if err != nil {
-		return fmt.Errorf("evidence: reading decision for %s: %w", g.Signature, err)
+		return false, fmt.Errorf("evidence: reading decision for %s: %w", g.Signature, err)
 	}
 	if ok && d.Vetoes() {
 		g.Verdict = Dismissed
 		g.Reason = decisionReason(d)
-		return nil
+		return false, nil
 	}
 
 	veto, vetoed, err := l.VetoedPair(ctx, g.Signature)
 	if err != nil {
-		return fmt.Errorf("evidence: reading vetoed pairs for %s: %w", g.Signature, err)
+		return false, fmt.Errorf("evidence: reading vetoed pairs for %s: %w", g.Signature, err)
 	}
 	if vetoed {
 		g.Verdict = Dismissed
 		g.Reason = ledger.VetoReason(veto)
-		return nil
+		return true, nil
 	}
 
 	if !ok || d.Kind != "duplicate" {
-		return nil
+		return false, nil
 	}
 	// `groups confirm` refuses a one-scene group, so this is a decision
 	// recorded against the signature when it meant something else — the
 	// primary file's oshash, before a merge put a second file beside it.
 	// Confirming two scenes are one says nothing about these two files.
 	if hasEvidenceKind(g, "multifile_mismatch") {
-		return nil
+		return false, nil
 	}
 	g.Verdict = Certain
 	g.Reason = decisionReason(d)
-	return nil
+	return false, nil
 }
 
 // decisionReason is what a group says about the decision it carries: the
