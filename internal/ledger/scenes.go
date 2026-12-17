@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path"
 	"strings"
 
 	stash "github.com/Anastylosis/stash-go"
@@ -369,6 +370,16 @@ func boolToInt(b bool) int {
 func fingerprintPtr(f stash.File, kind string) *string {
 	if v, ok := f.Fingerprint(kind); ok {
 		return &v
+	}
+	return nil
+}
+
+// SetFilePath records where a file is now after custodian moved it, so the
+// next plan starts from there instead of from the path a sync last saw.
+func (l *Ledger) SetFilePath(ctx context.Context, fileID, p string) error {
+	_, err := l.db.ExecContext(ctx, `UPDATE file SET path = ?, basename = ? WHERE id = ?`, p, path.Base(p), fileID)
+	if err != nil {
+		return fmt.Errorf("ledger: setting the path of file %s: %w", fileID, err)
 	}
 	return nil
 }

@@ -194,3 +194,23 @@ func TestPrintApplyReportSaysWhenTheRunStoppedEarly(t *testing.T) {
 		t.Errorf("report does not say the run stopped:\n%s", b.String())
 	}
 }
+
+// Files an earlier run already moved, with the ledger still at the old path,
+// are not missing videos: they are counted as already there, and the run goes
+// on to the one still pending.
+func TestExecuteCountsFilesAlreadyAtTheirTargetAndCarriesOn(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem(
+		"/data/P/2024-01-01_P-T_1080p.mp4", "/data/P/2024-01-02_P-T_1080p.mp4", "/data/P/2024-01-03_P-T_1080p.mp4",
+		"/incoming/d.mp4", "/incoming/d.en.srt")
+
+	report, err := Execute(context.Background(), client, l,
+		manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4"), testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got := movedIDs(f); got != "f4" || report.AlreadyThere != 3 || report.Stopped != "" {
+		t.Fatalf("moved %q, already there %d, stopped %q; want f4 moved, 3 already there, no stop", got, report.AlreadyThere, report.Stopped)
+	}
+}

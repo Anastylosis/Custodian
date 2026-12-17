@@ -524,3 +524,27 @@ func TestMultiFileScenesReturnsEachFilesFingerprints(t *testing.T) {
 		t.Errorf("file 9 = %+v, want no fingerprints", f)
 	}
 }
+
+func TestSetFilePathRecordsWhereCustodianMovedAFile(t *testing.T) {
+	l := newTestLedger(t)
+	ctx := context.Background()
+	runID, err := l.BeginRun(ctx, "full", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenes := twoScenes()
+	if err := l.UpsertScenes(ctx, runID, scenes); err != nil {
+		t.Fatal(err)
+	}
+	id := scenes[0].Files[0].ID
+	if err := l.SetFilePath(ctx, id, "/data/P/filed.mp4"); err != nil {
+		t.Fatalf("SetFilePath: %v", err)
+	}
+	var p, base string
+	if err := l.DB().QueryRowContext(ctx, `SELECT path, basename FROM file WHERE id = ?`, id).Scan(&p, &base); err != nil {
+		t.Fatal(err)
+	}
+	if p != "/data/P/filed.mp4" || base != "filed.mp4" {
+		t.Errorf("file row = %s, %s", p, base)
+	}
+}
