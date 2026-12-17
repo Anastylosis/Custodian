@@ -3,7 +3,6 @@ package organize
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -35,16 +34,12 @@ func TestAnIdleCommitSettlesASubtitleBesideItsVideo(t *testing.T) {
 }
 
 func TestThePinnedNoteCommandSurvivesTheShell(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh")
-	}
 	for _, src := range []string{"/n/$HOME/a.srt", "/n/a`id`.srt", "/n/a$(id).srt", `/n/x"y.srt`, "/n/it's.srt", "/n/tab\there.srt"} {
 		note := pinnedNote(src)
 		i := strings.Index(note, "--forget-pending ")
 		arg := strings.TrimSuffix(strings.TrimSuffix(note[i+len("--forget-pending "):], "`)"), " --commit")
-		out, err := exec.Command(sh, "-c", "printf %s "+arg).Output()
-		if err != nil || string(out) != src {
+		out, err := pasted(t, arg)
+		if err != nil || out != src {
 			t.Errorf("%q pasted gives %q (%v)", src, out, err)
 		}
 	}

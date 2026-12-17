@@ -1301,7 +1301,7 @@ func r19Shrink(t *testing.T, seed uint64, trail []r19Op, kind string, strict boo
 }
 
 func TestRandomSessionsWithOperatorActions(t *testing.T) {
-	seeds, start := 40, 1
+	seeds, start := platformSeeds(40), 1
 	if s := os.Getenv("CUSTODIAN_SESSIONS_SEEDS"); s != "" {
 		seeds, _ = strconv.Atoi(s)
 	}

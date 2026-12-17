@@ -18,7 +18,7 @@ import (
 // short of 6000 s, and the larger file, so quality alone would keep it.
 func TestACutIsNeverKept(t *testing.T) {
 	ops := []string{"scan", "rejudge", "stale", "drop", "refetch", "confirm", "dismiss", "restore", "third", "lenient", "zero", "disagree", "dropone"}
-	for seed := uint64(1); seed <= 300; seed++ {
+	for seed := uint64(1); seed <= uint64(platformSeeds(300)); seed++ {
 		r := rand.New(rand.NewPCG(seed, seed*7))
 		ctx := context.Background()
 		l := newTestLedger(t)

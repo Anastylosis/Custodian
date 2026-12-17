@@ -655,12 +655,12 @@ func ForgetPending(ctx context.Context, l *ledger.Ledger, srcs []string, commit 
 	return found, unknown, nil
 }
 
-// shellQuote quotes s so a pasted command takes it as is: single quotes for
-// a POSIX shell (nothing inside is expanded), double quotes with any inner
-// one doubled on Windows, which cmd and PowerShell both read.
+// shellQuote quotes s so a pasted command takes it as is: single quotes, in
+// which nothing expands, for a POSIX shell and for PowerShell (Windows'
+// default, which would expand $(...) inside double quotes).
 func shellQuote(s string) string {
 	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

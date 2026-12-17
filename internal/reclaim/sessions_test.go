@@ -344,7 +344,7 @@ func (w *genWorld) checkAt(final bool) string {
 }
 
 func TestRandomSessionsKeepWholeCopiesAndSettle(t *testing.T) {
-	seeds, start, steps := 40, 1, 25
+	seeds, start, steps := platformSeeds(40), 1, 25
 	if s := os.Getenv("CUSTODIAN_GEN_SEEDS"); s != "" {
 		seeds, _ = strconv.Atoi(s)
 	}

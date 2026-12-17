@@ -353,7 +353,7 @@ func r20Shrink(t *testing.T, seed uint64, trail []r19Op, kind string, strict boo
 }
 
 func TestLongSessionsWithHandEdits(t *testing.T) {
-	seeds, start, steps := 40, 1, 60
+	seeds, start, steps := platformSeeds(40), 1, 60
 	if s := os.Getenv("CUSTODIAN_LONG_SEEDS"); s != "" {
 		seeds, _ = strconv.Atoi(s)
 	}
