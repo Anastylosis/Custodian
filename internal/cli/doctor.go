@@ -83,7 +83,7 @@ generate task instead of printing the report. Dry run by default.`,
 }
 
 func runDoctor(cmd *cobra.Command, _ []string) error {
-	cfg, l, client, cleanup, err := loadLedgerForReading(flagDoctorLedger)
+	cfg, l, client, cleanup, err := openLedgerAndClient(flagDoctorLedger, flagDoctorGenerate && flagDoctorCommit)
 	if err != nil {
 		return err
 	}

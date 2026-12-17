@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	// Registers the "sqlite" driver; Open dials it by name.
 	_ "modernc.org/sqlite"
@@ -44,11 +45,19 @@ func Open(path string) (*Ledger, error) {
 	db.SetMaxIdleConns(1)
 
 	l := &Ledger{db: db}
-	if err := l.applySchema(context.Background()); err != nil {
-		_ = db.Close()
-		return nil, err
+	// A reader opens without the run lock, so two first opens or upgrades can
+	// meet; the loser finds the work done on a later try.
+	for try := 0; ; try++ {
+		err = l.applySchema(context.Background())
+		if err == nil {
+			return l, nil
+		}
+		if try == 4 {
+			_ = db.Close()
+			return nil, err
+		}
+		time.Sleep(time.Duration(200*(try+1)) * time.Millisecond)
 	}
-	return l, nil
 }
 
 // Close closes the underlying database.

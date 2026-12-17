@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // ErrLocked means another custodian run holds the ledger.
@@ -13,6 +14,10 @@ var ErrLocked = errors.New("another custodian run is using this ledger — wait 
 // cannot interleave writes; the OS drops it if the process dies. Release
 // with the returned func.
 func Lock(path string) (func(), error) {
+	// Beside the real file: a symlink to the ledger must share its lock.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: opening the run lock: %w", err)

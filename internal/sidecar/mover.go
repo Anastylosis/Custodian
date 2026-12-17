@@ -467,5 +467,24 @@ func (mv *Mover) FolderListed(ctx context.Context, p string) (bool, error) {
 	if err != nil {
 		return false, namingDir(err, dirLocal)
 	}
-	return len(entries) > 0, nil
+	if len(entries) > 0 {
+		return true, nil
+	}
+	// A folder the move emptied, or one deleted: the share is there if the
+	// folder above lists anything besides it.
+	leaf := pathmap.Base(pathmap.Dir(p))
+	parentLocal, err := mv.mp.ToLocal(pathmap.Dir(pathmap.Dir(p)))
+	if err != nil {
+		return false, nil
+	}
+	above, err := mv.fs.ReadDir(ctx, parentLocal)
+	if err != nil {
+		return false, nil
+	}
+	for _, e := range above {
+		if e.Name != leaf {
+			return true, nil
+		}
+	}
+	return false, nil
 }

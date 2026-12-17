@@ -180,8 +180,12 @@ func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *s
 		return err
 	}
 	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed + rep.SidecarsDropped; n > 0 || len(rep.SidecarNotes) > 0 {
-		fmt.Fprintf(out, "\nPending subtitles: %d brought, %d settled where they were, %d of files gone dropped, %d still pending (the next `custodian file --commit` tries again)\n",
-			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsDropped, rep.SidecarsFailed)
+		next := ""
+		if rep.SidecarsFailed > 0 {
+			next = " (the next `custodian file --commit` tries again)"
+		}
+		fmt.Fprintf(out, "\nPending subtitles: %d brought, %d settled where they were, %d dropped (file gone), %d still pending%s\n",
+			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsDropped, rep.SidecarsFailed, next)
 		for _, note := range rep.SidecarNotes {
 			fmt.Fprintf(out, "  %s\n", note)
 		}

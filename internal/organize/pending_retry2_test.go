@@ -36,13 +36,12 @@ func TestSameRunRetryKeepsATimedOutMovesRows(t *testing.T) {
 	}
 }
 
-func TestForgetPendingClearsARowWhoseFolderIsGone(t *testing.T) {
+func TestForgetPendingClearsARowWhileTheShareIsDown(t *testing.T) {
 	l := newTestLedger(t)
 	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/data/B/1.mp4", "1.mp4", 1080)}}})
 	pendSidecar(t, l, "f1", "/incoming/S/1.en.srt", ".en.srt")
-	fs := vfs.NewMem("/data/B/1.mp4", "/incoming/other.mp4") // share mounted, /incoming/S gone
-	mv := testMover(t, fs)
-	rep, err := RetryPending(context.Background(), l, mv, true, 0)
+	fs := vfs.NewMem("/data/B/1.mp4") // /incoming lists nothing: not mounted
+	rep, err := RetryPending(context.Background(), l, testMover(t, fs), true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +53,19 @@ func TestForgetPendingClearsARowWhoseFolderIsGone(t *testing.T) {
 	}
 	if p, _ := l.PendingSidecars(context.Background()); len(p) != 0 {
 		t.Errorf("still pending after --forget-pending: %v", p)
+	}
+}
+
+func TestARowWhoseFolderIsGoneSettles(t *testing.T) {
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/data/B/1.mp4", "1.mp4", 1080)}}})
+	pendSidecar(t, l, "f1", "/incoming/S/1.en.srt", ".en.srt")
+	fs := vfs.NewMem("/data/B/1.mp4", "/incoming/other.mp4") // share mounted, /incoming/S gone
+	if _, err := RetryPending(context.Background(), l, testMover(t, fs), true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := l.PendingSidecars(context.Background()); len(p) != 0 {
+		t.Errorf("still pending though the folder is gone from a mounted share: %v", p)
 	}
 }
 
