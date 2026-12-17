@@ -65,3 +65,11 @@ func TestR21CanaryAGoneLosersLengthHoldsTheKeeper(t *testing.T) {
 		t.Errorf("%s\ntrail %v", v, trail)
 	}
 }
+
+// After quarantine_dir changes and Stash re-creates a scene from the old one,
+// a multifile group does not keep the copy there and delete the library's.
+func TestR24AMultifileNeverKeepsAFileInAnOldQuarantine(t *testing.T) {
+	if v, trail, _ := r20Run(t, 1, 0, r20Parse("new:1:101:1014650 new:10:28:61500 new:11:55:1014520 new:19:15:59300 new:20:88:1014520 new:21:42:59300 new:25:33:59900 dupfile:25:g194 cycle:17 qdir outage:2 back"), false); v != "" {
+		t.Errorf("%s\ntrail %v", v, trail)
+	}
+}

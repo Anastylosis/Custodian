@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 )
@@ -226,6 +227,31 @@ func (l *Ledger) moveDestinations(ctx context.Context) (map[string]bool, error) 
 			return nil, fmt.Errorf("ledger: scanning move destination row: %w", err)
 		}
 		out[to] = true
+	}
+	return out, rows.Err()
+}
+
+// QuarantineDirs is every folder an apply run has moved a file into: earlier
+// quarantine dirs stay quarantine after quarantine_dir changes.
+func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
+	rows, err := l.db.QueryContext(ctx,
+		`SELECT DISTINCT m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
+		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != ''`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying quarantine dirs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]bool{}
+	var out []string
+	for rows.Next() {
+		var to string
+		if err := rows.Scan(&to); err != nil {
+			return nil, fmt.Errorf("ledger: scanning quarantine dir row: %w", err)
+		}
+		if d := path.Dir(to); !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
 	}
 	return out, rows.Err()
 }

@@ -129,7 +129,11 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 		return rep, err
 	}
 
-	a := &applier{client: client, l: l, opts: opts, names: names}
+	oldDirs, err := l.QuarantineDirs(ctx)
+	if err != nil {
+		return rep, err
+	}
+	a := &applier{client: client, l: l, opts: opts, names: names, oldDirs: oldDirs}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "apply", "")
 		if err != nil {
@@ -161,6 +165,8 @@ type applier struct {
 	// (ownTags) so the union can leave them behind.
 	own   *ownTags
 	names *quarantineNames
+	// oldDirs are earlier quarantine dirs: a copy there is never kept.
+	oldDirs []string
 	// watch reads the sidecar plans' errors across the run: it is what tells
 	// one stale path from a library that is not reachable at all.
 	watch sidecar.Watch
@@ -401,6 +407,19 @@ func (a *applier) write(ctx context.Context, fresh freshGroup, plans []loserPlan
 	return nil
 }
 
+// quarantineOf is the quarantine dir, current or earlier, holding p, or "".
+func (a *applier) quarantineOf(p string) string {
+	if insideDir(p, a.opts.QuarantineDir) {
+		return a.opts.QuarantineDir
+	}
+	for _, d := range a.oldDirs {
+		if insideDir(p, d) {
+			return d
+		}
+	}
+	return ""
+}
+
 // freshGroup is one group as Stash reports it right now, not as the ledger
 // remembers it.
 type freshGroup struct {
@@ -425,9 +444,9 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if err != nil || reason != "" {
 		return out, reason, err
 	}
-	if pf := keeper.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
+	if pf := keeper.PrimaryFile(); a.quarantineOf(pf.Path) != "" {
 		return out, fmt.Sprintf("keeper %s's file %s is inside %s — move it into the library and sync, or re-plan",
-			g.Keeper, pf.Path, a.opts.QuarantineDir), nil
+			g.Keeper, pf.Path, a.quarantineOf(pf.Path)), nil
 	}
 	// By the ledger, not the path: quarantine_dir may have changed since.
 	if other, err := a.l.QuarantinedWith(ctx, g.Keeper, g.Signature); err != nil || other != "" {
@@ -1239,6 +1258,11 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	if chosenFile == nil {
 		mr.Skipped, mr.Reason = true, fmt.Sprintf("chosen file %s is no longer on scene %s", chosen, sceneID)
+		return mr
+	}
+	if dir := a.quarantineOf(chosenFile.Path); dir != "" {
+		mr.Skipped, mr.Reason = true, fmt.Sprintf(
+			"chosen file %s is inside %s — move it into the library and sync, or re-plan", chosenFile.Path, dir)
 		return mr
 	}
 	mr.Kept, mr.KeptPath = chosenFile.ID, chosenFile.Path

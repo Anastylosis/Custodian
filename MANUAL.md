@@ -605,6 +605,8 @@ something it did not judge:
 - the keeper or a loser is a loser in another `quarantined` group. This goes
   by the ledger, not the path, so a changed `quarantine_dir` cannot turn the
   old quarantine into library: prune or undo that group first.
+- the copy to keep sits in the quarantine directory or in any earlier one an
+  `apply` moved files into (a scene Stash re-created there after an outage).
 
 A skipped group says what to re-run (`sync`, then `scan`).
 
