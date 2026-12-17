@@ -548,3 +548,32 @@ func TestSetFilePathRecordsWhereCustodianMovedAFile(t *testing.T) {
 		t.Errorf("file row = %s, %s", p, base)
 	}
 }
+
+// Only a failed, unskipped move of this video's own subtitles, in the run that
+// last moved the file and not moved since, counts as left behind.
+func TestFailedSidecarsFromCountsOnlyThisVideosFailures(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	runID, _ := l.BeginRun(ctx, "file", "")
+	log := func(kind, target, from string, ok *bool, note string) {
+		id, err := l.AppendMutation(ctx, Mutation{RunID: runID, Kind: kind, Target: target, From: from})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok != nil {
+			_ = l.MarkMutation(ctx, id, *ok, note)
+		}
+	}
+	yes, no := true, false
+	log("move", "file f1", "/in/T.mp4", &yes, "")
+	log("sidecar", "T2.en.srt", "/in/T2.en.srt", &no, "permission denied") // another video
+	log("sidecar", "T.fr.srt", "/in/T.fr.srt", nil, "")                    // moved, never stamped
+	log("sidecar", "T.de.srt", "/in/T.de.srt", &no, "skipped: destination exists")
+	if n, err := l.FailedSidecarsFrom(ctx, "/in/T.mp4", "f1"); err != nil || n != 0 {
+		t.Errorf("count = %d, %v; want 0", n, err)
+	}
+	log("sidecar", "T.en.srt", "/in/T.en.srt", &no, "permission denied")
+	if n, _ := l.FailedSidecarsFrom(ctx, "/in/T.mp4", "f1"); n != 1 {
+		t.Errorf("count = %d; want the one real failure", n)
+	}
+}

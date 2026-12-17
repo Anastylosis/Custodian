@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ApplyPlan collects the actionable entries for the commit step.
@@ -51,13 +53,18 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 	var watch sidecar.Watch
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
 	for i, e := range all {
+		// Asked before every entry, as Execute does.
+		if stop := watch.Stopped(); stop != nil {
+			notes = append(notes, fmt.Sprintf("--commit would stop here, with %d file(s) not attempted: %v", len(all)-i, stop))
+			break
+		}
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		var left []sidecar.PlannedMove
 		if moved, ok := lastMoved(ctx, mover, l, e, err); ok {
 			// The subtitles an earlier run failed to bring are still at the old path.
 			var lerr error
 			if left, lerr = mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); lerr == nil {
-				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, left)
+				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, e.FileID, left)
 			}
 			if lerr != nil {
 				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
@@ -74,7 +81,7 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 		} else if st == sidecar.FilePresent {
 			there, lerr := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			if lerr == nil {
-				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, there)
+				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, e.FileID, there)
 			}
 			if lerr != nil {
 				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
@@ -88,10 +95,6 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, err))
 			watch.Observe(err)
-			if stop := watch.Stopped(); stop != nil {
-				notes = append(notes, fmt.Sprintf("--commit would stop here, with %d file(s) not attempted: %v", len(all)-i-1, stop))
-				break
-			}
 			continue
 		}
 		watch.Observe(nil)
@@ -272,7 +275,7 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		// path; they go with this move, and the path is recorded only if they do.
 		var err error
 		if leftBehind, err = a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); err == nil {
-			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, leftBehind)
+			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, e.FileID, leftBehind)
 		}
 		if err != nil {
 			a.leftBehindFailed(e, err, report)
@@ -294,7 +297,7 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		// Moved before, by a run that may have stopped before its subtitles.
 		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 		if err == nil {
-			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, left)
+			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, e.FileID, left)
 		}
 		if err != nil {
 			a.leftBehindFailed(e, err, report)
@@ -372,7 +375,7 @@ func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedM
 	}
 	for _, s := range res.Skipped {
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("skipped %s: %s", s.Move.SrcStash, s.Reason))
-		a.logSidecar(ctx, s.Move.SrcStash, s.Move.DstStash, false, s.Reason)
+		a.logSidecar(ctx, s.Move.SrcStash, s.Move.DstStash, false, "skipped: "+s.Reason)
 	}
 	for _, f := range res.Failed {
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("FAILED %s → %s: %v", f.Move.SrcStash, f.Move.DstStash, f.Err))
@@ -382,6 +385,8 @@ func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedM
 }
 
 func (a *applier) logSidecar(ctx context.Context, from, to string, ok bool, note string) {
+	// The move has happened either way; its row must not be left unstamped.
+	ctx = context.WithoutCancel(ctx)
 	id, err := a.l.AppendMutation(ctx, ledger.Mutation{
 		RunID: a.runID, Kind: "sidecar", Target: path.Base(from), From: from, To: to,
 	})
@@ -513,11 +518,11 @@ var HumanBytes = confirm.HumanBytes
 // leftBehindUnseen is an error when a run is known to have left subtitles
 // beside video but its folder now lists nothing: a share not mounted, so the
 // path must not be recorded over them.
-func leftBehindUnseen(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, video string, left []sidecar.PlannedMove) error {
+func leftBehindUnseen(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, video, fileID string, left []sidecar.PlannedMove) error {
 	if l == nil || len(left) > 0 {
 		return nil
 	}
-	n, err := l.FailedSidecarsFrom(ctx, video)
+	n, err := l.FailedSidecarsFrom(ctx, video, fileID)
 	if err != nil || n == 0 {
 		return err
 	}
@@ -534,7 +539,7 @@ func (a *applier) leftBehindFailed(e Entry, err error, report *ApplyReport) {
 	a.watch.Observe(err)
 	report.Failed++
 	report.Failures = append(report.Failures, fmt.Sprintf(
-		"file %s: left as the ledger has it — %v (if that folder was removed, `custodian sync --full`)", e.FileID, err))
+		"file %s: left as the ledger has it — %v (if those subtitles were moved or removed by hand, or the folder was, `custodian sync --full`)", e.FileID, err))
 }
 
 // withoutClaimed drops from moves any whose source another plan already claims.
@@ -542,13 +547,15 @@ func withoutClaimed(moves, claimed []sidecar.PlannedMove) []sidecar.PlannedMove 
 	if len(claimed) == 0 {
 		return moves
 	}
+	// Folded, so a case-insensitive share's two spellings of one folder match.
+	key := func(p string) string { return strings.ToLower(norm.NFC.String(p)) }
 	taken := map[string]bool{}
 	for _, m := range claimed {
-		taken[m.SrcLocal] = true
+		taken[key(m.SrcLocal)] = true
 	}
 	var out []sidecar.PlannedMove
 	for _, m := range moves {
-		if !taken[m.SrcLocal] {
+		if !taken[key(m.SrcLocal)] {
 			out = append(out, m)
 		}
 	}

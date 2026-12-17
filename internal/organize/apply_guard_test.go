@@ -502,3 +502,27 @@ func TestExecuteDoesNotRecordOverSubtitlesItCannotSee(t *testing.T) {
 		t.Errorf("failed %d, ledger path %q; want it held at the old path", report.Failed, p)
 	}
 }
+
+// The dry run stops where --commit would, refusals included.
+func TestPreviewStopsWhereTheCommitWould(t *testing.T) {
+	l := newTestLedger(t)
+	var scenes []stash.Scene
+	plan := &ApplyPlan{}
+	runID, _ := l.BeginRun(context.Background(), "file", "")
+	for i := 1; i <= 3; i++ {
+		n := string(rune('0' + i))
+		scenes = append(scenes, stash.Scene{ID: n, Files: []stash.File{file("f"+n, "/in"+n+"/v.mp4", "v.mp4", 1080)}})
+		mid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f" + n, From: "/in" + n + "/v.mp4", To: "/A/v" + n + ".mp4"})
+		_ = l.MarkMutation(context.Background(), mid, true, "")
+		sid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "sidecar", Target: "v.en.srt", From: "/in" + n + "/v.en.srt"})
+		_ = l.MarkMutation(context.Background(), sid, false, "permission denied")
+		plan.Moves = append(plan.Moves, Entry{SceneID: n, FileID: "f" + n, CurrentPath: "/in" + n + "/v.mp4", TargetPath: "/B/v" + n + ".mp4", Status: "move"})
+	}
+	seedScan(t, l, scenes)
+	plan.Moves = append(plan.Moves, Entry{SceneID: "9", FileID: "f9", CurrentPath: "/ok/w.mp4", TargetPath: "/B/w.mp4", Status: "move"})
+	fs := vfs.NewMem("/A/v1.mp4", "/A/v2.mp4", "/A/v3.mp4", "/ok/w.mp4", "/ok/w.en.srt")
+	n, notes := PreviewSidecars(context.Background(), plan, testMover(t, fs), l)
+	if n != 0 || len(notes) == 0 || !strings.Contains(notes[len(notes)-1], "--commit would stop here") {
+		t.Errorf("preview = %d sidecars, notes %q; want it to stop before the fourth", n, notes)
+	}
+}
