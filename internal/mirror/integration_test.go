@@ -87,8 +87,18 @@ func TestIntegrationSync(t *testing.T) {
 	if incReport.Kind != "incremental" {
 		t.Errorf("Kind = %q, want incremental", incReport.Kind)
 	}
-	if incReport.Scenes != 0 {
-		t.Errorf("incremental Scenes = %d, want 0 (nothing changed since the full sync)", incReport.Scenes)
+	// The overlap window (sinceOverlap) re-fetches scenes written near the
+	// mark; re-fetching them must change nothing.
+	if incReport.Scenes > stats.ScenesLive {
+		t.Errorf("incremental Scenes = %d, want at most %d", incReport.Scenes, stats.ScenesLive)
+	}
+	after, err := l.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if after.ScenesLive != stats.ScenesLive || after.FilesLive != stats.FilesLive {
+		t.Errorf("incremental sync changed the ledger: scenes %d→%d, files %d→%d",
+			stats.ScenesLive, after.ScenesLive, stats.FilesLive, after.FilesLive)
 	}
 
 	full2, err := Sync(ctx, client, l, Options{Full: true})

@@ -614,6 +614,9 @@ something it did not judge:
   after an outage). `plan` and `scan` rank those folders as quarantine too, so
   a re-plan picks another copy; a folder emptied by `undo` or by hand is
   released.
+- the keeper's scene also holds a longer file than its primary (a hand merge
+  in Stash): make that file the primary, or move it to a scene of its own.
+  `prune` refuses the same, rather than delete that file as a leftover.
 
 A skipped group says what to re-run (`sync`, then `scan`).
 
