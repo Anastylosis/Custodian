@@ -401,8 +401,8 @@ func TestRetryPendingSettlesWhatCannotBeBrought(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, _ := l.PendingSidecars(context.Background())
-	if len(pending) != 0 || rep.SidecarsSkipped != 2 {
-		t.Errorf("skipped %d, pending %v; want both settled and reported", rep.SidecarsSkipped, pending)
+	if len(pending) != 0 || rep.SidecarsSkipped != 1 || rep.SidecarsVanished != 1 {
+		t.Errorf("skipped %d, gone %d, pending %v; want both settled and reported", rep.SidecarsSkipped, rep.SidecarsVanished, pending)
 	}
 }
 

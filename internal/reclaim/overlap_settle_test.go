@@ -5,52 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	stash "github.com/Anastylosis/stash-go"
 )
 
 func withRes(sc *stash.Scene, w, h int) { sc.Files[0].Width, sc.Files[0].Height = w, h }
-
-// planAll runs keeper.Choose the way cli.choose does and stores it.
-func planAll(t *testing.T, l *ledger.Ledger) map[string]string {
-	t.Helper()
-	ctx := t.Context()
-	groups, err := l.Groups(ctx, ledger.GroupFilter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, g := range groups {
-		ids = append(ids, g.SceneIDs...)
-	}
-	files, err := l.PrimaryFiles(ctx, ids)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]string{}
-	var ov keeper.Overlaps
-	for _, i := range keeper.LargestFirst(groups) {
-		g := groups[i]
-		if g.Verdict != ledger.VerdictCertain {
-			continue
-		}
-		r := keeper.DefaultRules()
-		if r.Cuts, err = l.CutScenes(ctx, g.SceneIDs); err != nil {
-			t.Fatal(err)
-		}
-		if r.Runtimes, r.Complete, r.Merged, err = l.Wholeness(ctx, g.SceneIDs); err != nil {
-			t.Fatal(err)
-		}
-		c := ov.Choose(g, files, r)
-		if err := l.SetChoice(ctx, g.Signature, c.Keeper, c.Losers, c.Steps); err != nil {
-			t.Fatal(err)
-		}
-		out[g.Signature] = c.Keeper
-		t.Logf("plan %s keeper=%s steps=%+v", g.Signature, c.Keeper, c.Steps)
-	}
-	return out
-}
 
 // dismissForTest is cli.dismissGroup's ledger writes.
 func dismissForTest(t *testing.T, l *ledger.Ledger, sig string) {

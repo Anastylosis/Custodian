@@ -73,6 +73,8 @@ type Mover struct {
 	src  vfs.FS
 	mp   *pathmap.Mapper
 	exts []string
+	// roots are Stash's library roots: FolderListed never climbs above one.
+	roots []string
 }
 
 // NewMover builds a Mover. exts may be nil to use DefaultExtensions.
@@ -471,7 +473,11 @@ func (mv *Mover) FolderListed(ctx context.Context, p string) (bool, error) {
 		return true, nil
 	}
 	// A folder the move emptied, or one deleted: the share is there if the
-	// folder above lists anything besides it.
+	// folder above lists anything besides it — only below a library root and
+	// a path_map prefix, where the folder above is the same share.
+	if !mv.climbable(pathmap.Dir(p)) {
+		return false, nil
+	}
 	leaf := pathmap.Base(pathmap.Dir(p))
 	parentLocal, err := mv.mp.ToLocal(pathmap.Dir(pathmap.Dir(p)))
 	if err != nil {
@@ -487,4 +493,31 @@ func (mv *Mover) FolderListed(ctx context.Context, p string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// SetRoots gives FolderListed Stash's library roots; without them it never
+// looks above a folder.
+func (mv *Mover) SetRoots(roots []string) {
+	if mv != nil {
+		mv.roots = roots
+	}
+}
+
+func (mv *Mover) climbable(folder string) bool {
+	for _, r := range mv.mp.Rules() {
+		if strings.TrimRight(folder, `/\`) == strings.TrimRight(r.StashPrefix, `/\`) {
+			return false
+		}
+	}
+	for _, r := range mv.roots {
+		if strictlyUnder(folder, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func strictlyUnder(p, root string) bool {
+	root = strings.TrimRight(root, `/\`)
+	return len(p) > len(root)+1 && strings.HasPrefix(p, root) && (p[len(root)] == '/' || p[len(root)] == '\\')
 }

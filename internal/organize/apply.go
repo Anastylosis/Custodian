@@ -108,6 +108,8 @@ type ApplyReport struct {
 	SidecarsMoved   int
 	SidecarsSkipped int
 	SidecarsFailed  int
+	// SidecarsVanished were gone from their folder, which still lists.
+	SidecarsVanished int
 	// SidecarsDropped are pending subtitles whose file has left the library.
 	SidecarsDropped int
 	// SidecarNotes carries the per-file detail worth surfacing: skips and
@@ -361,7 +363,13 @@ func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result,
 	}
 	res.Skipped = skipped
 	report.SidecarsMoved += len(res.Moved)
-	report.SidecarsSkipped += len(res.Skipped)
+	for _, s := range res.Skipped {
+		if strings.HasPrefix(s.Reason, "source vanished") {
+			report.SidecarsVanished++
+		} else {
+			report.SidecarsSkipped++
+		}
+	}
 	report.SidecarsFailed += len(res.Failed)
 	for _, m := range res.Moved {
 		a.logSidecar(ctx, m.SrcStash, m.DstStash, true, "")
@@ -469,10 +477,13 @@ func PrintApplyReport(w io.Writer, r *ApplyReport) error {
 	if r.AlreadyThere > 0 {
 		fmt.Fprintf(w, "  already at target: %d — moved before; their ledger paths are updated on --commit\n", r.AlreadyThere)
 	}
-	if r.SidecarsMoved+r.SidecarsSkipped+r.SidecarsFailed > 0 {
+	if r.SidecarsMoved+r.SidecarsSkipped+r.SidecarsVanished+r.SidecarsFailed > 0 {
 		fmt.Fprintf(w, "  sidecars %s: %d\n", sidecarVerb, r.SidecarsMoved)
 		if r.SidecarsSkipped > 0 {
 			fmt.Fprintf(w, "  sidecars skipped: %d\n", r.SidecarsSkipped)
+		}
+		if r.SidecarsVanished > 0 {
+			fmt.Fprintf(w, "  sidecars gone:    %d\n", r.SidecarsVanished)
 		}
 		if r.SidecarsFailed > 0 {
 			fmt.Fprintf(w, "  sidecars failed:  %d\n", r.SidecarsFailed)

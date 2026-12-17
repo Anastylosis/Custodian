@@ -19,6 +19,7 @@ func TestASubtitleGoneFromAnEmptiedFolderSettles(t *testing.T) {
 		delete(fs.Files, "/incoming/S/a.en.srt") // subtitle removed meanwhile
 	})
 	mv := testMover(t, fs)
+	mv.SetRoots([]string{"/data", "/incoming"})
 	rep, err := Execute(ctx, client, l, manyPlan("/incoming/S/a.mp4"), mv, Options{Commit: true})
 	if err != nil {
 		t.Fatal(err)

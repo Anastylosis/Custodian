@@ -432,12 +432,17 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
 			return pg
 		}
+		durations, reason, err := p.goneFiles(ctx, g)
+		if err != nil || reason != "" {
+			pg.Skipped, pg.Reason = true, reason
+			if err != nil {
+				pg.Reason = err.Error()
+			}
+			return pg
+		}
 		pg.Settled = "the losers were already gone (merged earlier, or by hand); nothing to delete, the group is settled"
 		if p.opts.Commit {
-			durations, err := p.l.LastDurations(ctx, gone)
-			if err == nil {
-				err = p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, gone, p.runID)
-			}
+			err := p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, gone, p.runID)
 			if err == nil {
 				err = p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID)
 			}
@@ -934,4 +939,36 @@ func insideDir(p, dir string) bool {
 		return false
 	}
 	return strings.HasPrefix(path.Clean(p), dir+"/")
+}
+
+// goneFiles accounts for a group whose loser scenes are all gone: every file
+// apply quarantined for it must be gone from Stash too — one re-homed under
+// another scene is a copy still there, not a reclaim — and their durations
+// are what the keeper stays held to.
+func (p *pruner) goneFiles(ctx context.Context, g ledger.Group) ([]float64, string, error) {
+	files, err := p.l.AppliedFiles(ctx, g.Signature)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(files) == 0 {
+		return nil, "the losers' scenes are gone, and this group's files were not recorded at apply (an older build) — " +
+			"check " + p.opts.QuarantineDir + " in Stash; nothing is settled while they cannot be accounted for", nil
+	}
+	var durations []float64
+	for _, f := range files {
+		scenes, _, err := p.client.FindScenes(ctx, stash.SceneFilter{PathContains: f.Path}, 1, 50)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, sc := range scenes {
+			for _, sf := range sc.Files {
+				if sf.Path == f.Path {
+					return nil, fmt.Sprintf("scene %s is gone, but its file %s is still in Stash under scene %s — "+
+						"prune deletes only what it can account for: delete or keep that file by hand, then prune again", f.SceneID, f.Path, sc.ID), nil
+				}
+			}
+		}
+		durations = append(durations, f.Duration)
+	}
+	return durations, "", nil
 }

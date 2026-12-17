@@ -286,3 +286,15 @@ CREATE TABLE IF NOT EXISTS merged_length (
   duration REAL NOT NULL,
   run_id   INTEGER
 );
+
+-- Each loser file apply quarantined, per group: prune settles a group whose
+-- losers are gone only when these files are gone too, and holds the keeper
+-- to their durations.
+CREATE TABLE IF NOT EXISTS applied_file (
+  signature TEXT NOT NULL,
+  scene_id  TEXT NOT NULL,
+  file_id   TEXT NOT NULL,
+  path      TEXT NOT NULL,
+  duration  REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (signature, file_id)
+);

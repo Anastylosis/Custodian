@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
+	"github.com/Anastylosis/Custodian/internal/fsplugin"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
@@ -75,6 +76,13 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	// with nothing to move has no business needing the NAS. A setting that
 	// cannot be acted on is still refused here, before anything else.
 	mover, moverCleanup, err := buildMover(ctx, cfg, client, sidecar.Lazy())
+	if err == nil && mover != nil {
+		// Without them a subtitle's emptied folder is never read as proof the
+		// share is there: it stays pending, the safe side.
+		if roots, rerr := (fsplugin.StashRoots{Client: client}).Roots(ctx); rerr == nil {
+			mover.SetRoots(roots)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf(doctorHint, err)
 	}
@@ -179,13 +187,13 @@ func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *s
 	if err != nil {
 		return err
 	}
-	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed + rep.SidecarsDropped; n > 0 || len(rep.SidecarNotes) > 0 {
+	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsVanished + rep.SidecarsFailed + rep.SidecarsDropped; n > 0 || len(rep.SidecarNotes) > 0 {
 		next := ""
 		if rep.SidecarsFailed > 0 {
 			next = " (the next `custodian file --commit` tries again)"
 		}
-		fmt.Fprintf(out, "\nPending subtitles: %d brought, %d settled where they were, %d dropped (file gone), %d still pending%s\n",
-			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsDropped, rep.SidecarsFailed, next)
+		fmt.Fprintf(out, "\nPending subtitles: %d brought, %d settled where they were, %d gone from their folder, %d dropped (file gone), %d still pending%s\n",
+			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsVanished, rep.SidecarsDropped, rep.SidecarsFailed, next)
 		for _, note := range rep.SidecarNotes {
 			fmt.Fprintf(out, "  %s\n", note)
 		}

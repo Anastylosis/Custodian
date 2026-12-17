@@ -6,31 +6,9 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/evidence"
-	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	stash "github.com/Anastylosis/stash-go"
 )
-
-func r11Plan(t *testing.T, l *ledger.Ledger, sig string) string {
-	t.Helper()
-	if err := evidence.MarkScenes(t.Context(), l, 0); err != nil {
-		t.Fatal(err)
-	}
-	gs, err := l.Groups(t.Context(), ledger.GroupFilter{Verdict: ledger.VerdictCertain})
-	if err != nil || len(gs) != 1 {
-		t.Fatalf("groups %v %v", gs, err)
-	}
-	files, _ := l.PrimaryFiles(t.Context(), gs[0].SceneIDs)
-	r := keeper.DefaultRules()
-	r.Cuts, _ = l.CutScenes(t.Context(), gs[0].SceneIDs)
-	r.Runtimes, r.Complete, r.Merged, _ = l.Wholeness(t.Context(), gs[0].SceneIDs)
-	c := keeper.Choose(gs[0], files, r)
-	t.Logf("cuts %v; choice %+v", r.Cuts, c)
-	if err := l.SetChoice(t.Context(), sig, c.Keeper, c.Losers, c.Steps); err != nil {
-		t.Fatal(err)
-	}
-	return c.Keeper
-}
 
 func TestCompleteLetsTheKeeperPastTheLiveCheck(t *testing.T) {
 	date := func(sc *stash.Scene) { sc.Date = "2020-01-01" }

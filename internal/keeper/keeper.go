@@ -586,6 +586,10 @@ func LargestFirst(groups []ledger.Group) []int {
 // none, or apply would find each group's keeper among the other's losers.
 type Overlaps struct{ decided []ledger.Group }
 
+// Decided counts an applied group as deciding its copies: a group planned
+// later that shares two of them waits for it.
+func (o *Overlaps) Decided(g ledger.Group) { o.decided = append(o.decided, g) }
+
 // Choose is Choose, with the overlap rule.
 func (o *Overlaps) Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice {
 	for _, d := range o.decided {

@@ -287,9 +287,26 @@ func Undo(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Undo
 		return rep, fmt.Errorf("reclaim: no quarantined group found for %s", undoTarget(opts))
 	}
 
-	u := &undoer{client: client, l: l, opts: opts}
+	u := &undoer{client: client, l: l, opts: opts, claimed: map[string]map[int64]string{}}
 	if u.log, err = mutationHistory(ctx, l); err != nil {
 		return rep, err
+	}
+	for _, v := range []string{ledger.VerdictQuarantined, ledger.VerdictReclaimed} {
+		applied, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
+		if err != nil {
+			return rep, err
+		}
+		for _, ag := range applied {
+			for _, id := range loserIDsOf(ag) {
+				if ag.AppliedRun == 0 {
+					continue
+				}
+				if u.claimed[id] == nil {
+					u.claimed[id] = map[int64]string{}
+				}
+				u.claimed[id][ag.AppliedRun] = ag.Signature
+			}
+		}
 	}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "undo", "")
@@ -365,6 +382,9 @@ type undoer struct {
 	log []ledger.Mutation
 	// watch reads the sidecar plans' errors across the run, as Apply's does.
 	watch sidecar.Watch
+	// claimed is, per scene, the runs that applied another group holding it
+	// as a loser: those rows are that group's, never a broken-off apply's.
+	claimed map[string]map[int64]string
 }
 
 // pending returns the rows of kind logged against target that nothing has
@@ -546,8 +566,10 @@ func (u *undoer) strandedScenes(g ledger.Group) bool {
 		return false
 	}
 	for _, id := range loserIDsOf(g) {
-		if len(u.pending("tag", "scene "+id)) > 0 {
-			return true
+		for _, m := range u.pending("tag", "scene "+id) {
+			if sig, ok := u.claimed[id][m.RunID]; !ok || sig == g.Signature {
+				return true
+			}
 		}
 	}
 	return false

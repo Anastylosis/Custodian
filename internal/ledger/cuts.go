@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -247,9 +248,19 @@ func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
 // current one in one transaction, keeping every mark it held as a carried-over
 // mark (no source, origin or accuser), which no answer lifts.
 func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The write lock before the shape is read: a second process upgrading at
+	// once waits, then finds the table already rebuilt.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cut_suspect WHERE 0`); err != nil {
+		return false, fmt.Errorf("ledger: locking cut_suspect: %w", err)
+	}
 	cols := map[string]bool{}
 	pk := 0
-	rows, err := l.db.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
 	if err != nil {
 		return false, fmt.Errorf("ledger: reading cut_suspect: %w", err)
 	}
@@ -274,11 +285,6 @@ func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
 	if cols["detail"] {
 		detail = "detail"
 	}
-	tx, err := l.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	for _, q := range []string{
 		`CREATE TABLE cut_suspect_new (
 		  file_key TEXT NOT NULL, scene_id TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
@@ -356,13 +362,14 @@ func (l *Ledger) MergedLengths(ctx context.Context, sceneIDs []string) (map[stri
 	return out, rows.Err()
 }
 
-// KeeperElsewhere returns the signature and verdict of another group, not
-// settled, whose stored keeper is sceneID, or "".
+// KeeperElsewhere returns the signature and verdict of another live group
+// apply acts on — certain, partial, or quarantined awaiting prune — whose
+// stored keeper is sceneID, or "".
 func (l *Ledger) KeeperElsewhere(ctx context.Context, sceneID, signature string) (string, string, error) {
 	var sig, verdict string
 	err := l.db.QueryRowContext(ctx, `SELECT signature, verdict FROM candidate_group
-		WHERE keeper = ? AND signature <> ? AND gone_run IS NULL AND verdict NOT IN (?, ?, ?, ?) ORDER BY signature LIMIT 1`,
-		sceneID, signature, VerdictDismissed, VerdictRejected, VerdictReclaimed, VerdictMistag).Scan(&sig, &verdict)
+		WHERE keeper = ? AND signature <> ? AND gone_run IS NULL AND verdict IN (?, ?, ?) ORDER BY signature LIMIT 1`,
+		sceneID, signature, VerdictCertain, VerdictPartial, VerdictQuarantined).Scan(&sig, &verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
@@ -400,25 +407,55 @@ func (l *Ledger) Wholeness(ctx context.Context, ids []string) ([]float64, map[st
 	return runtimes, complete, merged, err
 }
 
-// LastDurations returns each scene's longest file duration the ledger last
-// saw, gone or not: what a copy merged away outside a prune ran.
-func (l *Ledger) LastDurations(ctx context.Context, sceneIDs []string) ([]float64, error) {
-	if len(sceneIDs) == 0 {
-		return nil, nil
-	}
-	placeholders, args := inClause(sceneIDs)
-	rows, err := l.db.QueryContext(ctx, `SELECT MAX(duration) FROM file WHERE scene_id IN (`+placeholders+`) GROUP BY scene_id`, args...)
+// AppliedFile is one loser file apply quarantined for a group.
+type AppliedFile struct {
+	SceneID, FileID, Path string
+	Duration              float64
+}
+
+// RecordApplied notes a loser file apply is about to quarantine.
+func (l *Ledger) RecordApplied(ctx context.Context, signature string, f AppliedFile) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO applied_file (signature, scene_id, file_id, path, duration) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (signature, file_id) DO UPDATE SET scene_id = excluded.scene_id, path = excluded.path, duration = excluded.duration`,
+		signature, f.SceneID, f.FileID, f.Path, f.Duration)
 	if err != nil {
-		return nil, fmt.Errorf("ledger: reading last durations: %w", err)
+		return fmt.Errorf("ledger: recording file %s of %s: %w", f.FileID, signature, err)
+	}
+	return nil
+}
+
+// AppliedFiles lists the loser files apply quarantined for a group.
+func (l *Ledger) AppliedFiles(ctx context.Context, signature string) ([]AppliedFile, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT scene_id, file_id, path, duration FROM applied_file WHERE signature = ? ORDER BY file_id`, signature)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading files applied for %s: %w", signature, err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []float64
+	var out []AppliedFile
 	for rows.Next() {
-		var d float64
-		if err := rows.Scan(&d); err != nil {
+		var f AppliedFile
+		if err := rows.Scan(&f.SceneID, &f.FileID, &f.Path, &f.Duration); err != nil {
 			return nil, err
 		}
-		out = append(out, d)
+		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// QuarantinedWith returns the signature of another quarantined group holding
+// sceneID as a loser, or "".
+func (l *Ledger) QuarantinedWith(ctx context.Context, sceneID, signature string) (string, error) {
+	groups, err := l.Groups(ctx, GroupFilter{Verdict: VerdictQuarantined})
+	if err != nil {
+		return "", err
+	}
+	for _, g := range groups {
+		if g.Signature == signature || g.Keeper == sceneID {
+			continue
+		}
+		if slices.Contains(g.SceneIDs, sceneID) {
+			return g.Signature, nil
+		}
+	}
+	return "", nil
 }

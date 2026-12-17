@@ -379,6 +379,18 @@ func (a *applier) write(ctx context.Context, fresh freshGroup, plans []loserPlan
 		return err
 	}
 	for _, p := range plans {
+		if a.opts.Commit {
+			var d float64
+			for _, s := range fresh.losers {
+				if pf := s.PrimaryFile(); s.ID == p.sceneID && pf != nil {
+					d = pf.Duration
+				}
+			}
+			if err := a.l.RecordApplied(context.WithoutCancel(ctx), gr.Signature,
+				ledger.AppliedFile{SceneID: p.sceneID, FileID: p.fileID, Path: p.report.To, Duration: d}); err != nil {
+				return err
+			}
+		}
 		lr, err := a.quarantine(ctx, p)
 		gr.Losers = append(gr.Losers, lr)
 		gr.Bytes += lr.Bytes
@@ -431,6 +443,12 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 			return freshGroup{}, reason, err
 		}
 		if pf := loser.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
+			if other, err := a.l.QuarantinedWith(ctx, id, g.Signature); err != nil || other != "" {
+				if err != nil {
+					return freshGroup{}, "", err
+				}
+				return freshGroup{}, fmt.Sprintf("scene %s is in quarantine for group %s — prune that group (or `custodian undo %s`), then `custodian plan` again", id, other, other), nil
+			}
 			return freshGroup{}, alreadyQuarantinedReason("scene "+id, pf.Path, a.opts.QuarantineDir, g.Signature), nil
 		}
 		// Overlapping groups settle one at a time, or a copy one of them keeps

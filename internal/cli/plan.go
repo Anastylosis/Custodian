@@ -12,6 +12,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
+	"github.com/Anastylosis/Custodian/internal/planning"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
 	stash "github.com/Anastylosis/stash-go"
 	"github.com/spf13/cobra"
@@ -104,47 +105,13 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 // in Keeper/Steps/Reclaimable on groups in place. Returns a rule-name
 // histogram of what decided each group and the total reclaimable bytes.
 func choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files map[string]ledger.PrimaryFile, cfg *config.Config) (map[string]int, int64, error) {
-	rules := keeperRules(cfg)
+	planned, total, err := planning.Choose(ctx, l, groups, files, keeperRules(cfg))
+	if err != nil {
+		return nil, 0, err
+	}
 	histogram := map[string]int{}
-	var total int64
-
-	var choices keeper.Overlaps
-	for _, i := range keeper.LargestFirst(groups) {
-		if len(groups[i].SceneIDs) < 2 {
-			continue // a multifile group: scan already chose the file to keep
-		}
-		if v := groups[i].Verdict; v == ledger.VerdictQuarantined || v == ledger.VerdictReclaimed {
-			continue // acted on: its keeper is what prune and undo read
-		}
-		gr := rules
-		cuts, err := l.CutScenes(ctx, groups[i].SceneIDs)
-		if err != nil {
-			return nil, 0, err
-		}
-		gr.Cuts = cuts
-		if gr.Runtimes, gr.Complete, gr.Merged, err = l.Wholeness(ctx, groups[i].SceneIDs); err != nil {
-			return nil, 0, err
-		}
-		if groups[i].Verdict == ledger.VerdictPartial {
-			gr.Eligible = evidence.CompleteSceneIDs(groups[i])
-		}
-		c := choices.Choose(groups[i], files, gr)
-
-		var reclaimable int64
-		for _, loser := range c.Losers {
-			reclaimable += files[loser].Size
-		}
-
-		if err := l.SetChoice(ctx, groups[i].Signature, c.Keeper, c.Losers, c.Steps); err != nil {
-			return nil, 0, err
-		}
-
-		groups[i].Keeper = c.Keeper
-		groups[i].Steps = c.Steps
-		groups[i].Reclaimable = reclaimable
-		total += reclaimable
-
-		if rule := decidingRule(c.Steps); rule != "" {
+	for _, i := range planned {
+		if rule := decidingRule(groups[i].Steps); rule != "" {
 			histogram[rule]++
 		}
 	}

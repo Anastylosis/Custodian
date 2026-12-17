@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	// Registers the "sqlite" driver; Open dials it by name.
@@ -52,7 +53,7 @@ func Open(path string) (*Ledger, error) {
 		if err == nil {
 			return l, nil
 		}
-		if try == 4 {
+		if try == 4 || !transient(err) {
 			_ = db.Close()
 			return nil, err
 		}
@@ -81,7 +82,7 @@ func refuseForeign(path string) error {
 	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
 		return nil
 	}
-	db, err := sql.Open("sqlite", path) // no pragmas: a read changes nothing
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)") // no journal pragma: a read changes nothing
 	if err != nil {
 		return fmt.Errorf("ledger: opening sqlite at %s: %w", path, err)
 	}
@@ -237,4 +238,12 @@ func (l *Ledger) migrateRunHighWater(ctx context.Context) error {
 		return fmt.Errorf("ledger: backfilling run.high_water: %w", err)
 	}
 	return nil
+}
+
+// transient is an applySchema error another process's open can cause: the
+// file busy, or the version it stamped first.
+func transient(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "locked") || strings.Contains(m, "busy") || strings.Contains(m, "BUSY") ||
+		strings.Contains(m, "UNIQUE constraint failed: schema_version")
 }

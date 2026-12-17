@@ -33,6 +33,13 @@ func quarantinedGroup(t *testing.T, l *ledger.Ledger, signature, keeper string, 
 		t.Fatalf("SetOutcome: %v", err)
 	}
 	logQuarantine(t, l, runID, keeper, scenes)
+	for _, sc := range scenes {
+		if pf := sc.PrimaryFile(); sc.ID != keeper && pf != nil {
+			if err := l.RecordApplied(ctx, signature, ledger.AppliedFile{SceneID: sc.ID, FileID: pf.ID, Path: pf.Path, Duration: pf.Duration}); err != nil {
+				t.Fatalf("RecordApplied: %v", err)
+			}
+		}
+	}
 }
 
 // logQuarantine writes the rows apply logs for every loser it quarantines — the
