@@ -535,3 +535,26 @@ func TestApplyMovesTheSubtitleOfTwoSameStemLosers(t *testing.T) {
 		t.Errorf("the subtitle stayed behind in /data/tmp: %v", mem.Files)
 	}
 }
+
+func TestApplyDryRunSaysWhereASubtitleSharedByTwoLosersGoes(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/Foo.mp4", 2<<30),
+		scene("12", "/data/tmp/Foo.mkv", 1<<30),
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{"scene:10+scene:11+scene:12", "10", scenes})
+	mv := memMover(t, vfs.NewMem("/data/keep/best.mp4", "/data/tmp/Foo.mp4", "/data/tmp/Foo.mkv", "/data/tmp/Foo.en.srt"))
+	rep, err := Apply(t.Context(), c, l, Options{Sidecars: mv})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var notes []string
+	for _, lr := range rep.Groups[0].Losers {
+		notes = append(notes, lr.Notes...)
+	}
+	if !containsSubstring(notes, "moves with whichever of them goes last") {
+		t.Errorf("notes = %v, want the shared subtitle explained", notes)
+	}
+}

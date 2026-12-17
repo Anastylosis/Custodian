@@ -341,6 +341,7 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 		gr.Errs = append(gr.Errs, err.Error())
 		return gr
 	}
+	noteSharedBetweenLosers(plans, fresh.losers)
 
 	// From here on the group is written to, and its first write puts it on
 	// record (record) — so however the writing ends, undo can find it.
@@ -1379,4 +1380,22 @@ func unionFields(u stash.SceneUpdate) []string {
 		}
 	}
 	return f
+}
+
+// noteSharedBetweenLosers says where a subtitle two losers share ends up: the
+// plan made before any move marks it shared, and replanShared hands it to the
+// last of them to move, which a dry run does not reach.
+func noteSharedBetweenLosers(plans []loserPlan, losers []stash.Scene) {
+	names := map[string]bool{}
+	for _, l := range losers {
+		names[strings.ToLower(l.PrimaryFile().Basename)] = true
+	}
+	for i := range plans {
+		for _, m := range plans[i].sidecars {
+			if m.Shared != "" && names[strings.ToLower(m.Shared)] {
+				plans[i].report.Notes = append(plans[i].report.Notes, fmt.Sprintf(
+					"%s is shared with loser %s; it moves with whichever of them goes last", m.SrcStash, m.Shared))
+			}
+		}
+	}
 }
