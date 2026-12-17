@@ -19,6 +19,8 @@ type Report struct {
 	Groups        []GroupReport
 	Multifiles    []MultifileReport
 	Mistags       []MistagReport
+	// BeyondLimit counts groups not looked at because --limit was reached.
+	BeyondLimit int
 	// ChangesFile is where the append-only changes JSON landed, beside the
 	// backup (REBUILD.md §4.4's Reversal paragraph). Empty on a dry run, or
 	// if ChangesErr explains why it could not be written.
@@ -263,6 +265,9 @@ func (r Report) String() string {
 		fmt.Fprintf(&b, "\nchanges JSON: FAILED — %s\n", r.ChangesErr)
 	case r.ChangesFile != "":
 		fmt.Fprintf(&b, "\nchanges JSON: %s\n", r.ChangesFile)
+	}
+	if r.BeyondLimit > 0 {
+		fmt.Fprintf(&b, "\n--limit reached: %d more group(s) not looked at\n", r.BeyondLimit)
 	}
 
 	if r.DryRun {

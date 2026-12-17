@@ -61,6 +61,8 @@ type PruneReport struct {
 	Tag           string
 	Backup        BackupStep
 	Groups        []PruneGroup
+	// BeyondLimit counts groups not looked at because --limit was reached.
+	BeyondLimit int
 	// ChangesFile is where the append-only changes JSON landed, beside the
 	// backup. Prune is not undoable — the verified backup is its reversal —
 	// but the entry still records what was merged and deleted.
@@ -155,6 +157,9 @@ func (r PruneReport) String() string {
 	case r.ChangesFile != "":
 		fmt.Fprintf(&b, "\nchanges JSON: %s\n", r.ChangesFile)
 	}
+	if r.BeyondLimit > 0 {
+		fmt.Fprintf(&b, "\n--limit reached: %d more group(s) not looked at\n", r.BeyondLimit)
+	}
 	if r.DryRun {
 		b.WriteString("\nDRY RUN — nothing was merged, nothing was deleted, and the mutation\n")
 		b.WriteString("log is untouched. Re-run with --commit to act on this plan.\n")
@@ -233,9 +238,6 @@ func Prune(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Pru
 	if err != nil {
 		return rep, err
 	}
-	if opts.Limit > 0 && len(groups) > opts.Limit {
-		groups = groups[:opts.Limit]
-	}
 
 	p := &pruner{client: client, l: l, opts: opts}
 	if opts.Commit {
@@ -274,18 +276,29 @@ func (p *pruner) run(ctx context.Context, rep *PruneReport, groups []ledger.Grou
 		return err
 	}
 	p.tagID = id
-	for _, g := range groups {
+	acted := 0
+	for i, g := range groups {
 		// Asked before every group: once the library backend is gone, or
 		// plainly not there, the next video must not be deleted. Nor is a group
 		// started once the run has been interrupted.
 		if p.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		if IsMultifileGroup(g) {
-			rep.Groups = append(rep.Groups, p.multifileGroup(ctx, g))
-			continue
+		// The limit counts groups acted on, so held ones cannot fill it.
+		if p.opts.Limit > 0 && acted == p.opts.Limit {
+			rep.BeyondLimit = len(groups) - i
+			break
 		}
-		rep.Groups = append(rep.Groups, p.group(ctx, g))
+		var pg PruneGroup
+		if IsMultifileGroup(g) {
+			pg = p.multifileGroup(ctx, g)
+		} else {
+			pg = p.group(ctx, g)
+		}
+		if !pg.Skipped {
+			acted++
+		}
+		rep.Groups = append(rep.Groups, pg)
 	}
 	p.writeChanges(rep)
 	if stop := p.watch.Stopped(); stop != nil {

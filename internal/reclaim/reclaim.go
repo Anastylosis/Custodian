@@ -103,7 +103,9 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 	rep := Report{DryRun: !opts.Commit, QuarantineDir: opts.QuarantineDir, Tag: opts.Tag, MistagTag: opts.MistagTag}
 	rep.Backup.Dir = opts.BackupDir
 
-	groups, err := plannedGroups(ctx, l, opts.Limit)
+	// The limit counts groups acted on, not looked at (run): held groups
+	// would otherwise fill the window on every run.
+	groups, err := plannedGroups(ctx, l, 0)
 	if err != nil {
 		return rep, err
 	}
@@ -115,7 +117,7 @@ func Apply(ctx context.Context, client *stash.Client, l *ledger.Ledger, opts Opt
 	if err != nil {
 		return rep, err
 	}
-	multifiles, err := multifileGroups(ctx, l, opts.Limit)
+	multifiles, err := multifileGroups(ctx, l, 0)
 	if err != nil {
 		return rep, err
 	}
@@ -209,17 +211,35 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 	// The watch is asked before every group, not after: once the library
 	// backend is gone, or plainly not there, the next video must not move.
 	// So is the context: an interrupted run starts nothing new.
-	for _, g := range groups {
+	acted := 0
+	for i, g := range groups {
 		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		rep.Groups = append(rep.Groups, a.group(ctx, g, files))
+		if a.opts.Limit > 0 && acted == a.opts.Limit {
+			rep.BeyondLimit += len(groups) - i
+			break
+		}
+		gr := a.group(ctx, g, files)
+		if !gr.Skipped {
+			acted++
+		}
+		rep.Groups = append(rep.Groups, gr)
 	}
-	for _, g := range multifiles {
+	acted = 0
+	for i, g := range multifiles {
 		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		rep.Multifiles = append(rep.Multifiles, a.multifileGroup(ctx, g))
+		if a.opts.Limit > 0 && acted == a.opts.Limit {
+			rep.BeyondLimit += len(multifiles) - i
+			break
+		}
+		mr := a.multifileGroup(ctx, g)
+		if !mr.Skipped {
+			acted++
+		}
+		rep.Multifiles = append(rep.Multifiles, mr)
 	}
 	for _, g := range mistags {
 		if a.watch.Stopped() != nil || ctx.Err() != nil {

@@ -568,3 +568,25 @@ func TestPruneMatchesARenamedQuarantineTagByID(t *testing.T) {
 		t.Fatalf("group = %+v, want it pruned, not read as rescued", g)
 	}
 }
+
+// A held group does not use up --limit: the run goes on to one it can act on,
+// and says how many it left unread.
+func TestPruneLimitCountsOnlyGroupsActedOn(t *testing.T) {
+	f, c, l, _ := pruneGroups(t, 3)
+	f.mu.Lock()
+	held := f.scenes["11"]
+	held.Tags = nil // rescued by hand
+	f.scenes["11"] = held
+	f.mu.Unlock()
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir(), Limit: 1})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if len(rep.Groups) != 2 || !rep.Groups[0].Skipped || !rep.Groups[1].Done {
+		t.Fatalf("groups = %+v, want the held one skipped and the next one pruned", rep.Groups)
+	}
+	if rep.BeyondLimit != 1 || !strings.Contains(rep.String(), "--limit reached: 1 more") {
+		t.Errorf("BeyondLimit = %d, report:\n%s", rep.BeyondLimit, rep.String())
+	}
+}

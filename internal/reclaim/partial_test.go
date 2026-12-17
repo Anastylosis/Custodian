@@ -728,3 +728,28 @@ func TestMultifileUndoRestoresThePrimaryWhenNoFileEverMoved(t *testing.T) {
 	}
 	assertVerdict(t, l, sigMF, ledger.VerdictCertain)
 }
+
+func TestApplyLimitCountsOnlyGroupsActedOn(t *testing.T) {
+	held := []stash.Scene{
+		scene("10", "/data/_quarantine/best.mp4", 4<<30),
+		scene("11", "/data/keep/worse.mp4", 2<<30),
+	}
+	next := []stash.Scene{
+		scene("20", "/data/keep/best2.mp4", 4<<30),
+		scene("21", "/data/tmp/worse2.mp4", 2<<30),
+	}
+	f, c := newFakeStash(t, append(held, next...)...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", held}, planned{sigB, "20", next})
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Limit: 1})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(rep.Groups) != 2 || !rep.Groups[0].Skipped || rep.Groups[1].Skipped {
+		t.Fatalf("groups = %+v, want the held one skipped and the next one applied", rep.Groups)
+	}
+	if !slices.Contains(f.writes(), "moveFiles") {
+		t.Errorf("writes = %v, want the second group's move", f.writes())
+	}
+}

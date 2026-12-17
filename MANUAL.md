@@ -543,7 +543,7 @@ mutation log is untouched. Re-run with --commit to act on this plan.
 | `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
 | `--quarantine-dir PATH` | `quarantine.dir` | where losers' files go, in the server's path notation |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
-| `--limit N` | 0 | cap how many groups are acted on |
+| `--limit N` | 0 | cap how many groups are acted on; held groups do not count |
 
 The quarantine directory is flat, so a loser keeps its own filename there only
 while no other file in it has the same name **without the extension**,
@@ -612,7 +612,7 @@ anything is removed.
 | `--yes` | off | skip the interactive YES prompt |
 | `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing outside it is deleted |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
-| `--limit N` | 0 | cap how many groups are acted on |
+| `--limit N` | 0 | cap how many groups are acted on; held groups do not count |
 
 An interrupt (Ctrl-C) stops `prune` between groups, never between a group's
 merge and its delete.
