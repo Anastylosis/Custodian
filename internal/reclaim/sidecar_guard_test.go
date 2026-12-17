@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -482,5 +483,55 @@ func TestPlanSidecarsRefusesWithoutAKeeperPath(t *testing.T) {
 	pg := PruneGroup{Losers: []PruneLoser{{SceneID: "11", Path: "/data/_quarantine/clip.mp4"}}}
 	if _, err := p.planSidecars(t.Context(), "", &pg); err == nil {
 		t.Fatal("planSidecars with no keeper path returned no error: that reads as “nothing to settle”")
+	}
+}
+
+// stashMovesFS is a library whose videos leave their folder once the fake
+// Stash has moved them, as a real moveFiles does.
+type stashMovesFS struct {
+	*vfs.Mem
+	f     *fakeStash
+	order []string // the videos, in the order moveFiles takes them
+}
+
+func (s *stashMovesFS) ReadDir(ctx context.Context, dir string) ([]vfs.Entry, error) {
+	entries, err := s.Mem.ReadDir(ctx, dir)
+	s.f.mu.Lock()
+	moved := s.f.seen["moveFiles"]
+	s.f.mu.Unlock()
+	gone := map[string]bool{}
+	for _, v := range s.order[:min(moved, len(s.order))] {
+		gone[path.Base(v)] = true
+	}
+	return slices.DeleteFunc(entries, func(e vfs.Entry) bool { return gone[e.Name] }), err
+}
+
+// Two losers with one stem in one folder share a subtitle while both are
+// there; once the first has moved it is the second's, and goes with it.
+func TestApplyMovesTheSubtitleOfTwoSameStemLosers(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/Foo.mp4", 2<<30),
+		scene("12", "/data/tmp/Foo.mkv", 1<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{"scene:10+scene:11+scene:12", "10", scenes})
+	mem := vfs.NewMem("/data/keep/best.mp4", "/data/tmp/Foo.mp4", "/data/tmp/Foo.mkv", "/data/tmp/Foo.en.srt")
+	fs := &stashMovesFS{Mem: mem, f: f, order: []string{"/data/tmp/Foo.mp4", "/data/tmp/Foo.mkv"}}
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv, err := sidecar.NewMover(fs, mp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: mv}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if mem.Files["/data/tmp/Foo.en.srt"] {
+		t.Errorf("the subtitle stayed behind in /data/tmp: %v", mem.Files)
 	}
 }

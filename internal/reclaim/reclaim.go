@@ -764,6 +764,7 @@ func (a *applier) planLosers(ctx context.Context, losers []stash.Scene) ([]loser
 // move the sidecars after Stash confirms.
 func (a *applier) quarantine(ctx context.Context, p loserPlan) (LoserReport, error) {
 	lr := p.report
+	p.sidecars = a.replanShared(ctx, p.from, lr.To, p.sidecars)
 
 	if err := a.tag(ctx, p.sceneID); err != nil {
 		return lr, err
@@ -782,6 +783,20 @@ func (a *applier) quarantine(ctx context.Context, p loserPlan) (LoserReport, err
 
 	lr.Sidecars = a.resolveSidecars(ctx, p.sidecars)
 	return lr, nil
+}
+
+// replanShared plans a video's sidecars again just before it moves, when the
+// up-front plan left one to a co-owner: that co-owner may be a loser of the
+// same group that has moved since, and the subtitle is this video's now.
+func (a *applier) replanShared(ctx context.Context, from, to string, planned []sidecar.PlannedMove) []sidecar.PlannedMove {
+	if !a.opts.Commit || !slices.ContainsFunc(planned, func(m sidecar.PlannedMove) bool { return m.Shared != "" }) {
+		return planned
+	}
+	again, err := a.opts.Sidecars.Plan(ctx, from, to)
+	if err != nil {
+		return planned
+	}
+	return again
 }
 
 // resolveSidecars applies the planned companion-file moves, after the
@@ -1308,6 +1323,7 @@ func (a *applier) planFile(ctx context.Context, f stash.File) (filePlan, error) 
 // tag: the scene has nothing to distinguish it from any other.
 func (a *applier) quarantineFile(ctx context.Context, p filePlan) (MovedFile, error) {
 	mf := p.report
+	p.sidecars = a.replanShared(ctx, p.file.Path, mf.To, p.sidecars)
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + p.file.ID, From: p.file.Path, To: mf.To, Note: "moveFiles",
 	}, func(ctx context.Context) error {
