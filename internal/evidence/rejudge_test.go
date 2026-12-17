@@ -1119,8 +1119,9 @@ func TestJudgeGroupCanonicalAgreementBoundary(t *testing.T) {
 	}{
 		{"exactly 2% apart agrees", 1000, 980, Certain},
 		{"just past 2% disagrees", 1000, 979, ledger.VerdictMistag},
-		{"the 120s cap binds on a long scene", 7000, 7121, ledger.VerdictMistag},
-		{"120s apart on a long scene agrees", 7000, 7120, Certain},
+		{"the 90s cap binds on a long scene", 7000, 7091, ledger.VerdictMistag},
+		{"90s apart on a long scene agrees", 7000, 7090, Certain},
+		{"120s apart is past the trimmed line", 7000, 7120, ledger.VerdictMistag},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

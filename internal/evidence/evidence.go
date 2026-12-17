@@ -49,6 +49,11 @@ type Tolerance struct {
 // DefaultTolerance is REBUILD.md §4.2's starting point: min(2%, 120s).
 var DefaultTolerance = Tolerance{Percent: 0.02, Seconds: 120}
 
+// RuntimeTolerance is how close two runtimes on file must be to agree: never
+// wider than the trimmed line, or a copy matching one would be a cut of the
+// other and the group would keep nothing.
+var RuntimeTolerance = Tolerance{Percent: 0.02, Seconds: 90}
+
 // Policy judges a group's evidence into a verdict.
 type Policy struct {
 	Tolerance Tolerance

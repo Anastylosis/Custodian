@@ -199,9 +199,10 @@ basename, then the lowest file id.
 itself for every group whose scenes all have one on file: the generators'
 verdict is then held against the canonicals exactly as `rejudge` would, under
 the same trimmed threshold. The two commands share the judgement, so neither
-undoes the other — which matters past 75 minutes, where `min(2%, 120s)` calls
-two runtimes 105 s apart agreeing and `min(5%, 90s)` calls one of them a cut
-scene. `dismissed` and `probable` groups are never judged this way.
+undoes the other. Two *runtimes on file* agree only within `min(2%, 90s)`,
+never wider than the trimmed line, or a copy matching one runtime would be a
+cut of the other and the group would keep nothing; `--tolerance-*` below are
+for comparing copies. `dismissed` and `probable` groups are never judged this way.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -349,7 +350,7 @@ all. A 600 s scene matching a 600 s entry beside a 1,200 s scene matching a
 1,200 s entry is two scenes, each catalogued correctly, not a `certain` pair;
 and one of them falling short of its own unrelated runtime does not make it
 the other's clip. Two scenes with an answer from the same source and endpoint
-are compared on it, as one runtime told twice within `min(2%, 120s)` — the
+are compared on it, as one runtime told twice within `min(2%, 90s)` — the
 rule for two stash-box entries, not the trimmed threshold: a file can lose an
 intro, an authority's runtime cannot. Two scenes with no source in common are
 compared across sources at the trimmed threshold, the line two sources may
@@ -372,7 +373,7 @@ A `rejected` group — two scenes under *different* `stash_id`s of one
 endpoint — is only judged at all when the stash-box's own answers show its
 two entries are one scene, which takes every one of:
 
-- both entries carry a runtime, and the runtimes agree within `min(2%, 120s)`;
+- both entries carry a runtime, and the runtimes agree within `min(2%, 90s)`;
 - the titles are not numbered as different scenes of one release — `Scene
   #03` against `Scene #04`, `Pt. 2` against `Pt. 3`, `Part II` against `Part
   III`, `S01E02` against `S01E03`, `Vol. 3` against `Vol. 4`, or a bare

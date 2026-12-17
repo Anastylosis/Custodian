@@ -440,7 +440,7 @@ func resolveRejection(ctx context.Context, l *ledger.Ledger, g ledger.Group, can
 
 	out := make([]conflictResolution, 0, len(conflicts))
 	for _, c := range conflicts {
-		res, ok := resolveConflict(g, c.endpoint, c.ids, studios, canons, DefaultTolerance)
+		res, ok := resolveConflict(g, c.endpoint, c.ids, studios, canons, RuntimeTolerance)
 		if !ok {
 			return nil, false, nil
 		}
@@ -623,7 +623,7 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 // `certain` it cost one of them. With one scene short of its own, unrelated,
 // canonical it came out `partial`, with that scene named the clip.
 //
-// The line is durationsAgree under DefaultTolerance, min(2%, 120s) — the
+// The line is durationsAgree under RuntimeTolerance, min(2%, 90s) — the
 // rule resolveConflict holds two stash-box entries to, not Trimmed — between
 // rows of one source and origin. Two scenes are held to a source they share;
 // only with none in common are different sources compared, and then at
@@ -632,7 +632,7 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 // file can lose an intro, an authority's runtime cannot, so a real gap
 // between two authorities is a different cut or a different scene. Sharing
 // resolveConflict's rule also means a conflict it settles is never bounced
-// here on the same two numbers. DefaultTolerance rather than the scan's own
+// here on the same two numbers. RuntimeTolerance rather than the scan's own
 // --tolerance flags, as resolveRejection uses, so `scan` and `rejudge` cannot
 // draw the line differently.
 //
@@ -655,7 +655,7 @@ func canonicalsDisagree(js []sceneJudgement, canons map[string][]ledger.Canonica
 }
 
 // scenesAgree reports whether two scenes' canonical rows can describe one
-// scene: on a source and origin both have, by DefaultTolerance; with none in
+// scene: on a source and origin both have, by RuntimeTolerance; with none in
 // common, any pair of rows within Trimmed.
 func scenesAgree(ra, rb []ledger.Canonical, t Trimmed) bool {
 	shared := false
@@ -663,7 +663,7 @@ func scenesAgree(ra, rb []ledger.Canonical, t Trimmed) bool {
 		for _, y := range rb {
 			if x.Source == y.Source && x.Origin == y.Origin {
 				shared = true
-				if durationsAgree(x.Duration, y.Duration, DefaultTolerance) {
+				if durationsAgree(x.Duration, y.Duration, RuntimeTolerance) {
 					return true
 				}
 			}

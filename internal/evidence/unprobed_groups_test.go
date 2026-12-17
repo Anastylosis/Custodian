@@ -45,7 +45,7 @@ func TestConfirmedReReleaseKeepsTheLongerCut(t *testing.T) {
 	}
 }
 
-func TestEntriesApartPastTheCutLineKeepNothing(t *testing.T) {
+func TestRuntimesApartPastTheCutLineAreNotJudged(t *testing.T) {
 	l := newTestLedger(t)
 	a := stash.StashID{Endpoint: "https://sb", ID: "uuid-a"}
 	b := stash.StashID{Endpoint: "https://sb", ID: "uuid-b"}
@@ -55,11 +55,15 @@ func TestEntriesApartPastTheCutLineKeepNothing(t *testing.T) {
 	if err := l.ReplaceGroups(context.Background(), 1, []ledger.Group{{Signature: "h1+h2", SceneIDs: []string{"1", "2"}, Verdict: Conflicted, Reason: "x"}}); err != nil {
 		t.Fatal(err)
 	}
+	runRejudge(t, l)
+	gs, _ := l.Groups(context.Background(), ledger.GroupFilter{})
+	if len(gs) != 1 || gs[0].Verdict == Certain || gs[0].Verdict == ledger.VerdictPartial {
+		t.Errorf("groups %+v; two entries 110 s apart must not settle the conflict", gs)
+	}
+	// Confirmed by the operator, each copy is short of one entry: nothing is
+	// kept until `groups complete` says which is whole.
 	confirm(t, l, "h1+h2")
 	runRejudge(t, l)
-	dumpGroups(t, l, "after confirm+rejudge")
-	// The 90 s cut line is stricter than the 120 s entry tolerance: nothing
-	// is kept until the operator says which copy is whole.
 	if k := keptBy(t, l); k != "" {
 		t.Errorf("kept %q though each copy is short of an entry", k)
 	}

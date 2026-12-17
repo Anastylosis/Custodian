@@ -154,7 +154,7 @@ func r8Collision(t *testing.T, ownRow bool, change func(*ledger.Ledger)) string 
 	seedScenes(t, l, []stash.Scene{fixtureScene("1", 6000, 1_000_000, "h1", sid), fixtureScene("2", 5890, 4_000_000, "h2", sid)})
 	putCanonical(t, l, "1", "fss", "cat", 6000)
 	if ownRow {
-		putCanonical(t, l, "2", "fss", "cat", 5890)
+		putCanonical(t, l, "2", "fss", "cat", 5910)
 	}
 	runScan(t, l)
 	runRejudge(t, l)
