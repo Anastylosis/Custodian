@@ -203,9 +203,34 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	r.Filed = r.FiledPredicate()
 
 	pool := ids
+	var outside []string
+	for _, id := range ids {
+		if !insideDir(files[id].Path, r.QuarantineDir) {
+			outside = append(outside, id)
+		}
+	}
+	if len(outside) == 0 {
+		return Choice{Steps: []Step{{
+			Rule: "location", Outcome: "no keeper",
+			Detail: "every scene's file is inside " + r.QuarantineDir,
+		}}}
+	}
+	// A file in quarantine may be deleted by hand; it must never be the copy kept.
+	var excluded *Step
+	if len(outside) < len(ids) {
+		var in []string
+		for _, id := range ids {
+			if insideDir(files[id].Path, r.QuarantineDir) {
+				in = append(in, id)
+			}
+		}
+		excluded = &Step{Rule: "location", Outcome: "excluded: " + strings.Join(in, ", "),
+			Detail: "file inside " + r.QuarantineDir}
+	}
+	pool = outside
 	var completeness *Step
 	if len(r.Eligible) > 0 {
-		if restricted := filterEligible(ids, r.Eligible); len(restricted) > 0 {
+		if restricted := filterEligible(pool, r.Eligible); len(restricted) > 0 {
 			pool = restricted
 		}
 		completeness = &Step{
@@ -226,6 +251,9 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 	}
 	if completeness != nil {
 		steps = append([]Step{*completeness}, steps...)
+	}
+	if excluded != nil {
+		steps = append([]Step{*excluded}, steps...)
 	}
 
 	losers := make([]string, 0, len(ids)-1)

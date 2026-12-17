@@ -390,6 +390,10 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 	if err != nil || reason != "" {
 		return out, reason, err
 	}
+	if pf := keeper.PrimaryFile(); insideDir(pf.Path, a.opts.QuarantineDir) {
+		return out, fmt.Sprintf("keeper %s's file %s is inside %s — move it into the library and sync, or re-plan",
+			g.Keeper, pf.Path, a.opts.QuarantineDir), nil
+	}
 	out.keeper = keeper
 
 	for _, id := range g.SceneIDs {
@@ -420,8 +424,8 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 // that the quarantine directory itself. A file gets there without its group
 // being on record when an older custodian was interrupted part-way through it.
 func alreadyQuarantinedReason(what, filePath, dir, signature string) string {
-	return fmt.Sprintf("%s's file %s is already inside %s — an earlier apply left it there, and moving it again would record quarantine as where it came from; "+
-		"`custodian undo %s` reverses that apply, after which the group can be applied whole",
+	return fmt.Sprintf("%s's file %s is already inside %s, and moving it again would record quarantine as where it came from; "+
+		"if an earlier apply left it there, `custodian undo %s` reverses that apply, otherwise move it into the library and sync",
 		what, filePath, dir, signature)
 }
 

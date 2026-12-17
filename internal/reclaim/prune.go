@@ -340,6 +340,12 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 	keeperPath := kf.Path
+	if insideDir(keeperPath, p.opts.QuarantineDir) {
+		pg.Skipped, pg.Reason = true, fmt.Sprintf(
+			"keeper %s's file %s is inside %s — its losers' videos are not deleted while the copy kept is in quarantine",
+			g.Keeper, keeperPath, p.opts.QuarantineDir)
+		return pg
+	}
 
 	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
 	if err != nil {

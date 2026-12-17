@@ -247,6 +247,30 @@ func TestApplyNeverMovesAFileAlreadyInsideQuarantine(t *testing.T) {
 	assertVerdict(t, l, sig1, ledger.VerdictCertain)
 }
 
+// A keeper parked in quarantine by hand, or as another group's loser, is
+// refused before anything is tagged, untagged or moved.
+func TestApplyRefusesAKeeperInsideQuarantine(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/_quarantine/best.mp4", 4<<30, withTag(DefaultTag)),
+		scene("11", "/data/keep/worse.mp4", 2<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if gr := rep.Groups[0]; !gr.Skipped || !strings.Contains(gr.Reason, "keeper 10's file /data/_quarantine/best.mp4 is inside") {
+		t.Fatalf("group = %+v, want it skipped for its keeper in quarantine", gr)
+	}
+	if got := f.writes(); !slices.Equal(got, []string{"backupDatabase"}) {
+		t.Errorf("writes = %v, want the backup and nothing else", got)
+	}
+	assertVerdict(t, l, sig1, ledger.VerdictCertain)
+}
+
 func TestMultifileApplyNeverMovesAFileAlreadyInsideQuarantine(t *testing.T) {
 	sc := multifileScene("10",
 		sameBytes(stash.File{ID: "f10a", Basename: "take1.mp4", Path: "/data/keep/take1.mp4"}),

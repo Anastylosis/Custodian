@@ -422,6 +422,11 @@ rule's threshold is a tie that falls through to the next rule:
 Metadata richness is deliberately not a rule: `apply` unions the losers'
 metadata onto the keeper first, so the richer copy loses nothing by losing.
 
+A copy whose file sits inside the quarantine directory is never the keeper,
+whatever its quality; a group with every copy there gets none. `apply` and
+`prune` refuse a stored keeper found there, and `apply` will not move a loser
+that is already there: move such a file into the library and sync first.
+
 ```
 group 002fb8ae959b… (certain)
   keeper: 73419 · 4K · 25.6 Mbps · 6.44 GiB · 2025-09-11_Some.Performer-…_4k.mp4

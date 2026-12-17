@@ -147,7 +147,7 @@ func TestPruneLeavesALeftoverItCannotAccountFor(t *testing.T) {
 				reorderPrimary(&kept, "f11")
 				f.scenes["10"] = kept
 			},
-			want: "now the keeper's primary file",
+			want: "is inside /data/_quarantine",
 		},
 		{
 			name: "the keeper's own file is in quarantine too",
@@ -156,7 +156,7 @@ func TestPruneLeavesALeftoverItCannotAccountFor(t *testing.T) {
 				kept.Files[0].Path = "/data/_quarantine/best.mp4"
 				f.scenes["10"] = kept
 			},
-			want: "is itself inside /data/_quarantine",
+			want: "is inside /data/_quarantine",
 		},
 	}
 	for _, tc := range tests {
@@ -261,6 +261,28 @@ func TestPruneHoldsAKeeperThatIsItselfQuarantined(t *testing.T) {
 		t.Fatalf("Prune: %v", err)
 	}
 	if !rep.Groups[0].Skipped || !strings.Contains(rep.Groups[0].Reason, "every loser scene still exists") {
+		t.Fatalf("group = %+v, want it held", rep.Groups[0])
+	}
+	if w := f.writes(); slices.Contains(w, "sceneMerge") || slices.Contains(w, "deleteFiles") {
+		t.Errorf("writes = %v, want neither a merge nor a delete", w)
+	}
+}
+
+// A keeper quarantined by another run, with no row of this group's run behind
+// it, is held all the same: prune never deletes losers for a kept copy in quarantine.
+func TestPruneHoldsAKeeperQuarantinedByAnotherRun(t *testing.T) {
+	f, c, l := oldQuarantine(t)
+	f.mu.Lock()
+	kept := f.scenes["10"]
+	kept.Files[0].Path = "/data/_quarantine/best.mp4"
+	f.scenes["10"] = kept
+	f.mu.Unlock()
+
+	rep, err := Prune(t.Context(), c, l, PruneOptions{Commit: true, BackupDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if !rep.Groups[0].Skipped || !strings.Contains(rep.Groups[0].Reason, "is inside /data/_quarantine") {
 		t.Fatalf("group = %+v, want it held", rep.Groups[0])
 	}
 	if w := f.writes(); slices.Contains(w, "sceneMerge") || slices.Contains(w, "deleteFiles") {

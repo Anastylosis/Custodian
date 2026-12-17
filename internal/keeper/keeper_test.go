@@ -524,21 +524,24 @@ func TestFiledPredicateNeverCallsTheQuarantineDirectoryFiled(t *testing.T) {
 	}
 }
 
-func TestChooseQuarantinedCopyLosesTheLocationTiebreak(t *testing.T) {
-	same := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "hevc", Size: 1_000_000}
-	parked, kept := same, same
-	parked.Path = "/data/_quarantine/clip.mp4"
-	kept.Path = "/data/Some Performer/clip.mp4"
-	files := map[string]ledger.PrimaryFile{"1": parked, "2": kept}
-
+func TestChooseNeverKeepsAQuarantinedCopy(t *testing.T) {
+	parked := ledger.PrimaryFile{Width: 3840, Height: 2160, BitRate: 20_000_000, VideoCodec: "hevc", Size: 9_000_000,
+		Path: "/data/_quarantine/clip.mp4"}
+	kept := ledger.PrimaryFile{Width: 1920, Height: 1080, BitRate: 5_000_000, VideoCodec: "h264", Size: 1_000_000,
+		Path: "/data/Some Performer/clip.mp4"}
 	r := DefaultRules()
 	r.QuarantineDir = "/data/_quarantine"
-	got := Choose(group("1", "2"), files, r)
-	if got.Keeper != "2" {
-		t.Fatalf("Keeper = %q, want 2: scene 1's file is in quarantine, and only the older id favours it", got.Keeper)
+
+	got := Choose(group("1", "2"), map[string]ledger.PrimaryFile{"1": parked, "2": kept}, r)
+	if got.Keeper != "2" || len(got.Losers) != 1 || got.Losers[0] != "1" {
+		t.Fatalf("choice = %+v, want 2 kept over the better copy in quarantine", got)
 	}
-	last := got.Steps[len(got.Steps)-1]
-	if last.Rule != "location" || last.Detail != "not filed vs filed" {
-		t.Errorf("deciding step = %+v, want location: not filed vs filed", last)
+	if got.Steps[0].Rule != "location" || got.Steps[0].Outcome != "excluded: 1" {
+		t.Errorf("first step = %+v, want scene 1 excluded by location", got.Steps[0])
+	}
+
+	got = Choose(group("1", "2"), map[string]ledger.PrimaryFile{"1": parked, "2": parked}, r)
+	if got.Keeper != "" {
+		t.Errorf("Keeper = %q with every copy in quarantine, want none", got.Keeper)
 	}
 }
