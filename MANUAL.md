@@ -271,8 +271,9 @@ plain `canon` that ran every configured source, unchanged by flags.
 Answers stored by a custodian from before this rule carry no such record.
 They are treated as unknown, not trusted. After upgrading, `scan` and
 `rejudge` send every `partial` and `mistag` group back to review and clear its
-plan, and `scan` holds a group that would be `certain` on durations alone as
-`conflicted` while one of its scenes still has such an answer. A plain
+plan, and both hold a group that would be `certain` on durations alone as
+`conflicted` while one of its scenes still has such an answer. The hold is
+kept with the group, so it outlasts the answer itself (see `rejudge`). A plain
 `canon` asks again for every scene holding one, whatever its group's verdict.
 The order is:
 
@@ -351,8 +352,14 @@ intro, an authority's runtime cannot. Two scenes with no source in common are
 compared across sources at the trimmed threshold, the line two sources may
 differ by on one scene. The reason names both scenes and both runtimes.
 
-A group you confirmed stays a duplicate: its canonicals can still find a cut
-(`partial`), but never call it `mistag`.
+A group you confirmed stays a duplicate, but its canonicals still keep a cut
+from winning: a copy shorter than its canonical beside a complete one makes the
+group `partial`; a short copy with none complete, or beside a longer one, goes
+to `conflicted` for review. Disagreeing runtimes alone never make it `mistag`.
+
+Each scene is classified against every runtime on file for it, and the worst
+answer counts: two sources may differ by the trimmed line, and a file judged
+only against the more lenient one could be a cut of the other.
 
 A copy within the *trimmed* threshold of canonical — a cut intro or outro —
 counts as the same scene and competes on quality. Beyond it, completeness wins
@@ -405,9 +412,10 @@ A `partial` or `mistag` whose canonical runtimes no longer count — a
 `stash_id` corrected in Stash, an answer a source withdrew, a stash-box that
 no longer says two entries are one scene — has nothing left under it. It goes
 back to `conflicted` (or to `rejected`, when that is what `scan` had made of
-it) and is counted on its own line, rather than staying plannable. A `canon`
-that fetches every scene's answer again, then `rejudge`, judges it again;
-where a scene gets no answer, the next `scan` judges it from scratch.
+it) and is counted on its own line, rather than staying plannable. It stays
+held there, through any number of scans, until a `canon` that fetches every
+scene's answer again and a `rejudge` judge it again, or until you decide it
+with `groups confirm`.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

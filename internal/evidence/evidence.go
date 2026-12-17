@@ -287,6 +287,10 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	if err != nil {
 		return Summary{}, fmt.Errorf("evidence: %w", err)
 	}
+	heldFor, err := l.HeldGroups(ctx)
+	if err != nil {
+		return Summary{}, fmt.Errorf("evidence: %w", err)
+	}
 
 	vetoed := map[string]bool{}
 	groups := make([]Group, 0, len(order))
@@ -308,7 +312,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if byPair {
 			vetoed[groups[i].Signature] = true
 		}
-		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], awaiting); err != nil {
+		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], heldFor[groups[i].Signature], awaiting); err != nil {
 			return Summary{}, err
 		}
 	}
@@ -365,7 +369,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 //
 // Without usable canonicals the duration-only verdict can be `certain` for a
 // cut, so a stored partial/mistag, or a group awaiting a refetch, goes to review.
-func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict string, awaiting map[string]bool) error {
+func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool) error {
 	switch g.Verdict {
 	case Certain, Conflicted, Rejected:
 	default:
@@ -385,20 +389,21 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 			return nil
 		}
 	case canonMissing, canonUnresolved, canonSingleScene:
-		if derivedVerdict(storedVerdict) {
-			g.Verdict, g.Reason, _ = revert(storedVerdict, *g, g.Verdict)
-			return nil
+		var evs []Evidence
+		switch {
+		case derivedVerdict(storedVerdict):
+			g.Verdict, g.Reason, evs = revert(storedVerdict, *g, g.Verdict)
+		case g.Verdict != Rejected && (held != "" || g.Verdict == Certain && anyScene(g.SceneIDs, awaiting)):
+			was := heldWas(held, storedVerdict)
+			g.Verdict, g.Reason, evs = Conflicted, holdReason(was), []Evidence{holdEvidence(was)}
 		}
-		if g.Verdict == Certain && anyScene(g.SceneIDs, awaiting) {
-			g.Verdict = Conflicted
-			g.Reason = "a canonical runtime is waiting to be fetched again; run `custodian canon`, then `custodian rejudge`"
-		}
+		g.Evidence = append(g.Evidence, evs...)
 		return nil
 	default:
 		return nil
 	}
-	verdict := overConfirmation(j.Verdict, confirmed)
-	g.Reason = standingReason(*g, verdict, j.Reason)
+	verdict, reason := confirmedVerdict(j, confirmed)
+	g.Reason = standingReason(*g, verdict, reason)
 	g.Verdict = verdict
 	g.Evidence = append(g.Evidence, j.Evidence...)
 	return nil
@@ -423,13 +428,34 @@ func canonicalMayDecide(g *Group, confirmed bool) bool {
 	return confirmed || hasEvidenceKind(g, "shared_stash_id") || hasEvidenceKind(g, "stash_id_conflict")
 }
 
-// overConfirmation keeps a confirmed group a duplicate: its canonicals may
-// still find a cut (`partial`), but not overrule the operator with `mistag`.
-func overConfirmation(verdict string, confirmed bool) string {
-	if confirmed && verdict == ledger.VerdictMistag {
-		return Certain
+// confirmedVerdict keeps a confirmed group a duplicate without letting a cut
+// win: a shorter copy beside complete ones makes it `partial`; a shorter copy
+// with none complete, or beside a longer one, goes to review.
+func confirmedVerdict(j canonicalJudgement, confirmed bool) (verdict, reason string) {
+	if !confirmed || j.Verdict != ledger.VerdictMistag {
+		return j.Verdict, j.Reason
 	}
-	return verdict
+	var match, shorter, longer bool
+	for _, s := range j.Judgements {
+		switch s.Class {
+		case classMatch:
+			match = true
+		case classShorter:
+			shorter = true
+		case classLonger:
+			longer = true
+		}
+	}
+	switch {
+	case len(j.Judgements) == 0:
+		return Conflicted, "confirmed, but a scene's sources disagree on its runtime"
+	case shorter && match && !longer:
+		return ledger.VerdictPartial, fmt.Sprintf("confirmed; scene %s matches canonical; other(s) shorter", matchedSceneIDs(j.Judgements))
+	case shorter:
+		return Conflicted, "confirmed, but a copy is shorter than its canonical and none can be shown complete — " + j.Reason
+	default:
+		return Certain, j.Reason
+	}
 }
 
 func anyScene(ids []string, set map[string]bool) bool {

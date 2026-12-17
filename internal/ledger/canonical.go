@@ -252,6 +252,28 @@ func (l *Ledger) ScenesAwaitingCanonical(ctx context.Context) (map[string]bool, 
 	return out, rows.Err()
 }
 
+// HeldGroups maps each live group carrying a canonical_hold row to that
+// row's detail: groups kept in review until judged against canonicals again.
+func (l *Ledger) HeldGroups(ctx context.Context) (map[string]string, error) {
+	rows, err := l.db.QueryContext(ctx, `
+		SELECT e.signature, e.detail FROM candidate_evidence e
+		JOIN candidate_group g ON g.signature = e.signature AND g.gone_run IS NULL
+		WHERE e.kind = 'canonical_hold'`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying held groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]string{}
+	for rows.Next() {
+		var sig, detail string
+		if err := rows.Scan(&sig, &detail); err != nil {
+			return nil, fmt.Errorf("ledger: scanning held group: %w", err)
+		}
+		out[sig] = detail
+	}
+	return out, rows.Err()
+}
+
 // DeleteUntrustedCanonicals removes the scenes' rows Canonicals would not
 // return; only safe once every configured source has answered for them.
 func (l *Ledger) DeleteUntrustedCanonicals(ctx context.Context, sceneIDs []string) (int, error) {

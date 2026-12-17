@@ -101,6 +101,11 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		groups = append(groups, gs...)
 	}
 
+	awaiting, err := l.ScenesAwaitingCanonical(ctx)
+	if err != nil {
+		return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
+	}
+
 	for _, g := range groups {
 		base, err := scanVerdict(ctx, l, g)
 		if err != nil {
@@ -115,7 +120,8 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 			return RejudgeSummary{}, err
 		}
 
-		newVerdict, reason, evs := overConfirmation(j.Verdict, confirmed), j.Reason, j.Evidence
+		newVerdict, reason := confirmedVerdict(j, confirmed)
+		evs := j.Evidence
 		// Without a stash_id, a settled conflict or a confirmation, a canonical
 		// cannot make a duplicate; an older build promoted such groups anyway.
 		if !canonicalMayDecide(&g, confirmed) && !hasEvidenceKind(&g, "multifile") {
@@ -130,11 +136,18 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 				sum.Unjudged++
 				continue
 			case canonMissing, canonUnresolved, canonSingleScene:
-				if !derivedVerdict(g.Verdict) && (base != Rejected || g.Verdict == Rejected) {
+				hold, _ := evidenceDetail(&g, "canonical_hold")
+				switch {
+				case derivedVerdict(g.Verdict) || base == Rejected && g.Verdict != Rejected:
+					newVerdict, reason, evs = revert(g.Verdict, g, base)
+					sum.Reverted++
+				case g.Verdict == Certain && (hold != "" || anyScene(g.SceneIDs, awaiting)):
+					// The hold scan applies, so the two agree on the same ledger.
+					newVerdict, reason, evs = Conflicted, holdReason(heldWas(hold, Certain)), []Evidence{holdEvidence(heldWas(hold, Certain))}
+					sum.Reverted++
+				default:
 					continue
 				}
-				newVerdict, reason, evs = revert(g.Verdict, g, base)
-				sum.Reverted++
 			}
 		}
 
@@ -191,15 +204,15 @@ func derivedVerdict(v string) bool {
 // review — because the certain/conflicted line depends on the tolerance that
 // scan was run with, which Rejudge does not know; the next scan redraws it.
 //
-// A `certain` carrying a stash_id_conflict is one a resolution lifted, so it
-// is settled again too.
+// A `certain` or `conflicted` carrying a stash_id_conflict is settled again
+// too: scan rejects such a group unless the operator confirmed it.
 func scanVerdict(ctx context.Context, l *ledger.Ledger, g ledger.Group) (string, error) {
-	if !derivedVerdict(g.Verdict) && g.Verdict != Certain {
-		return g.Verdict, nil
+	if g.Verdict == Rejected {
+		return Rejected, nil
 	}
-	notRejected := Conflicted
-	if g.Verdict == Certain {
-		notRejected = Certain
+	notRejected := g.Verdict
+	if derivedVerdict(g.Verdict) {
+		notRejected = Conflicted
 	}
 	if _, conflict := stashIDConflictReason(&g); !conflict {
 		return notRejected, nil
@@ -227,7 +240,28 @@ func revert(was string, g ledger.Group, base string) (verdict, reason string, ev
 		detail, _ := stashIDConflictReason(&g)
 		return Rejected, detail, nil
 	}
-	return Conflicted, "canonical runtime no longer on file for every scene — was " + was + "; run `custodian canon`, then `custodian rejudge` (or `scan` if canon finds nothing)", nil
+	return Conflicted, holdReason(was), []Evidence{holdEvidence(was)}
+}
+
+// holdEvidence marks a group held for review because the canonicals it was
+// judged on stopped counting. Filed as canonical_duration so the next real
+// judgement replaces it; until then scan and rejudge keep the group out of
+// `certain`, even after canon has dropped the rows that are gone.
+func holdEvidence(was string) Evidence {
+	return Evidence{Generator: "canonical_duration", Kind: "canonical_hold", Detail: "held for review, was " + was}
+}
+
+// heldWas reads the verdict a hold row recorded, else falls back.
+func heldWas(detail, fallback string) string {
+	if was, ok := strings.CutPrefix(detail, "held for review, was "); ok {
+		return was
+	}
+	return fallback
+}
+
+func holdReason(was string) string {
+	return "held for review until its canonical runtimes are fetched again — was " + was +
+		"; run `custodian canon`, then `custodian rejudge`, or decide it with `custodian groups confirm`"
 }
 
 // standingReason keeps the reason a group already has when a canonical
@@ -302,6 +336,8 @@ type canonicalJudgement struct {
 	Evidence []Evidence
 	// Resolved says the judgement went through a settled stash_id conflict.
 	Resolved bool
+	// Judgements is each scene's class, when the group got that far.
+	Judgements []sceneJudgement
 }
 
 // judgeAgainstCanonicals is the judgement `scan` and `rejudge` share, so the
@@ -343,7 +379,7 @@ func judgeAgainstCanonicals(ctx context.Context, l *ledger.Ledger, g ledger.Grou
 	}
 
 	verdict, reason, judgements := judgeGroup(g, files, canons, trimmed)
-	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason}
+	j := canonicalJudgement{State: canonJudged, Verdict: verdict, Reason: reason, Judgements: judgements}
 	for _, res := range resolutions {
 		j.Evidence = append(j.Evidence, res.evidence())
 		j.Resolved = true
@@ -519,15 +555,10 @@ type sceneJudgement struct {
 //     worst-disagreeing scene's durations.
 func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[string][]ledger.Canonical, t Trimmed) (verdict, reason string, judgements []sceneJudgement) {
 	for _, id := range g.SceneIDs {
-		value, source, disagree := sceneCanonical(canons[id], t)
-		if disagree {
+		if _, _, disagree := sceneCanonical(canons[id], t); disagree {
 			return ledger.VerdictMistag, "sources disagree", nil
 		}
-		actual := files[id].Duration
-		judgements = append(judgements, sceneJudgement{
-			SceneID: id, Actual: actual, Canon: value, Source: source,
-			Class: classify(actual, value, t),
-		})
+		judgements = append(judgements, worstClass(id, files[id].Duration, canons[id], t))
 	}
 
 	if a, b, disagree := canonicalsDisagree(judgements, canons, t); disagree {
@@ -635,6 +666,21 @@ func scenesAgree(ra, rb []ledger.Canonical, t Trimmed) bool {
 		}
 	}
 	return false
+}
+
+// worstClass classifies a scene against each of its rows and keeps the worst:
+// two sources may differ by the trimmed line between them, and a file judged
+// only against the longer-lenient one could be a cut of the other.
+func worstClass(id string, actual float64, cs []ledger.Canonical, t Trimmed) sceneJudgement {
+	rank := map[class]int{classMatch: 0, classShorter: 1, classLonger: 2}
+	var worst sceneJudgement
+	for i, c := range cs {
+		j := sceneJudgement{SceneID: id, Actual: actual, Canon: c.Duration, Source: c.Source, Class: classify(actual, c.Duration, t)}
+		if i == 0 || rank[j.Class] > rank[worst.Class] {
+			worst = j
+		}
+	}
+	return worst
 }
 
 func allMatch(js []sceneJudgement) bool {

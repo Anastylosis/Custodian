@@ -157,3 +157,149 @@ func TestRejudgeSendsAnUncorroboratedCertainGroupBackToReview(t *testing.T) {
 		t.Errorf("group = %s keeper %q, want conflicted with no keeper", gs[0].Verdict, gs[0].Keeper)
 	}
 }
+
+func runScan(t *testing.T, l *ledger.Ledger) {
+	t.Helper()
+	if _, err := Run(context.Background(), l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance, Trimmed: DefaultTrimmed}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func runRejudge(t *testing.T, l *ledger.Ledger) {
+	t.Helper()
+	if _, err := Rejudge(context.Background(), l, DefaultTrimmed); err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+}
+
+func confirm(t *testing.T, l *ledger.Ledger, sig string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := l.PutDecision(ctx, ledger.Decision{Key: sig, Kind: "duplicate",
+		DecidedAt: time.Now().UTC().Format(time.RFC3339), Notes: "same scene"}); err != nil {
+		t.Fatalf("PutDecision: %v", err)
+	}
+	if err := l.UpdateVerdict(ctx, sig, Certain, "same scene", nil); err != nil {
+		t.Fatalf("UpdateVerdict: %v", err)
+	}
+}
+
+// A confirmation does not let a cut win: with a copy shorter than its own
+// canonical beside a complete one the group is partial, and with a longer one
+// beside it, review.
+func TestAConfirmedGroupWithAShortCopyIsNotCertain(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		a, b         float64 // files
+		canonA, canB float64
+		want         string
+	}{
+		{"cut beside complete, different entries", 1800, 900, 1800, 1850, ledger.VerdictPartial},
+		{"cut beside longer", 6200, 3000, 6000, 6000, Conflicted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newTestLedger(t)
+			sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+			seedScenes(t, l, []stash.Scene{fixtureScene("1", tc.a, 1_000_000, "d1", sid), fixtureScene("2", tc.b, 2_000_000, "d2", sid)})
+			putCanonical(t, l, "1", "stash-box", "https://sb", tc.canonA)
+			putCanonical(t, l, "2", "stash-box", "https://sb", tc.canB)
+			runScan(t, l)
+			confirm(t, l, "d1+d2")
+			runScan(t, l)
+			if v := onlyVerdict(t, l); v != tc.want {
+				t.Errorf("after scan: %s, want %s", v, tc.want)
+			}
+			runRejudge(t, l)
+			if v := onlyVerdict(t, l); v != tc.want {
+				t.Errorf("after rejudge: %s, want %s", v, tc.want)
+			}
+		})
+	}
+}
+
+// A file is held to every runtime its scene has on file: an FSS row a trimmed
+// line below the stash-box entry cannot make a 170 s cut a match.
+func TestAScenesWorstRowDecidesItsClass(t *testing.T) {
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{fixtureScene("1", 1630, 1_000_000, "h1", sid), fixtureScene("2", 1800, 2_000_000, "h2", sid)})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 1800)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 1800)
+	putCanonical(t, l, "1", "fss", "o", 1715)
+	runScan(t, l)
+	if v := onlyVerdict(t, l); v != ledger.VerdictPartial {
+		t.Errorf("verdict = %s, want partial with scene 1 the cut", v)
+	}
+}
+
+// The hold outlasts the rows: once canon has dropped the keyless answers, the
+// next scans still do not call the cut certain, until a confirmation decides.
+func TestTheHoldSurvivesCanonDroppingTheRows(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{fixtureScene("1", 6000, 1_000_000, "h1", sid), fixtureScene("2", 5895, 4_000_000, "h2", sid)})
+	putCanonical(t, l, "1", "stash-box", "https://sb", 6000)
+	putCanonical(t, l, "2", "stash-box", "https://sb", 6000)
+	runScan(t, l)
+	if _, err := l.DB().ExecContext(ctx, `UPDATE canonical SET lookup_key = ''`); err != nil {
+		t.Fatal(err)
+	}
+	runScan(t, l)
+	if _, err := l.DB().ExecContext(ctx, `DELETE FROM canonical`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		runScan(t, l)
+		if v := onlyVerdict(t, l); v != Conflicted {
+			t.Fatalf("scan %d after the rows went: %s, want conflicted", i+1, v)
+		}
+		runRejudge(t, l)
+		if v := onlyVerdict(t, l); v != Conflicted {
+			t.Fatalf("rejudge %d after the rows went: %s, want conflicted", i+1, v)
+		}
+	}
+	confirm(t, l, "h1+h2")
+	runScan(t, l)
+	if v := onlyVerdict(t, l); v != Certain {
+		t.Errorf("after confirm and scan: %s, want certain", v)
+	}
+}
+
+// A stash_id conflict nobody settled stays rejected through rejudge, whatever
+// verdict the group was stored at.
+func TestRejudgeRejectsAStoredConflictedGroupWithAnUnsettledConflict(t *testing.T) {
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1800, "One Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1800, "Another Title", "2024-10-05", 16, ""},
+		1800, 1800)
+	if _, err := l.DB().Exec(`UPDATE candidate_group SET verdict = 'conflicted'`); err != nil {
+		t.Fatal(err)
+	}
+	runRejudge(t, l)
+	if v := onlyVerdict(t, l); v != Rejected {
+		t.Errorf("verdict = %s, want rejected", v)
+	}
+}
+
+// rejudge holds a certain group waiting for a refetch, as scan does.
+func TestRejudgeHoldsACertainGroupAwaitingARefetch(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://sb", ID: "uuid-1"}
+	seedScenes(t, l, []stash.Scene{fixtureScene("1", 1800, 1_000_000, "h1", sid), fixtureScene("2", 1800, 2_000_000, "h2", sid)})
+	runScan(t, l)
+	putCanonical(t, l, "1", "stash-box", "https://sb", 1800)
+	if _, err := l.DB().ExecContext(ctx, `UPDATE canonical SET lookup_key = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetChoice(ctx, "h1+h2", "1", []string{"2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	runRejudge(t, l)
+	gs, _ := l.Groups(ctx, ledger.GroupFilter{})
+	if len(gs) != 1 || gs[0].Verdict != Conflicted || gs[0].Keeper != "" {
+		t.Errorf("groups = %+v, want one conflicted with no keeper", gs)
+	}
+}
