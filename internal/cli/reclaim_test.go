@@ -272,8 +272,10 @@ func TestConfirmPruneRespectsLimit(t *testing.T) {
 	if _, err := confirmPrune(ctx, cmd, l, reclaim.PruneOptions{Age: -2 * time.Second, Limit: 1}); err != nil {
 		t.Fatalf("confirmPrune: %v", err)
 	}
-	if !strings.Contains(out.String(), "Groups affected:    1") {
-		t.Errorf("confirmPrune should cap at the limit: %q", out.String())
+	// The run skips held groups past the first N, so the prompt cannot name
+	// which N; it counts every candidate and says the limit applies.
+	if !strings.Contains(out.String(), "Groups affected:    2") || !strings.Contains(out.String(), "--limit 1: at most 1") {
+		t.Errorf("confirmPrune should count every candidate and state the limit: %q", out.String())
 	}
 }
 

@@ -21,6 +21,9 @@ type Summary struct {
 	GroupCount       int
 	SceneCount       int
 	ReclaimableBytes int64
+	// Limit, when set below GroupCount, means the run acts on at most Limit
+	// of the groups counted, chosen as it goes: held ones are passed over.
+	Limit int
 }
 
 // PromptYES displays the summary and reads from in. Returns true only when
@@ -78,6 +81,10 @@ func formatSummary(s Summary) string {
 	fmt.Fprintf(&b, "  Groups affected:    %d\n", s.GroupCount)
 	fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)
 	fmt.Fprintf(&b, "  Reclaimable bytes:  %s (%d bytes)\n", humanBytes(s.ReclaimableBytes), s.ReclaimableBytes)
+	if s.Limit > 0 && s.Limit < s.GroupCount {
+		fmt.Fprintf(&b, "  --limit %d: at most %d of these groups, the first that can be acted on;\n", s.Limit, s.Limit)
+		b.WriteString("  the counts above are for all of them.\n")
+	}
 	b.WriteString("================================================================\n")
 	return b.String()
 }

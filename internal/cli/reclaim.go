@@ -101,12 +101,8 @@ func runApply(cmd *cobra.Command, _ []string) error {
 // confirmApply reads the plan out of the ledger — no Stash calls — so the
 // YES gate can say how many groups and how many bytes are at stake.
 func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, limit int) (bool, error) {
-	var summary confirm.Summary
-	summary.Action = "quarantine"
+	summary := confirm.Summary{Action: "quarantine", Limit: limit}
 	for _, verdict := range []string{ledger.VerdictCertain, ledger.VerdictPartial} {
-		if limit > 0 && summary.GroupCount >= limit {
-			break
-		}
 		groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: verdict})
 		if err != nil {
 			return false, err
@@ -119,9 +115,6 @@ func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, lim
 			summary.GroupCount++
 			summary.SceneCount += multifileSceneCount(g, multifile)
 			summary.ReclaimableBytes += g.Reclaimable
-			if limit > 0 && summary.GroupCount == limit {
-				break
-			}
 		}
 	}
 	return confirm.PromptYES(cmd.InOrStdin(), cmd.OutOrStdout(), summary, flagApplyYes)
@@ -245,10 +238,7 @@ func confirmPrune(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, opt
 	if err != nil {
 		return false, err
 	}
-	if opts.Limit > 0 && len(groups) > opts.Limit {
-		groups = groups[:opts.Limit]
-	}
-	summary := confirm.Summary{Action: "delete quarantined files", GroupCount: len(groups)}
+	summary := confirm.Summary{Action: "delete quarantined files", GroupCount: len(groups), Limit: opts.Limit}
 	for _, g := range groups {
 		summary.SceneCount += len(g.SceneIDs) - 1
 		summary.ReclaimableBytes += g.Reclaimable
