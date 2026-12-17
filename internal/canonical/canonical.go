@@ -6,6 +6,7 @@ package canonical
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -168,6 +169,14 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 
 	for _, src := range sources {
 		canons, err := src.Lookup(ctx, scenes)
+		unasked := map[string]bool{}
+		var sg *ScenesGone
+		if errors.As(err, &sg) {
+			for _, id := range sg.IDs {
+				unasked[id] = true
+			}
+			err = nil
+		}
 		if err != nil {
 			// What came back before the failure is still an answer: kept, so
 			// the next run starts past it. Nothing is cleared — not every
@@ -206,7 +215,7 @@ func Fetch(ctx context.Context, l *ledger.Ledger, sources []Source, opts Options
 		// its scene on every later run's list and is never replaced.
 		var unmatched []string
 		for _, sc := range scenes {
-			if !matched[sc.ID] {
+			if !matched[sc.ID] && !unasked[sc.ID] {
 				unmatched = append(unmatched, sc.ID)
 			}
 		}

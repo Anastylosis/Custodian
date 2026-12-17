@@ -62,7 +62,7 @@ func open(path string, reader bool) (*Ledger, error) {
 	if err := refuseForeign(path); err != nil {
 		return nil, err
 	}
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)"
+	dsn := "file:" + URIPath(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: opening sqlite at %s: %w", path, err)
@@ -108,7 +108,7 @@ func refuseForeign(path string) error {
 	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
 		return nil
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)") // no journal pragma: a read changes nothing
+	db, err := sql.Open("sqlite", "file:"+URIPath(path)+"?_pragma=busy_timeout(5000)") // no journal pragma: a read changes nothing
 	if err != nil {
 		return fmt.Errorf("ledger: opening sqlite at %s: %w", path, err)
 	}

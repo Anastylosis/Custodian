@@ -36,7 +36,7 @@ func TestR23ReadOnlyLedgerPathWithHash(t *testing.T) {
 }
 
 // A table missing from a current ledger is created on open.
-func TestR23CurrentLedgerMissingTableIsNotCreated(t *testing.T) {
+func TestR23CurrentLedgerMissingTableIsCreated(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "l.sqlite")
 	l, err := Open(p)
 	if err != nil {

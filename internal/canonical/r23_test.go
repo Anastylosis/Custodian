@@ -13,7 +13,7 @@ import (
 )
 
 // A last chunk holding only a scene deleted since the sync does not fail canon.
-func TestR23OneGoneSceneAloneInItsChunkFailsCanon(t *testing.T) {
+func TestR23OneGoneSceneAloneInItsChunkDoesNotFailCanon(t *testing.T) {
 	const ep = "https://sb.test/graphql"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -55,7 +55,7 @@ func TestR23OneGoneSceneAloneInItsChunkFailsCanon(t *testing.T) {
 }
 
 // A scene tombstoned but still in a live group does not fail canon.
-func TestR23GoneSceneStillFailsCanonAfterSync(t *testing.T) {
+func TestR23TombstonedSceneDoesNotFailCanon(t *testing.T) {
 	const ep = "https://sb.test/graphql"
 	var asked [][]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

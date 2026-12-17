@@ -40,6 +40,7 @@ func (s StashBoxSource) Identity() (source, origin string) { return "stash-box",
 // pausing between chunks and honouring ctx cancellation.
 func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]ledger.Canonical, error) {
 	var out []ledger.Canonical
+	var gone []string
 	for i := 0; i < len(scenes); i += stashBoxChunkSize {
 		end := min(i+stashBoxChunkSize, len(scenes))
 		chunk := scenes[i:end]
@@ -52,7 +53,9 @@ func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([
 		if sceneNotFound(err) {
 			// One scene gone from Stash fails the whole call: ask for each
 			// alone, and leave out the ones Stash no longer has.
-			results, err = s.oneByOne(ctx, ids)
+			var g []string
+			results, g, err = s.oneByOne(ctx, ids)
+			gone = append(gone, g...)
 		}
 		if err != nil {
 			return out, fmt.Errorf("stash-box %s: %w", s.Endpoint, err)
@@ -73,8 +76,17 @@ func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([
 			return out, err
 		}
 	}
+	if len(gone) > 0 {
+		return out, &ScenesGone{IDs: gone}
+	}
 	return out, nil
 }
+
+// ScenesGone names scenes Stash did not have: the stash-box was never asked
+// about them, so their earlier answers are not withdrawn.
+type ScenesGone struct{ IDs []string }
+
+func (e *ScenesGone) Error() string { return fmt.Sprintf("%d scene(s) gone from Stash", len(e.IDs)) }
 
 func (s StashBoxSource) wait(ctx context.Context) error {
 	delay := s.Delay
@@ -139,21 +151,23 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 }
 
 // oneByOne scrapes ids singly; one Stash no longer has gets no result.
-func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.ScrapedScene, error) {
+func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.ScrapedScene, []string, error) {
 	out := make([][]stash.ScrapedScene, len(ids))
+	var gone []string
 	for i, id := range ids {
 		r, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, []string{id})
 		if err != nil {
 			if sceneNotFound(err) {
+				gone = append(gone, id)
 				continue
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		if len(r) > 0 {
 			out[i] = r[0]
 		}
 	}
-	return out, nil
+	return out, gone, nil
 }
 
 // notFoundRe is Stash's error for a scene id it does not have — not "stash

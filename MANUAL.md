@@ -243,10 +243,14 @@ Two sources, both optional; configure whichever you have:
   its SQLite database and/or its JSON exports. Matching is exact-key on
   normalised title plus date, so its hit rate is lower but its answers are
   unambiguous. A title only one row carries still needs that row's date to
-  agree when both are dated. The FSS database is opened read-only.
+  agree when both are dated. The FSS database is opened read-only, a scene
+  listed in both the database and an export counts once, and a database with
+  no scenes or a JSON directory with no `*.json` file (a share not mounted)
+  fails the run rather than reading as "no match".
 
 One scene Stash no longer has does not fail a stash-box lookup: that chunk is
-asked for scene by scene and the missing one left out. A run that fails anyway
+asked for scene by scene and the missing one left out, keeping whatever answer
+it had stored. A run that fails anyway
 keeps the answers it already had.
 
 | Flag | Default | Meaning |

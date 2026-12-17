@@ -137,7 +137,27 @@ func (s *FSSSource) loadRows(ctx context.Context) ([]fssRow, error) {
 		}
 		rows = append(rows, jsonRows...)
 	}
-	return rows, nil
+	return dedupeRows(rows), nil
+}
+
+// dedupeRows drops a scene both the db and its JSON export list, which would
+// otherwise make every title ambiguous.
+func dedupeRows(rows []fssRow) []fssRow {
+	type key struct {
+		title, date string
+		dur         int
+		has         bool
+	}
+	seen := make(map[key]bool, len(rows))
+	out := rows[:0]
+	for _, r := range rows {
+		k := key{textmatch.Key(r.Title), r.Date, r.Duration, r.HasDuration}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // fssRow is one FSS scene as matching needs it: title, date (RFC3339,
@@ -156,6 +176,14 @@ func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
 		return nil, fmt.Errorf("canonical: opening fss db %s: %w", path, err)
 	}
 	defer func() { _ = db.Close() }()
+
+	var total int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scenes`).Scan(&total); err != nil {
+		return nil, fmt.Errorf("canonical: querying fss db %s: %w", path, err)
+	}
+	if total == 0 {
+		return nil, fmt.Errorf("canonical: fss db %s holds no scenes", path)
+	}
 
 	rows, err := db.QueryContext(ctx, `SELECT title, date, duration FROM scenes WHERE deleted_at IS NULL`)
 	if err != nil {
@@ -195,10 +223,12 @@ func loadFromJSON(dir string) ([]fssRow, error) {
 	}
 
 	var out []fssRow
+	files := 0
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
+		files++
 		path := filepath.Join(dir, e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -218,6 +248,10 @@ func loadFromJSON(dir string) ([]fssRow, error) {
 			}
 			out = append(out, row)
 		}
+	}
+	// An empty export dir (a share not mounted) is no catalogue, not an empty one.
+	if files == 0 {
+		return nil, fmt.Errorf("canonical: fss json dir %s holds no *.json export", dir)
 	}
 	return out, nil
 }
