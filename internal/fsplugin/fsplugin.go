@@ -458,9 +458,17 @@ func (h *Handler) write(ctx context.Context, p, content string) (Response, error
 	if partial {
 		// confineSidecar has already established that whatever sits at the
 		// name is a regular file, not a link or a directory.
+		want, err := regularFile(r, tmp)
+		if err != nil {
+			_ = r.Remove(tmp)
+			return Response{}, err
+		}
 		if err := r.Rename(tmp, t.rel); err != nil {
 			_ = r.Remove(tmp)
 			return Response{}, ioFail(err, "write %q", p)
+		}
+		if err := placedIs(r, t.rel, want); err != nil {
+			return Response{}, err
 		}
 		return Response{Size: int64(len(body))}, nil
 	}

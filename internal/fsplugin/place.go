@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Every name below is relative to an *os.Root opened on a library root, so the
@@ -78,8 +79,15 @@ func syncClose(r *os.Root, f *os.File, name string) error {
 // done, and unlike claiming the name with O_EXCL and copying into it, it can
 // never leave a truncated subtitle sitting under the real name.
 func (h *Handler) placeNoReplace(r *os.Root, tmp, dst string) error {
-	err := h.link(r, tmp, dst)
+	want, err := regularFile(r, tmp)
+	if err != nil {
+		return err
+	}
+	err = h.link(r, tmp, dst)
 	if err == nil {
+		if err := placedIs(r, dst, want); err != nil {
+			return err
+		}
 		// The content is in place under both names. A leftover temporary is
 		// litter, not a failure of the operation.
 		_ = r.Remove(tmp)
@@ -96,7 +104,31 @@ func (h *Handler) placeNoReplace(r *os.Root, tmp, dst string) error {
 	if rerr := r.Rename(tmp, dst); rerr != nil {
 		return ioFail(rerr, "place %q", dst)
 	}
-	return nil
+	return placedIs(r, dst, want)
+}
+
+// regularFile is the Lstat of name, which must be a regular file.
+func regularFile(r *os.Root, name string) (os.FileInfo, error) {
+	fi, err := r.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fail(CodeForbidden, "%q is not a regular file", name)
+	}
+	return fi, nil
+}
+
+// placedIs checks that what now sits at dst is the file that was placed: a
+// link and a rename act on a name, and a symlink swapped in under it would
+// otherwise be planted under a caption's name. A mismatch is taken back.
+func placedIs(r *os.Root, dst string, want os.FileInfo) error {
+	got, err := r.Lstat(dst)
+	if err == nil && got.Mode().IsRegular() && os.SameFile(got, want) {
+		return nil
+	}
+	_ = r.Remove(dst)
+	return fail(CodeForbidden, "%q changed while it was being placed; nothing was moved", dst)
 }
 
 // moveNoReplace moves src (under sr) to dst (under dr) without overwriting.
@@ -109,8 +141,18 @@ func (h *Handler) placeNoReplace(r *os.Root, tmp, dst string) error {
 // duplicate.
 func (h *Handler) moveNoReplace(sr *os.Root, src string, dr *os.Root, dst string) error {
 	if sr == dr {
-		err := h.link(sr, src, dst)
+		want, err := regularFile(sr, src)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fail(CodeNotExist, "rename: %q does not exist", src)
+			}
+			return err
+		}
+		err = h.link(sr, src, dst)
 		if err == nil {
+			if err := placedIs(sr, dst, want); err != nil {
+				return err
+			}
 			if rerr := sr.Remove(src); rerr != nil {
 				return ioFail(rerr, "moved to %q but could not remove original %q", dst, src)
 			}
@@ -150,7 +192,7 @@ func (h *Handler) moveNoReplace(sr *os.Root, src string, dr *os.Root, dst string
 // copyToTemp copies src onto a synced temporary in dir and verifies the byte
 // count against the source, returning the temporary's name.
 func copyToTemp(sr *os.Root, src string, dr *os.Root, dir string) (string, error) {
-	in, err := sr.Open(src)
+	in, err := sr.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
@@ -162,15 +204,12 @@ func copyToTemp(sr *os.Root, src string, dr *os.Root, dir string) (string, error
 	if err := openedIsTheFile(sr, src, in); err != nil {
 		return "", fail(CodeForbidden, "rename: %q: %v", src, err)
 	}
-	if want.Size() > MaxContentBytes {
-		return "", fail(CodeTooLarge, "rename: %q is over the %d byte limit", src, MaxContentBytes)
-	}
 
 	out, name, err := createTemp(dr, dir)
 	if err != nil {
 		return "", err
 	}
-	n, err := io.Copy(out, io.LimitReader(in, MaxContentBytes+1))
+	n, err := io.Copy(out, in)
 	if err != nil {
 		_ = out.Close()
 		_ = dr.Remove(name)

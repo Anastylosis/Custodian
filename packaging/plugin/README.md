@@ -45,7 +45,12 @@ everything it does not have to allow:
    verifies it, places it, and only then deletes the source. The one thing
    ever replaced is a leftover `.sj-partial` from an interrupted move.
 6. **Small files only over the wire.** `read` and `write` are capped at
-   16 MiB. `rename` is not — it happens on the server and carries no content.
+   16 MiB. `rename` is not — it happens on the server and carries no content,
+   so a large VobSub `.sub` still moves.
+
+Hard links are out of scope: a caption name hard-linked to another file is
+that file, and is read or moved as one. Making one takes write access to the
+library already.
 
 Every change, and every refusal, is written to Stash's log (Settings → Logs),
 changes at Info and refusals at Warning. File contents are never logged.

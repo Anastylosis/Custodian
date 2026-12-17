@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
@@ -391,7 +392,9 @@ func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
 // namingDir puts the folder into an error that does not name it, so Watch
 // counts the same failure in different folders as different failures.
 func namingDir(err error, dir string) error {
-	if strings.Contains(err.Error(), dir) {
+	msg := err.Error()
+	// The plugin quotes paths, doubling a Windows server's backslashes.
+	if strings.Contains(msg, dir) || strings.Contains(msg, strings.Trim(strconv.Quote(dir), `"`)) {
 		return err
 	}
 	return fmt.Errorf("list %s: %w", dir, err)

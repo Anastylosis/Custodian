@@ -907,3 +907,50 @@ func TestExistsAnswersForCaptionNamesOnlyWithAFile(t *testing.T) {
 		wantCode(t, l.do(map[string]any{"op": "exists", "path": l.in("link.en.srt")}), CodeForbidden)
 	}
 }
+
+// A VobSub .sub runs to tens of megabytes; a move that has to copy it must
+// still carry it, as rename carries no content over the wire.
+func TestRule5_RenameCopiesALargeSubtitle(t *testing.T) {
+	l := newLib(t)
+	l.h.link = func(_ *os.Root, _, _ string) error { return errCrossDevice }
+	src := l.put(l.in("a", "clip.sub"), strings.Repeat("x", 20<<20))
+	dst := l.in("b", "clip.sub")
+	wantOK(t, l.do(map[string]any{"op": "rename", "src": src, "dst": dst}))
+	if fi, err := os.Stat(dst); err != nil || fi.Size() != 20<<20 {
+		t.Errorf("destination = %v, %v; want the whole 20 MiB", fi, err)
+	}
+}
+
+// The name a link or rename places is checked afterwards: a symlink swapped
+// in at the source, or at write's temporary, is taken back, not planted under
+// a caption's name.
+func TestRule3_ASymlinkSwappedInAtTheLinkIsTakenBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink swaps need privileges on Windows")
+	}
+	for _, op := range []string{"rename", "write"} {
+		t.Run(op, func(t *testing.T) {
+			l := newLib(t)
+			l.put(l.in("other", "clip.mp4"), "VIDEO")
+			src := l.put(l.in("d", "clip.en.srt"), "caption")
+			dst := l.in("e", "clip.en.srt")
+			l.h.link = func(r *os.Root, oldname, newname string) error {
+				_ = r.Remove(oldname)
+				if err := r.Symlink(filepath.Join("..", "other", "clip.mp4"), oldname); err != nil {
+					t.Fatal(err)
+				}
+				return r.Link(oldname, newname)
+			}
+			args := map[string]any{"op": "rename", "src": src, "dst": dst}
+			if op == "write" {
+				args = map[string]any{"op": "write", "path": dst, "content": b64("new")}
+			}
+			if r := l.do(args); r.OK {
+				t.Fatalf("%s placed a swapped-in link: %+v", op, r)
+			}
+			if fi, err := os.Lstat(dst); err == nil {
+				t.Errorf("%s left %s (%v) under the caption's name", op, dst, fi.Mode())
+			}
+		})
+	}
+}

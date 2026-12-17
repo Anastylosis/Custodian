@@ -75,7 +75,7 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 		w.failed[planErr.Error()] = true
 		if len(w.failed) >= MaxFailedInARow && w.stopped == nil {
 			w.stopped = fmt.Errorf(
-				"sidecars could not be inspected for %d videos in a row, so no more videos are touched — check `custodian doctor`: %w",
+				"sidecars could not be inspected in %d different places with nothing seen in between, so no more videos are touched — check `custodian doctor`: %w",
 				len(w.failed), planErr)
 		}
 		return w.stopped != nil
