@@ -330,7 +330,8 @@ a canonical runtime and that something besides a title, a filename or a
 picture ties together: a shared `stash_id`, a `stash_id` conflict the endpoint
 settles, or your `groups confirm`. FSS matches by title, so a title or
 filename group gets the same answer on every scene and stays where `scan` put
-it. Otherwise:
+it — or, if an older custodian made it `certain`, `partial` or `mistag` on
+those answers, goes back to `conflicted` with its plan cleared. Otherwise:
 
 - every scene matches canonical → `certain`
 - one matches and the rest are materially shorter → `partial`

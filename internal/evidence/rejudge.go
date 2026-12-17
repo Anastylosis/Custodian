@@ -116,25 +116,26 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		}
 
 		newVerdict, reason, evs := overConfirmation(j.Verdict, confirmed), j.Reason, j.Evidence
-		switch j.State {
-		case canonJudged:
-			if canonicalMayDecide(&g, confirmed) {
-				break
-			}
-			if !derivedVerdict(g.Verdict) {
+		// Without a stash_id, a settled conflict or a confirmation, a canonical
+		// cannot make a duplicate; an older build promoted such groups anyway.
+		if !canonicalMayDecide(&g, confirmed) && !hasEvidenceKind(&g, "multifile") {
+			if g.Verdict != Certain && !derivedVerdict(g.Verdict) {
 				continue
 			}
 			newVerdict, reason, evs = Conflicted, "no shared stash_id or confirmation ties these scenes together — was "+g.Verdict+"; run `custodian scan`", nil
 			sum.Reverted++
-		case canonUnmeasured:
-			sum.Unjudged++
-			continue
-		case canonMissing, canonUnresolved, canonSingleScene:
-			if !derivedVerdict(g.Verdict) && (base != Rejected || g.Verdict == Rejected) {
+		} else {
+			switch j.State {
+			case canonUnmeasured:
+				sum.Unjudged++
 				continue
+			case canonMissing, canonUnresolved, canonSingleScene:
+				if !derivedVerdict(g.Verdict) && (base != Rejected || g.Verdict == Rejected) {
+					continue
+				}
+				newVerdict, reason, evs = revert(g.Verdict, g, base)
+				sum.Reverted++
 			}
-			newVerdict, reason, evs = revert(g.Verdict, g, base)
-			sum.Reverted++
 		}
 
 		moved := newVerdict != g.Verdict

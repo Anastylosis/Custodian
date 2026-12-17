@@ -132,3 +132,28 @@ func TestAConfirmedGroupStaysADuplicateOverDisagreeingCanonicals(t *testing.T) {
 		t.Errorf("after rejudge: verdict = %s, want certain", v)
 	}
 }
+
+// A filename group an older build made `certain` on canonicals alone is sent
+// back to review by rejudge, keeper and all, without waiting for a scan.
+func TestRejudgeSendsAnUncorroboratedCertainGroupBackToReview(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedGroupWith(t, l, "h1+h2", Certain, []Evidence{{Generator: "filename", Kind: "filename_match", Detail: "same name"}},
+		fixtureScene("1", 1000, 1_000_000, "h1"), fixtureScene("2", 960, 2_000_000, "h2"))
+	putCanonical(t, l, "1", "fss", "o", 1000)
+	putCanonical(t, l, "2", "fss", "o", 1000)
+	if err := l.SetChoice(ctx, "h1+h2", "1", []string{"2"}, nil); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+
+	if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	gs, err := l.Groups(ctx, ledger.GroupFilter{})
+	if err != nil || len(gs) != 1 {
+		t.Fatalf("Groups = %+v, %v", gs, err)
+	}
+	if gs[0].Verdict != Conflicted || gs[0].Keeper != "" {
+		t.Errorf("group = %s keeper %q, want conflicted with no keeper", gs[0].Verdict, gs[0].Keeper)
+	}
+}
