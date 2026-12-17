@@ -33,6 +33,7 @@ func TestALedgerInAReadOnlyFolderOpensForReading(t *testing.T) {
 }
 
 func TestADotDotLinkSharesTheLock(t *testing.T) {
+	skipOnWindows(t, "a link's \"..\" resolves lexically")
 	root := t.TempDir()
 	// real/a/b exists; "hop" -> real/a/b; ledger link target "hop/../ledger.sqlite"
 	if err := os.MkdirAll(filepath.Join(root, "real", "a", "b"), 0o755); err != nil {

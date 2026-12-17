@@ -98,6 +98,7 @@ func TestTheModeRoFallbackInAWritableFolder(t *testing.T) {
 }
 
 func TestAWALWithoutShmIsRefusedPlainly(t *testing.T) {
+	skipOnWindows(t, "chmod does not make a folder read-only")
 	if os.Geteuid() == 0 {
 		t.Skip("root")
 	}
@@ -117,7 +118,7 @@ func TestAWALWithoutShmIsRefusedPlainly(t *testing.T) {
 		_ = r.Close()
 		t.Fatal("opened; SQLite cannot read that WAL without making a -shm")
 	}
-	if !strings.Contains(err.Error(), "no -shm") || strings.Contains(err.Error(), "older") {
+	if !strings.Contains(err.Error(), "no -shm") || strings.Contains(err.Error(), "is older than") {
 		t.Errorf("err = %v; want the missing -shm named, not an old schema", err)
 	}
 }

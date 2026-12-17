@@ -45,6 +45,7 @@ func TestReaderWriterHelper(t *testing.T) {
 }
 
 func rwReadOnlyFolder(t *testing.T, stay, old bool) {
+	skipOnWindows(t, "chmod does not make a folder read-only")
 	if os.Geteuid() == 0 {
 		t.Skip("root")
 	}
@@ -144,6 +145,7 @@ func TestAnotherUsersLedgerIsReadWithItsWAL(t *testing.T) {
 }
 
 func TestAMissingLedgerInAReadOnlyFolderSaysSo(t *testing.T) {
+	skipOnWindows(t, "chmod does not make a folder read-only")
 	if os.Geteuid() == 0 {
 		t.Skip("root")
 	}

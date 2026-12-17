@@ -82,7 +82,7 @@ jobs:
       # taking a job each.
       test-command: >-
         SFX_INT_STASH_WRITABLE=1 SFX_INT_STASH_LIBRARY_DIR="$RUNNER_TEMP/stash-library"
-        go test -count=1 ./internal/mirror/... ./internal/evidence/... ./internal/reclaim/... ./internal/subs/...
+        go test -count=1 -p 1 ./internal/mirror/... ./internal/evidence/... ./internal/reclaim/... ./internal/subs/...
 
 # What Custodian gains by adopting: gotestsum + JUnit + Codecov upload, the
 # coverage step summary, and a cross-build matrix — none of which its hand-

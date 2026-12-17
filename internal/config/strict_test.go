@@ -94,7 +94,8 @@ func TestManualsConfigExampleLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(doc), "The shape:\n\n```yaml\n")
+	// A Windows checkout may turn the line endings into CRLF.
+	_, rest, ok := strings.Cut(strings.ReplaceAll(string(doc), "\r\n", "\n"), "The shape:\n\n```yaml\n")
 	if !ok {
 		t.Fatal("MANUAL.md has no config example after \"The shape:\"")
 	}

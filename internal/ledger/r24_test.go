@@ -8,6 +8,7 @@ import (
 
 // A ledger in a folder whose name holds '?' or '#' opens as a writer too.
 func TestR24OpenPathWithQueryCharsOpensThere(t *testing.T) {
+	skipOnWindows(t, "'?' is not allowed in a file name")
 	for _, name := range []string{"ledgers ?2", "ledgers #2"} {
 		dir := filepath.Join(t.TempDir(), name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {

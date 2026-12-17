@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -48,12 +49,14 @@ func TestAReaderOpensBesideAWriter(t *testing.T) {
 	if _, err := tx.Exec(`INSERT INTO schema_version(version) VALUES(998)`); err != nil {
 		t.Fatal(err)
 	}
-	go func() { time.Sleep(7 * time.Second); _ = tx.Rollback() }()
+	release := sync.OnceFunc(func() { _ = tx.Rollback() })
+	time.AfterFunc(7*time.Second, release)
 	start := time.Now()
 	l, err := Open(p)
 	if err == nil {
 		_ = l.Close()
 	}
+	release() // Windows cannot remove a file still held open
 	t.Logf("reader Open took %v err=%v", time.Since(start), err)
 	if time.Since(start) > 2*time.Second {
 		t.Errorf("DEFECT: a read-only command's Open blocked %v behind a writer's transaction", time.Since(start))
