@@ -91,15 +91,22 @@ func Sync(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opti
 	if err != nil {
 		return Report{}, fmt.Errorf("mirror: reading the previous sync: %w", err)
 	}
-	st, err := resolveStart(ctx, l, opts.Full)
+	full, forcedReason := opts.Full, ""
+	if fo, ok := client.(server.FullSyncOnly); ok && !full {
+		full, forcedReason = true, fo.FullSyncOnly()
+	}
+	st, err := resolveStart(ctx, l, full)
 	if err != nil {
 		return Report{}, err
+	}
+	if forcedReason != "" {
+		st.fullReason = forcedReason
 	}
 	kind, since := st.kind, st.since
 
 	version, err := client.Version(ctx)
 	if err != nil {
-		return Report{}, fmt.Errorf("mirror: reading stash version: %w", err)
+		return Report{}, fmt.Errorf("mirror: reading the server version: %w", err)
 	}
 
 	runID, err := l.BeginRun(ctx, kind, since)

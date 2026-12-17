@@ -53,6 +53,9 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "file"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()

@@ -215,6 +215,9 @@ func runCaptionsScan(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "captions"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
@@ -259,6 +262,9 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "captions"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	out := cmd.OutOrStdout()

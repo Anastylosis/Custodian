@@ -65,6 +65,9 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "identify"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	endpoint := flagIdentifyEndpoint

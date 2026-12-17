@@ -64,6 +64,9 @@ func runApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "apply"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	opts := reclaim.Options{
@@ -188,6 +191,9 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "prune"); err != nil {
+		return err
+	}
 
 	age, err := parseAge(flagPruneAge)
 	if err != nil {

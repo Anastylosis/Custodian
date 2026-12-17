@@ -1212,6 +1212,33 @@ The API key is read from the environment variable named in `api_key_env` and
 never written to the config file, never logged, and never stored on the loaded
 config struct. Leave the variable unset if your Stash has no key.
 
+### `cove`
+
+Setting `cove.url` points custodian at a [Cove](https://yourcove.net) server
+instead of Stash; the `stash` section is then not used. Give `username` and
+put the password in the environment variable `password_env` names: Cove
+answers a logged-in session about a millisecond per request, an API token
+(`api_token_env`, used only when no username is set) about 220. A ledger
+belongs to the server it first synced from and refuses any other.
+
+Cove support is partial so far. What works:
+
+- `sync` — always a full sync, which also tombstones what is gone: Cove does
+  not count a file move as an update, so an incremental one could miss it.
+  Cove only hands out fingerprints one video at a time, so a sync reads every
+  video (eight at once); log in rather than use a token, or it is slow.
+- `scan` — every generator. `phash` runs Cove's own duplicate search, which
+  never groups past a phash distance of 16, so a larger
+  `scan.phash_distance` is refused.
+- `plan`, `rejudge`, `status`, `groups` (with `dismiss` and `confirm`),
+  `log`, `doctor`.
+  With `sidecars.access: stash` doctor skips the plugin check: that plugin is
+  Stash's.
+
+Not yet: `apply`, `prune`, `undo`, `canon`, `identify`, `file`, `captions`
+and `doctor --generate-phashes`. Against Cove they stop at once, dry run or
+not, with ``cove: `custodian apply` is not supported yet`` and the like.
+
 ### `scan`
 
 `phash_distance` and `duration_diff_seconds` are passed to Stash's

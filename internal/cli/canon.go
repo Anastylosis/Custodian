@@ -70,6 +70,9 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "canon"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	sources, complete, err := buildCanonSources(ctx, cfg, client)

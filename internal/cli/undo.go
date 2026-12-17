@@ -72,6 +72,9 @@ func runUndo(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer cleanup()
+	if err := refuseOnCove(cfg, "undo"); err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	opts := reclaim.UndoOptions{

@@ -2,12 +2,12 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/coveserver"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/mirror"
 	"github.com/Anastylosis/Custodian/internal/server"
@@ -45,7 +45,10 @@ Run it while Stash is idle. Pages are fetched sorted by path, and a scan or
 clean running meanwhile shifts rows between them. A sync whose pages do not
 add up to the total Stash reported keeps what it fetched but tombstones
 nothing, leaves the mark where it was, and exits with an error asking to be
-run again.`,
+run again.
+
+Against Cove every sync is full: Cove does not count a file move as an
+update, so an incremental one could miss it.`,
 		RunE: runSync,
 	}
 	cmd.Flags().BoolVar(&flagSyncFull, "full", false, "resync the whole library and tombstone what's gone")
@@ -200,7 +203,30 @@ var rebindServer bool
 // newServer is the client for the server the config selects.
 func newServer(cfg *config.Config) (server.Server, error) {
 	if cfg.UsesCove() {
-		return nil, errors.New("cove: not supported by this build yet")
+		return newCoveServer(cfg)
 	}
 	return newStashClient(cfg), nil
+}
+
+func newCoveServer(cfg *config.Config) (*coveserver.Server, error) {
+	o := coveserver.Options{URL: cfg.Cove.URL, Timeout: cfg.Cove.Timeout}
+	switch {
+	case cfg.Cove.Username != "":
+		o.Username, o.Password = cfg.Cove.Username, cfg.CovePassword()
+		if o.Password == "" {
+			return nil, fmt.Errorf("cove.username is set but the password variable %q is empty or unset (cove.password_env)", cfg.Cove.PasswordEnv)
+		}
+	default:
+		o.APIToken = cfg.CoveAPIToken()
+	}
+	return coveserver.New(o), nil
+}
+
+// refuseOnCove stops a command Cove cannot run yet before it does anything,
+// so none of it (a sidecar moved, a ledger row written) happens half-way.
+func refuseOnCove(cfg *config.Config, command string) error {
+	if cfg.UsesCove() {
+		return coveserver.NotSupported("`custodian " + command + "`")
+	}
+	return nil
 }

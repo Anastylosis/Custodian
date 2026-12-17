@@ -47,3 +47,9 @@ type Server interface {
 }
 
 var _ Server = (*stash.Client)(nil)
+
+// FullSyncOnly is a Server that cannot be mirrored incrementally; the
+// string says why, for the operator.
+type FullSyncOnly interface {
+	FullSyncOnly() string
+}

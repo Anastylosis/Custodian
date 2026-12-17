@@ -9,6 +9,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
+	"github.com/Anastylosis/Custodian/internal/coveserver"
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/server"
@@ -48,7 +49,9 @@ behind — is held as conflicted, counted on its own line, and never planned.
 Every generator but phash reads only what "custodian sync" already mirrored.
 phash calls Stash's own findDuplicateScenes live — read-only, but it needs a
 reachable server; without stash.url configured it is skipped with a note,
-and when Stash does not answer the scan stops with nothing changed.`,
+and when Stash does not answer the scan stops with nothing changed. On Cove
+it runs Cove's duplicate search instead, which never groups past a phash
+distance of 16, so a larger scan.phash_distance is refused.`,
 		RunE: runScan,
 	}
 	cmd.Flags().Float64Var(&flagScanTolerancePct, "tolerance-pct", 2, "duration tolerance, percent of the longer duration")
@@ -73,6 +76,9 @@ func runScan(cmd *cobra.Command, _ []string) error {
 		Trimmed:   evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
 	}
 	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client)
+	if err := phashDistanceAllowed(cfg, gens); err != nil {
+		return err
+	}
 	if err := phashReachable(context.Background(), gens, client); err != nil {
 		return err
 	}
@@ -90,7 +96,7 @@ func runScan(cmd *cobra.Command, _ []string) error {
 }
 
 // buildGenerators turns a --generators list into evidence.Generator values.
-// phash is skipped (with a note, not an error) when stash.url isn't
+// phash is skipped (with a note, not an error) when no server URL is
 // configured — every other generator only reads the ledger. An unknown name
 // is also a note rather than a hard failure, so a typo doesn't blank the run.
 func buildGenerators(names []string, cfg *config.Config, client server.Server) ([]evidence.Generator, []string) {
@@ -110,7 +116,7 @@ func buildGenerators(names []string, cfg *config.Config, client server.Server) (
 		case "title_date":
 			gens = append(gens, evidence.TitleDateGenerator{})
 		case "phash":
-			if cfg.Stash.URL == "" {
+			if _, url := cfg.Server(); url == "" {
 				notes = append(notes, "skipping phash: no stash.url configured")
 				continue
 			}
@@ -181,7 +187,22 @@ func phashReachable(ctx context.Context, gens []evidence.Generator, client serve
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if _, err := client.Version(ctx); err != nil {
-		return fmt.Errorf("phash needs Stash, which did not answer (%w) — nothing was changed; try again when it is up", err)
+		name := "Stash"
+		if _, ok := client.(*coveserver.Server); ok {
+			name = "Cove"
+		}
+		return fmt.Errorf("phash needs %s, which did not answer (%w) — nothing was changed; try again when it is up", name, err)
 	}
 	return nil
+}
+
+// phashDistanceAllowed refuses a distance Cove's duplicate search would
+// silently cap, before the scan replaces any group.
+func phashDistanceAllowed(cfg *config.Config, gens []evidence.Generator) error {
+	if !cfg.UsesCove() || cfg.Scan.PhashDistance <= coveserver.MaxPhashDistance ||
+		!slices.ContainsFunc(gens, func(g evidence.Generator) bool { return g.Name() == "phash" }) {
+		return nil
+	}
+	return fmt.Errorf("scan.phash_distance is %d, but Cove's duplicate search never groups past %d — lower it, or leave phash out with --generators; nothing was changed",
+		cfg.Scan.PhashDistance, coveserver.MaxPhashDistance)
 }

@@ -50,7 +50,7 @@ func newDoctorCmd() *cobra.Command {
 		Short: "Check Stash, the ledger and filesystem access to the library",
 		Long: `Read-only. Verifies, in order:
 
-  - Stash answers at stash.url
+  - the server answers: Stash at stash.url, or Cove at cove.url when set
   - the ledger exists and how much it holds
   - the sidecar backend (local, ssh or stash) can be opened — with
     access: stash, the custodian-fs plugin is asked for its version first,
@@ -93,6 +93,9 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 
 	if flagDoctorGenerate {
+		if err := refuseOnCove(cfg, "doctor --generate-phashes"); err != nil {
+			return err
+		}
 		return runDoctorGenerate(ctx, cmd, l, client)
 	}
 
@@ -109,12 +112,13 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	var failed int
 
+	kind, url := cfg.Server()
 	version, err := client.Version(ctx)
 	if err != nil {
 		failed++
-		fmt.Fprintf(out, "stash:     unreachable at %s: %v\n", cfg.Stash.URL, err)
+		fmt.Fprintf(out, "%-10s unreachable at %s: %v\n", kind+":", url, err)
 	} else {
-		fmt.Fprintf(out, "stash:     %s at %s\n", version, cfg.Stash.URL)
+		fmt.Fprintf(out, "%-10s %s at %s\n", kind+":", strings.TrimPrefix(version, kind+" "), url)
 	}
 
 	stats, err := l.Stats(ctx)
@@ -247,6 +251,10 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 	fmt.Fprintf(out, "sidecars:  %s\n", strings.Join(exts, ", "))
 
 	mode := sidecar.ResolvedAccessMode(cfg)
+	if mode == "stash" && cfg.UsesCove() {
+		fmt.Fprintln(out, "plugin:    not checked — sidecars.access is stash, which needs Stash's custodian-fs plugin; Cove has none (use local, ssh or off)")
+		return 0
+	}
 	if mode == "stash" {
 		fmt.Fprintln(out, "path_map:  ignored — the stash plugin already sees Stash's own paths")
 		// Checked here, directly, before the generic backend open below:
