@@ -121,13 +121,17 @@ func regularFile(r *os.Root, name string) (os.FileInfo, error) {
 
 // placedIs checks that what now sits at dst is the file that was placed: a
 // link and a rename act on a name, and a symlink swapped in under it would
-// otherwise be planted under a caption's name. A mismatch is taken back.
+// otherwise be planted under a caption's name. Only something that is not a
+// regular file is taken back: a regular file there may be another tool's
+// caption that landed since, and is never deleted on a guess.
 func placedIs(r *os.Root, dst string, want os.FileInfo) error {
 	got, err := r.Lstat(dst)
 	if err == nil && got.Mode().IsRegular() && os.SameFile(got, want) {
 		return nil
 	}
-	_ = r.Remove(dst)
+	if err == nil && !got.Mode().IsRegular() {
+		_ = r.Remove(dst)
+	}
 	return fail(CodeForbidden, "%q changed while it was being placed; nothing was moved", dst)
 }
 

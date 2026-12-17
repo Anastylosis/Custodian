@@ -954,3 +954,24 @@ func TestRule3_ASymlinkSwappedInAtTheLinkIsTakenBack(t *testing.T) {
 		})
 	}
 }
+
+// A caption another tool renames onto the destination after the link is left
+// alone: placement refuses, it does not delete someone else's file.
+func TestRule5_APlacementNeverDeletesAnotherRegularFile(t *testing.T) {
+	l := newLib(t)
+	src := l.put(l.in("d", "clip.en.srt"), "ours")
+	dst := l.in("e", "clip.en.srt")
+	theirs := l.put(l.in("x", "theirs.en.srt"), "THEIRS")
+	l.h.link = func(r *os.Root, oldname, newname string) error {
+		if err := r.Link(oldname, newname); err != nil {
+			return err
+		}
+		return os.Rename(theirs, dst)
+	}
+	if r := l.do(map[string]any{"op": "rename", "src": src, "dst": dst}); r.OK {
+		t.Fatalf("rename succeeded over a replaced destination: %+v", r)
+	}
+	if l.body(dst) != "THEIRS" || l.body(src) != "ours" {
+		t.Errorf("dst %q, src %q; want theirs kept and ours untouched", l.body(dst), l.body(src))
+	}
+}
