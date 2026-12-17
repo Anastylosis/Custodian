@@ -53,7 +53,8 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover)
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		if alreadyThere(ctx, mover, e, err) {
-			notes = append(notes, fmt.Sprintf("%s: already at %s — run `custodian sync --full`", e.CurrentPath, e.TargetPath))
+			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+			total += len(left)
 			continue
 		}
 		if err != nil {
@@ -108,7 +109,11 @@ type ApplyReport struct {
 // alreadyThere reports whether a video the backend cannot see where the
 // ledger has it is at its target instead, so it is not counted as missing.
 func alreadyThere(ctx context.Context, mover *sidecar.Mover, e Entry, planErr error) bool {
-	return errors.Is(planErr, sidecar.ErrVideoNotVisible) && mover.Visible(ctx, e.TargetPath) == nil
+	if !errors.Is(planErr, sidecar.ErrVideoNotVisible) {
+		return false
+	}
+	ok, err := mover.HasFile(ctx, e.TargetPath, e.Size)
+	return err == nil && ok
 }
 
 // Execute runs the moveFiles mutation for each actionable entry, relocates
@@ -202,7 +207,15 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 	if alreadyThere(ctx, a.mover, e, sideErr) {
+		// Moved before, by a run that may have stopped before its subtitles.
 		report.AlreadyThere++
+		a.recordPath(ctx, e, report)
+		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+		if err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
+			return
+		}
+		a.moveSidecars(ctx, left, report)
 		return
 	}
 	if a.watch.Observe(sideErr) {
@@ -230,13 +243,22 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		return
 	}
 	report.Succeeded++
-	if a.commit {
-		// Moved by this run: the next plan must not start from the old path.
-		if err := a.l.SetFilePath(context.WithoutCancel(ctx), e.FileID, e.TargetPath); err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("file %s: moved, but the ledger still has the old path (%v) — run `custodian sync --full`", e.FileID, err))
-		}
-	}
+	a.recordPath(ctx, e, report)
+	a.moveSidecars(ctx, sideMoves, report)
+}
 
+// recordPath writes a moved file's new path to the ledger, so the next plan
+// does not start from the old one.
+func (a *applier) recordPath(ctx context.Context, e Entry, report *ApplyReport) {
+	if !a.commit {
+		return
+	}
+	if err := a.l.SetFilePath(context.WithoutCancel(ctx), e.FileID, e.TargetPath); err != nil {
+		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("file %s: moved, but the ledger still has the old path (%v) — run `custodian sync --full`", e.FileID, err))
+	}
+}
+
+func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedMove, report *ApplyReport) {
 	if len(sideMoves) == 0 {
 		return
 	}
@@ -348,7 +370,7 @@ func PrintApplyReport(w io.Writer, r *ApplyReport) error {
 	fmt.Fprintf(w, "  %s:    %d\n", verb, r.Succeeded)
 	fmt.Fprintf(w, "  failed:    %d\n", r.Failed)
 	if r.AlreadyThere > 0 {
-		fmt.Fprintf(w, "  already at target: %d — the ledger is behind; run `custodian sync --full`\n", r.AlreadyThere)
+		fmt.Fprintf(w, "  already at target: %d — moved before; their ledger paths are updated on --commit\n", r.AlreadyThere)
 	}
 	if r.SidecarsMoved+r.SidecarsSkipped+r.SidecarsFailed > 0 {
 		fmt.Fprintf(w, "  sidecars %s: %d\n", sidecarVerb, r.SidecarsMoved)

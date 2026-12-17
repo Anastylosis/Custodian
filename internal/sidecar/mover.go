@@ -123,6 +123,16 @@ func (mv *Mover) Describe() string {
 //
 // A nil Mover returns no moves and no error.
 func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]PlannedMove, error) {
+	return mv.plan(ctx, srcVideo, dstVideo, true)
+}
+
+// PlanLeftBehind is Plan for a video that has already moved: it plans what
+// still sits beside where it was, with no check that the video is there.
+func (mv *Mover) PlanLeftBehind(ctx context.Context, srcVideo, dstVideo string) ([]PlannedMove, error) {
+	return mv.plan(ctx, srcVideo, dstVideo, false)
+}
+
+func (mv *Mover) plan(ctx context.Context, srcVideo, dstVideo string, requireVideo bool) ([]PlannedMove, error) {
 	if mv == nil {
 		return nil, nil
 	}
@@ -153,7 +163,7 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 			listed = listed || strings.EqualFold(e.Name, srcBase)
 		}
 	}
-	if !listed {
+	if !listed && requireVideo {
 		if err := mv.confirmVisible(ctx, srcVideo, pathmap.Join(srcDirLocal, srcBase)); err != nil {
 			return nil, err
 		}
@@ -196,6 +206,29 @@ func (mv *Mover) Visible(ctx context.Context, video string) error {
 		}
 	}
 	return mv.confirmVisible(ctx, video, pathmap.Join(dirLocal, base))
+}
+
+// HasFile reports whether video is listed under exactly that name, case
+// included, with the given size: strong enough to say a file is the one moved.
+func (mv *Mover) HasFile(ctx context.Context, video string, size int64) (bool, error) {
+	if mv == nil {
+		return false, nil
+	}
+	dir, base := pathmap.Dir(video), pathmap.Base(video)
+	dirLocal, err := mv.mp.ToLocal(dir)
+	if err != nil {
+		return false, err
+	}
+	entries, err := mv.fs.ReadDir(ctx, dirLocal)
+	if err != nil {
+		return false, namingDir(err, dirLocal)
+	}
+	for _, e := range entries {
+		if !e.IsDir && e.Name == base && e.Size == size {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // confirmVisible settles a video the directory listing did not show. The

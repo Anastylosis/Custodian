@@ -214,3 +214,33 @@ func TestExecuteCountsFilesAlreadyAtTheirTargetAndCarriesOn(t *testing.T) {
 		t.Fatalf("moved %q, already there %d, stopped %q; want f4 moved, 3 already there, no stop", got, report.AlreadyThere, report.Stopped)
 	}
 }
+
+// A run that stopped after moving the video but before its subtitles leaves
+// them behind; the next run finds the video at its target and brings them.
+func TestExecuteBringsSubtitlesLeftBehindByAnEarlierRun(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/data/P/2024-01-01_P-T_1080p.mp4", "/incoming/a.en.srt")
+	report, err := Execute(context.Background(), client, l, manyPlan("/incoming/a.mp4"), testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if report.AlreadyThere != 1 || fs.Files["/incoming/a.en.srt"] || !fs.Files["/data/P/2024-01-01_P-T_1080p.en.srt"] {
+		t.Errorf("already there %d, files %v; want the subtitle moved beside the video", report.AlreadyThere, fs.Files)
+	}
+}
+
+// Only the file itself counts as already moved: a name differing in case, or
+// another file of a different size, leaves a missing video missing.
+func TestExecuteDoesNotTakeAnotherFileForTheMovedOne(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/data/P/2024-01-01_p-t_1080P.MP4")
+	report, err := Execute(context.Background(), client, l, manyPlan("/incoming/gone.mp4"), testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if report.AlreadyThere != 0 || report.Failed != 1 {
+		t.Errorf("already there %d, failed %d; want the missing video reported as missing", report.AlreadyThere, report.Failed)
+	}
+}

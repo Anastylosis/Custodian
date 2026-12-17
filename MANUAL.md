@@ -723,10 +723,12 @@ keep it (see [`organize`](#organize)). Characters illegal on Windows/SMB
 shares, and symbols such as emoji, are stripped either way.
 
 `file --commit` records each file's new path in the ledger as it moves it. A
-file the ledger still has at an old path but that already sits at its target,
-because it was moved before this or outside a run, is counted as `already at
-target` rather than missing; `custodian sync --full` brings the ledger up to
-date. On the reference library, a full dry run over 61,217 scenes takes
+file the ledger still has at an old path but that already sits at its target
+under exactly that name and size, because it was moved before this or outside
+a run, is counted as `already at target` rather than missing; `--commit`
+records its new path and brings along any subtitles left beside the old one,
+as a run stopped part-way leaves them. Anything less than an exact match is
+reported as missing. On the reference library, a full dry run over 61,217 scenes takes
 under a second and reports 1,040 to move, 528 to rename, 26,914 already
 filed, 31,980 with no usable metadata, and 755 conflicts — target paths two
 scenes both want, which you should inspect before any commit.
