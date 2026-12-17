@@ -159,15 +159,18 @@ func copyToTemp(sr *os.Root, src string, dr *os.Root, dir string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if !want.Mode().IsRegular() {
-		return "", fail(CodeForbidden, "rename: %q is not a regular file", src)
+	if err := openedIsTheFile(sr, src, in); err != nil {
+		return "", fail(CodeForbidden, "rename: %q: %v", src, err)
+	}
+	if want.Size() > MaxContentBytes {
+		return "", fail(CodeTooLarge, "rename: %q is over the %d byte limit", src, MaxContentBytes)
 	}
 
 	out, name, err := createTemp(dr, dir)
 	if err != nil {
 		return "", err
 	}
-	n, err := io.Copy(out, in)
+	n, err := io.Copy(out, io.LimitReader(in, MaxContentBytes+1))
 	if err != nil {
 		_ = out.Close()
 		_ = dr.Remove(name)

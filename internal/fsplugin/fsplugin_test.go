@@ -851,3 +851,58 @@ func TestRule3_ASwapAfterTheChecksStaysInside(t *testing.T) {
 		})
 	}
 }
+
+// A link that stays inside the library, swapped in after the checks, cannot
+// make a read or a copy hand back a video under a caption's name.
+func TestRule4_ASwapToAVideoInsideIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink swaps need privileges on Windows")
+	}
+	for _, op := range []string{"read", "rename"} {
+		t.Run(op, func(t *testing.T) {
+			l := newLib(t)
+			l.put(l.in("other", "clip.mp4"), "VIDEO-BYTES")
+			p := l.put(l.in("d", "clip.en.srt"), "caption")
+			l.h.link = func(_ *os.Root, _, _ string) error { return errCrossDevice }
+			swapped := false
+			l.h.afterConfine = func() {
+				if swapped {
+					return
+				}
+				swapped = true
+				_ = os.Remove(p)
+				if err := os.Symlink(filepath.Join("..", "other", "clip.mp4"), p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := map[string]any{"op": op, "path": p}
+			if op == "rename" {
+				args = map[string]any{"op": "rename", "src": p, "dst": l.in("e", "clip.en.srt")}
+			}
+			r := l.do(args)
+			if r.OK {
+				t.Fatalf("%s through a swapped-in link succeeded: %+v", op, r)
+			}
+			if b, err := os.ReadFile(l.in("e", "clip.en.srt")); err == nil {
+				t.Errorf("the video was copied under a caption's name: %q", b)
+			}
+		})
+	}
+}
+
+// Under a caption's name only a regular file exists: a folder, or a link to
+// one, would let prune delete a subtitle on the strength of "already there".
+func TestExistsAnswersForCaptionNamesOnlyWithAFile(t *testing.T) {
+	l := newLib(t)
+	if err := os.MkdirAll(l.in("pool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(l.in("dir.en.srt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, l.do(map[string]any{"op": "exists", "path": l.in("dir.en.srt")}), CodeForbidden)
+	if runtime.GOOS != "windows" {
+		symlink(t, l.in("pool"), l.in("link.en.srt"))
+		wantCode(t, l.do(map[string]any{"op": "exists", "path": l.in("link.en.srt")}), CodeForbidden)
+	}
+}

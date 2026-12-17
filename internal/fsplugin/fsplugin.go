@@ -16,7 +16,8 @@
 //   - the path is absolute and already clean, with no ".." element;
 //   - it lies under one of the library roots Stash itself is configured with,
 //     both as written and after symlinks are resolved;
-//   - its final element is not a symlink;
+//   - its final element is not a symlink, except a link to a folder inside
+//     the library for readdir and exists;
 //   - and, for anything that reads or changes a file, the file is a subtitle
 //     sidecar by extension — never a video, never a directory.
 //
@@ -270,13 +271,18 @@ func (h *Handler) readDir(ctx context.Context, p string) (Response, error) {
 
 // exists reports whether a path under a root exists. It answers for files of
 // any kind — the question leaks only a name inside the library, and sidecar
-// planning asks it of directories too — but a symlink is still refused rather
-// than reported: "the survivor already has this caption" is a claim prune
-// deletes files on, and a link is not a caption.
+// planning asks it of directories too — but a symlink under a caption's name
+// is refused rather than reported: "the survivor already has this caption" is
+// a claim prune deletes files on, and a link is not a caption. So is anything
+// but a regular file under such a name.
 func (h *Handler) exists(ctx context.Context, p string) (Response, error) {
-	t, err := h.confine(ctx, p, true)
+	caption := h.sidecarName(p)
+	t, err := h.confine(ctx, p, !caption)
 	if err != nil {
 		return Response{}, err
+	}
+	if caption && t.info != nil && !t.info.Mode().IsRegular() {
+		return Response{}, fail(CodeForbidden, "path %q is not a regular file", p)
 	}
 	return Response{Exists: t.info != nil}, nil
 }
@@ -383,9 +389,8 @@ func (h *Handler) read(ctx context.Context, p string) (Response, error) {
 		return Response{}, ioFail(err, "read %q", p)
 	}
 	defer func() { _ = f.Close() }()
-	// What was opened, not what was checked: it must be a file.
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return Response{}, fail(CodeForbidden, "path %q is not a regular file", p)
+	if err := openedIsTheFile(r, t.rel, f); err != nil {
+		return Response{}, fail(CodeForbidden, "path %q: %v", p, err)
 	}
 	// The size above is a stat; the file may have grown since. Read one byte
 	// past the cap so that is caught rather than silently truncated.
@@ -464,4 +469,22 @@ func (h *Handler) write(ctx context.Context, p, content string) (Response, error
 		return Response{}, err
 	}
 	return Response{Size: int64(len(body))}, nil
+}
+
+// openedIsTheFile checks what was opened, not what was checked: os.Root
+// follows a link that stays inside the root, so the name must still be a
+// regular file, not a link, and the very file the descriptor holds.
+func openedIsTheFile(r *os.Root, rel string, f *os.File) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	li, err := r.Lstat(rel)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || !li.Mode().IsRegular() || !os.SameFile(fi, li) {
+		return errors.New("not a regular file, or changed while it was opened")
+	}
+	return nil
 }
