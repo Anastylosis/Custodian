@@ -137,10 +137,8 @@ func TestFetchRemovesARowItsSourceNoLongerGives(t *testing.T) {
 				t.Fatalf("Fetch: %v", err)
 			}
 
-			title := "Scene One"
 			if tc.retitle {
-				title = "Scene One Renamed"
-				resyncScenes(t, l, fixtureScene("1", title, "2024-01-01"))
+				resyncScenes(t, l, fixtureScene("1", "Scene One Renamed", "2024-01-01"))
 			}
 			// The catalogue has dropped scene 1 in the meantime.
 			delete(src.canonical, "1")

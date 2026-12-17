@@ -363,10 +363,10 @@ func TestRule3_SymlinkedDirectoryLeadingOutIsRefused(t *testing.T) {
 // Rule 3: the final element must not be a symlink, even one pointing inside.
 func TestRule3_FinalSymlinkIsRefused(t *testing.T) {
 	l := newLib(t)
-	real := l.put(l.in("real.en.srt"), "real")
+	target := l.put(l.in("real.en.srt"), "real")
 	l.put(l.in("good.en.srt"), "good")
 	link := l.in("link.en.srt")
-	symlink(t, real, link)
+	symlink(t, target, link)
 	outLink := l.in("out.en.srt")
 	symlink(t, l.put(l.out("clip.en.srt"), "outside"), outLink)
 
@@ -375,7 +375,7 @@ func TestRule3_FinalSymlinkIsRefused(t *testing.T) {
 			t.Run(filepath.Base(p)+"/"+op, func(t *testing.T) { wantCode(t, l.do(args), CodeForbidden) })
 		}
 	}
-	if l.body(real) != "real" || l.body(l.out("clip.en.srt")) != "outside" {
+	if l.body(target) != "real" || l.body(l.out("clip.en.srt")) != "outside" {
 		t.Error("a link's target was changed")
 	}
 	if l.missing(link) || l.missing(outLink) {
@@ -648,10 +648,10 @@ func TestRule6_WriteLosesTheRaceSafely(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := newLib(t)
 			p := l.in("clip.en.srt")
-			l.h.link = func(r *os.Root, old, new string) error {
+			l.h.link = func(r *os.Root, oldname, newname string) error {
 				l.put(p, "PRECIOUS")
 				if linkErr == nil {
-					return r.Link(old, new)
+					return r.Link(oldname, newname)
 				}
 				return linkErr
 			}

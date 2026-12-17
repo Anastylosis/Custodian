@@ -13,7 +13,7 @@ import (
 // they did before strict decoding existed.
 func TestUnknownKeyErrorPassesThroughNonTypeErrors(t *testing.T) {
 	want := errors.New("boom")
-	if got := unknownKeyError(want); got != want {
+	if got := unknownKeyError(want); !errors.Is(got, want) {
 		t.Errorf("unknownKeyError(non-TypeError) = %v, want the same error unchanged", got)
 	}
 }

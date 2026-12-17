@@ -98,9 +98,9 @@ func realPath(p string) (string, error) {
 	var tail []string
 	cur := p
 	for {
-		real, err := filepath.EvalSymlinks(cur)
+		resolved, err := filepath.EvalSymlinks(cur)
 		if err == nil {
-			return filepath.Join(append([]string{real}, tail...)...), nil
+			return filepath.Join(append([]string{resolved}, tail...)...), nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", ioFail(err, "resolve %q", p)
@@ -184,23 +184,23 @@ func (h *Handler) confine(ctx context.Context, p string, linkedDir bool) (target
 		return target{}, ioFail(err, "stat %q", p)
 	}
 
-	real, err := realPath(p)
+	resolved, err := realPath(p)
 	if err != nil {
 		return target{}, err
 	}
 	for _, rr := range realRoots {
-		if under(rr, real) {
-			rel, err := filepath.Rel(rr, real)
+		if under(rr, resolved) {
+			rel, err := filepath.Rel(rr, resolved)
 			if err != nil {
 				return target{}, ioFail(err, "resolve %q", p)
 			}
 			if h.afterConfine != nil {
 				h.afterConfine()
 			}
-			return target{real: real, info: info, rootDir: rr, rel: rel}, nil
+			return target{real: resolved, info: info, rootDir: rr, rel: rel}, nil
 		}
 	}
-	return target{}, fail(CodeForbidden, "path %q resolves to %q, outside Stash's library roots", p, real)
+	return target{}, fail(CodeForbidden, "path %q resolves to %q, outside Stash's library roots", p, resolved)
 }
 
 // usableRoots is libraryRoots with no roots, or no answer, as a CodeRoots
