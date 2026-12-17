@@ -10,7 +10,7 @@ import (
 	stash "github.com/Anastylosis/stash-go"
 )
 
-func TestAnUnreachableStashSkipsPhashWithANote(t *testing.T) {
+func TestAnUnreachableStashFailsAPhashScan(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -18,9 +18,11 @@ func TestAnUnreachableStashSkipsPhashWithANote(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close() // nothing answers there now
 	client := stash.NewClient("http://" + addr)
-	gens := []evidence.Generator{evidence.StashIDGenerator{}, evidence.PhashGenerator{Client: client}}
-	gens, notes := dropUnreachablePhash(context.Background(), gens, nil, client)
-	if len(gens) != 1 || gens[0].Name() != "stash_id" || len(notes) != 1 || !strings.Contains(notes[0], "skipping phash") {
-		t.Errorf("gens %v notes %q; want phash dropped with a note, the rest kept", gens, notes)
+	if err := phashReachable(context.Background(), []evidence.Generator{evidence.StashIDGenerator{}}, client); err != nil {
+		t.Errorf("no phash asked for: err = %v, want nil", err)
+	}
+	err = phashReachable(context.Background(), []evidence.Generator{evidence.StashIDGenerator{}, evidence.PhashGenerator{Client: client}}, client)
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("err = %v, want the scan refused", err)
 	}
 }

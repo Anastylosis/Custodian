@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +22,10 @@ import (
 
 //go:embed schema.sql
 var schemaSQL string
+
+// schemaTables is schema.sql without its pragmas, which cannot run inside a
+// transaction.
+var schemaTables = regexp.MustCompile(`(?mi)^PRAGMA [^;]*;\s*$`).ReplaceAllString(schemaSQL, "")
 
 // currentSchemaVersion is the schema version this build knows how to apply.
 const currentSchemaVersion = 12
@@ -104,12 +109,34 @@ func refuseForeign(path string) error {
 	return nil
 }
 
+func (l *Ledger) createTables(ctx context.Context) error {
+	if _, err := l.db.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("ledger: applying schema: %w", err)
+	}
+	if _, err := l.db.ExecContext(ctx, schemaTables); err != nil {
+		_, _ = l.db.ExecContext(ctx, "ROLLBACK")
+		return fmt.Errorf("ledger: applying schema: %w", err)
+	}
+	if _, err := l.db.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = l.db.ExecContext(ctx, "ROLLBACK")
+		return fmt.Errorf("ledger: applying schema: %w", err)
+	}
+	return nil
+}
+
 // applySchema runs the embedded schema.sql, which is always the latest
 // shape for tables that don't exist yet, then migrates any column an older
 // database is missing and stamps schema_version.
 func (l *Ledger) applySchema(ctx context.Context) error {
-	if _, err := l.db.ExecContext(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("ledger: applying schema: %w", err)
+	// One transaction, so a concurrent first open never sees half a ledger
+	// (refuseForeign would call it someone else's). The DSN sets the pragmas.
+	// A current ledger takes no write lock: a reader opens beside a writer.
+	var have int
+	_ = l.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&have)
+	if have < currentSchemaVersion {
+		if err := l.createTables(ctx); err != nil {
+			return err
+		}
 	}
 
 	var current int

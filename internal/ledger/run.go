@@ -107,9 +107,9 @@ func (l *Ledger) LastRunOfKind(ctx context.Context, kinds ...string) (*Run, erro
 	return scanRun(row, "reading last run of kind")
 }
 
-// LastFinishedRunOfKind is LastRunOfKind over finished runs only: what
-// `status` and `doctor` mean by the last sync or scan — one that failed
-// part-way never finished.
+// LastFinishedRunOfKind is LastRunOfKind over runs that finished whole: what
+// `status` and `doctor` mean by the last sync or scan. A failed sync is
+// finished too, but sets no high-water mark.
 func (l *Ledger) LastFinishedRunOfKind(ctx context.Context, kinds ...string) (*Run, error) {
 	if len(kinds) == 0 {
 		return nil, nil
@@ -121,7 +121,8 @@ func (l *Ledger) LastFinishedRunOfKind(ctx context.Context, kinds ...string) (*R
 		args[i] = k
 	}
 	row := l.db.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT `+runColumns+` FROM run WHERE kind IN (%s) AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`,
+		`SELECT `+runColumns+` FROM run WHERE kind IN (%s) AND finished_at IS NOT NULL
+		 AND (kind NOT IN ('full', 'incremental') OR high_water IS NOT NULL) ORDER BY id DESC LIMIT 1`,
 		strings.Join(placeholders, ",")),
 		args...)
 	return scanRun(row, "reading last finished run of kind")

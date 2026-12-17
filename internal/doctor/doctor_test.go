@@ -104,7 +104,7 @@ func TestCheckFindsEveryGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ReplaceGroups: %v", err)
 	}
-	if err := l.FinishRun(ctx, runID, ledger.RunSummary{ScenesSeen: len(scenes)}); err != nil {
+	if err := l.FinishRun(ctx, runID, ledger.RunSummary{ScenesSeen: len(scenes), Complete: true}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestCheckFindsEveryGap(t *testing.T) {
 	if _, _, err := l.TombstoneUnseen(ctx, run2); err != nil {
 		t.Fatalf("TombstoneUnseen: %v", err)
 	}
-	if err := l.FinishRun(ctx, run2, ledger.RunSummary{}); err != nil {
+	if err := l.FinishRun(ctx, run2, ledger.RunSummary{Complete: true}); err != nil {
 		t.Fatalf("FinishRun 2: %v", err)
 	}
 
@@ -193,7 +193,7 @@ func TestCheckAgeGapMatchesStash(t *testing.T) {
 	if err := l.UpsertScenes(ctx, runID, []stash.Scene{{ID: "1", Files: []stash.File{fileNoPhash("f1", "/data/a.mp4", 1)}}}); err != nil {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
-	if err := l.FinishRun(ctx, runID, ledger.RunSummary{ScenesSeen: 1}); err != nil {
+	if err := l.FinishRun(ctx, runID, ledger.RunSummary{ScenesSeen: 1, Complete: true}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
 	}
 

@@ -81,9 +81,12 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 	// Compared case-folded: on SMB and Windows shares, where most libraries
 	// live, two paths differing only in case are one file.
 	folded := map[string][]ledger.FileAt{}
+	stems := map[string][]ledger.FileAt{}
 	for p, f := range existing {
 		k := strings.ToLower(p)
 		folded[k] = append(folded[k], f)
+		stem := strings.TrimSuffix(k, path.Ext(k))
+		stems[stem] = append(stems[stem], f)
 	}
 
 	res := &ScanResult{}
@@ -128,7 +131,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 		// scene's file on disk, or by another entry claimed earlier in
 		// this same scan.
 		if e.Status == "move" || e.Status == "rename" {
-			claimTarget(e, target, fs.SceneID, folded, targetSeen, res)
+			claimTarget(e, target, fs.SceneID, folded, stems, targetSeen, res)
 		}
 
 		entries = append(entries, e)
@@ -144,7 +147,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 // claimTarget resolves target-path collisions, converting e (and, if it was
 // the first claimant, the entry that got there first) to "conflict" and
 // correcting the move/rename counts it had already been added to.
-func claimTarget(e *Entry, target, sceneID string, existing map[string][]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
+func claimTarget(e *Entry, target, sceneID string, existing, stems map[string][]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
 	key := strings.ToLower(target)
 	// Two videos with one stem in one folder share every subtitle name.
 	stem := strings.TrimSuffix(key, path.Ext(key))
@@ -159,6 +162,12 @@ func claimTarget(e *Entry, target, sceneID string, existing map[string][]ledger.
 		}
 		conflict(e, res, fmt.Sprintf("target path already occupied by %s (paths are compared ignoring case)", what))
 		return
+	}
+	for _, occupant := range stems[stem] {
+		if occupant.FileID != e.FileID {
+			conflict(e, res, fmt.Sprintf("file %s (scene %s) already has this name with another extension", occupant.FileID, occupant.SceneID))
+			return
+		}
 	}
 	if first, ok := targetSeen[stem]; ok {
 		if first.Status != "conflict" {

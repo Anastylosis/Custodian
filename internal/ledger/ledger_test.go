@@ -286,7 +286,7 @@ func TestStats(t *testing.T) {
 	if err := l.UpsertScenes(ctx, run1, twoScenes()); err != nil {
 		t.Fatalf("UpsertScenes: %v", err)
 	}
-	if err := l.FinishRun(ctx, run1, RunSummary{ScenesSeen: 2, FilesSeen: 3, StashVersion: "v0.31.1"}); err != nil {
+	if err := l.FinishRun(ctx, run1, RunSummary{ScenesSeen: 2, FilesSeen: 3, StashVersion: "v0.31.1", Complete: true}); err != nil {
 		t.Fatalf("FinishRun: %v", err)
 	}
 
@@ -334,7 +334,7 @@ func TestStatsLastScanIgnoresSyncRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginRun (incremental): %v", err)
 	}
-	if err := l.FinishRun(ctx, syncRun, RunSummary{ScenesSeen: 1}); err != nil {
+	if err := l.FinishRun(ctx, syncRun, RunSummary{ScenesSeen: 1, Complete: true}); err != nil {
 		t.Fatalf("FinishRun (incremental): %v", err)
 	}
 	scanRun, err := l.BeginRun(ctx, "scan", "")

@@ -3,7 +3,7 @@ package canonical
 import (
 	"context"
 	"fmt"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -49,7 +49,7 @@ func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([
 			ids[j] = sc.ID
 		}
 		results, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, ids)
-		if err != nil && strings.Contains(err.Error(), "not found") {
+		if sceneNotFound(err) {
 			// One scene gone from Stash fails the whole call: ask for each
 			// alone, and leave out the ones Stash no longer has.
 			results, err = s.oneByOne(ctx, ids)
@@ -141,10 +141,12 @@ func matchStashBox(sc ledger.SceneRef, endpoint string, results []stash.ScrapedS
 // oneByOne scrapes ids singly; one Stash no longer has gets no result.
 func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.ScrapedScene, error) {
 	out := make([][]stash.ScrapedScene, len(ids))
+	var missing []error
 	for i, id := range ids {
 		r, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, []string{id})
 		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
+			if sceneNotFound(err) {
+				missing = append(missing, err)
 				continue
 			}
 			return nil, err
@@ -153,5 +155,17 @@ func (s StashBoxSource) oneByOne(ctx context.Context, ids []string) ([][]stash.S
 			out[i] = r[0]
 		}
 	}
+	// Every id missing is more likely Stash's fault than the library's.
+	if len(missing) == len(ids) {
+		return nil, missing[0]
+	}
 	return out, nil
+}
+
+// notFoundRe is Stash's error for a scene id it does not have — not "stash
+// box not found", which is an endpoint it does not know.
+var notFoundRe = regexp.MustCompile(`scene with id \S+ not found`)
+
+func sceneNotFound(err error) bool {
+	return err != nil && notFoundRe.MatchString(err.Error())
 }

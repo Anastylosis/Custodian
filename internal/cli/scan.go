@@ -72,7 +72,9 @@ func runScan(cmd *cobra.Command, _ []string) error {
 		Trimmed:   evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
 	}
 	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client)
-	gens, notes = dropUnreachablePhash(context.Background(), gens, notes, client)
+	if err := phashReachable(context.Background(), gens, client); err != nil {
+		return err
+	}
 	for _, note := range notes {
 		fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
@@ -169,17 +171,16 @@ func formatSummary(s evidence.Summary) string {
 	return out
 }
 
-// dropUnreachablePhash skips phash with a note when Stash does not answer:
-// every other generator only reads the ledger, and should not fail with it.
-func dropUnreachablePhash(ctx context.Context, gens []evidence.Generator, notes []string, client *stash.Client) ([]evidence.Generator, []string) {
-	i := slices.IndexFunc(gens, func(g evidence.Generator) bool { return g.Name() == "phash" })
-	if i < 0 || client == nil {
-		return gens, notes
+// phashReachable fails the scan when phash cannot reach Stash: a scan
+// replaces every group, so skipping it would retire the groups it found.
+func phashReachable(ctx context.Context, gens []evidence.Generator, client *stash.Client) error {
+	if client == nil || !slices.ContainsFunc(gens, func(g evidence.Generator) bool { return g.Name() == "phash" }) {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if _, err := client.Version(ctx); err != nil {
-		return slices.Delete(gens, i, i+1), append(notes, fmt.Sprintf("skipping phash: Stash did not answer (%v)", err))
+		return fmt.Errorf("phash needs Stash, which did not answer (%w) — nothing was changed; try again when it is up", err)
 	}
-	return gens, notes
+	return nil
 }

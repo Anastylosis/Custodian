@@ -467,7 +467,8 @@ func (l *Ledger) QuarantinedWith(ctx context.Context, sceneID, signature string)
 		return "", err
 	}
 	for _, g := range groups {
-		if g.Signature == signature || g.Keeper == sceneID {
+		// A multifile group quarantines spare files, never the scene.
+		if g.Signature == signature || g.Keeper == sceneID || len(g.SceneIDs) < 2 {
 			continue
 		}
 		if slices.Contains(g.SceneIDs, sceneID) {

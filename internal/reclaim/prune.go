@@ -1023,10 +1023,19 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 	return durations, "", nil
 }
 
-// comparedLengths is what a gone loser holds the keeper to: its primary
-// file, the copy its group compared, not a file merged onto it later.
+// comparedLengths is what a gone loser holds the keeper to: the copy its
+// group compared (apply's record, else its last primary), not a file merged
+// onto it later.
 func comparedLengths(applied, last []ledger.AppliedFile) []float64 {
 	var out []float64
+	for _, f := range applied {
+		if f.Duration > 0 {
+			out = append(out, f.Duration)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
 	for _, f := range last {
 		if f.Primary {
 			out = append(out, f.Duration)

@@ -226,7 +226,9 @@ certain at the default versus 843 at 10% — which is a decision about how much
 you trust a shared `stash_id` on its own.
 
 Every generator but `phash` reads only the ledger. `phash` calls Stash live
-(read-only); without a reachable server it is skipped with a note.
+(read-only); without stash.url it is skipped with a note, and when the
+server does not answer the scan stops with nothing changed — a scan replaces
+every group, so one run without phash would retire the groups it found.
 
 ### `custodian canon`
 
