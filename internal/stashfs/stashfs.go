@@ -70,6 +70,10 @@ var ErrTooLarge = errors.New("stashfs: file exceeds the plugin's size limit")
 // all: not installed, disabled, or not executable on the server.
 var ErrPluginUnavailable = errors.New("stashfs: the custodian-fs plugin did not answer")
 
+// ErrPluginNoRoots is returned when the plugin answered but cannot read
+// Stash's library roots, so no operation can succeed. It is also ErrBackendDown.
+var ErrPluginNoRoots = errors.New("stashfs: the custodian-fs plugin cannot read Stash's library roots")
+
 // ErrPluginIncompatible is returned by Probe when a plugin answered but speaks
 // a different protocol generation than this client.
 var ErrPluginIncompatible = errors.New("stashfs: the custodian-fs plugin is an incompatible version")
@@ -203,7 +207,7 @@ func refusal(op string, resp response) error {
 	case codeTooLarge:
 		return fmt.Errorf("%w: %s", ErrTooLarge, msg)
 	case codeRoots:
-		return fmt.Errorf("%w: stashfs: the plugin cannot read Stash's library roots: %s", vfs.ErrBackendDown, msg)
+		return fmt.Errorf("%w: %w: %s", vfs.ErrBackendDown, ErrPluginNoRoots, msg)
 	case "":
 		return fmt.Errorf("stashfs: %s refused by the plugin: %s", op, msg)
 	default:
@@ -365,10 +369,19 @@ func (f *FS) Probe(ctx context.Context) (Info, error) {
 		return info, fmt.Errorf("%w: plugin %s speaks protocol %d, this custodian speaks %d; upgrade whichever is older",
 			ErrPluginIncompatible, resp.Version, resp.Protocol, Protocol)
 	}
-	if _, err := f.call(ctx, map[string]any{"op": "roots"}); err != nil {
+	resp, err = f.invoke(ctx, map[string]any{"op": "roots"})
+	if err != nil {
 		return info, err
 	}
-	return info, nil
+	switch {
+	case resp.OK:
+		return info, nil
+	case resp.Code == "bad_request":
+		return info, fmt.Errorf("%w: plugin %s does not know the roots check; install the plugin built with this custodian",
+			ErrPluginIncompatible, resp.Version)
+	default:
+		return info, f.markDown(refusal("roots", resp))
+	}
 }
 
 var _ vfs.FS = (*FS)(nil)

@@ -436,3 +436,10 @@ func (p *probeThenScripted) RunPluginOperation(ctx context.Context, id string, a
 	}
 	return p.rest.RunPluginOperation(ctx, id, args)
 }
+
+func TestProbeCallsAPluginWithoutTheRootsCheckIncompatible(t *testing.T) {
+	r := &scriptedRunner{reply: `{"ok":false,"code":"bad_request","message":"unknown op \"roots\""}`}
+	if _, err := New(&probeThenScripted{r}, "").Probe(context.Background()); !errors.Is(err, ErrPluginIncompatible) {
+		t.Fatalf("Probe error = %v, want ErrPluginIncompatible", err)
+	}
+}

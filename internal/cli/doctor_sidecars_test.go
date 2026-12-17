@@ -271,3 +271,37 @@ func TestBuildMoverReachesTheStashPlugin(t *testing.T) {
 		t.Fatal("buildMover returned no mover")
 	}
 }
+
+// A plugin that answers but cannot read the library roots is reported at the
+// probe, with what to check, before any sample path.
+func TestDoctorSidecarsStashModeReportsAPluginWithNoRoots(t *testing.T) {
+	resetDoctorFlags()
+	t.Cleanup(resetDoctorFlags)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Variables struct {
+				Args map[string]any `json:"args"`
+			} `json:"variables"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &req)
+		resp := fsplugin.NewHandler(fsplugin.StaticRoots{}).Handle(r.Context(), req.Variables.Args)
+		b, _ := json.Marshal(map[string]any{"data": map[string]any{"runPluginOperation": resp}})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+
+	cmd, out := newDoctorTestCmd("")
+	failed := doctorSidecars(context.Background(), cmd, stashSidecarsConfig(), newDoctorTestLedger(t), stash.NewClient(srv.URL))
+	if failed == 0 {
+		t.Fatalf("doctorSidecars passed with a plugin that cannot read the roots:\n%s", out)
+	}
+	if !strings.Contains(out.String(), "cannot read Stash's library roots") || !strings.Contains(out.String(), "library paths set") {
+		t.Errorf("output does not say what is wrong and what to check:\n%s", out)
+	}
+	if strings.Contains(out.String(), "library:") {
+		t.Errorf("doctorSidecars ran the sample-path check after a failed probe:\n%s", out)
+	}
+}

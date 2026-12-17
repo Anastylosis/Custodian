@@ -310,6 +310,9 @@ func doctorStashPlugin(ctx context.Context, out io.Writer, client *stash.Client)
 	case errors.Is(err, stashfs.ErrPluginIncompatible):
 		fmt.Fprintf(out, "plugin:    %v\n", err)
 		return 1
+	case errors.Is(err, stashfs.ErrPluginNoRoots):
+		fmt.Fprintf(out, "plugin:    %v — check that Stash has library paths set and that the plugin can reach Stash's own address\n", err)
+		return 1
 	case errors.Is(err, stashfs.ErrPluginUnavailable):
 		fmt.Fprintf(out, "plugin:    %v — install it by hand (packaging/plugin/README.md) and enable it under Settings > Plugins, then reload plugins\n", err)
 		return 1
