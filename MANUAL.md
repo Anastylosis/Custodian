@@ -808,8 +808,9 @@ Commands that may write the ledger take a run lock (`<ledger>.lock` beside
 it — beside the real file, when the ledger path is a symlink), so a second
 custodian run against the same ledger is refused until the first finishes;
 `status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
-(listing) only read and take none, and open a copy in a read-only folder or
-mount read-only (it must already be at this build's schema). The OS releases
+(listing) only read and take none: they leave an upgrade's seeding to the
+next locked run, and open a copy in a read-only folder or mount read-only,
+reading its WAL too (it must already be at this build's schema). The OS releases
 the lock if a run dies.
 `doctor --generate-phashes --commit` holds it while it waits on Stash's
 job, which can take hours: other runs are refused until it finishes.

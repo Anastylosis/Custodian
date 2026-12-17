@@ -555,16 +555,31 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 		if dst == p.Src {
 			// The video never left: the subtitle is beside it already.
+			report.SidecarsSkipped++
 			if commit {
 				_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), p.FileID, p.Src)
+			} else {
+				report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: already beside its video — --commit stops tracking it", p.Src))
 			}
 			continue
 		}
 		if !commit {
 			// What --commit would find: a subtitle gone from a folder that
 			// still lists settles, one in a folder listing nothing waits.
-			if st, _ := mover.Find(ctx, p.Src, 0); st != sidecar.FilePresent {
-				if listed, _ := mover.FolderListed(ctx, p.Src); !listed {
+			st, ferr := mover.Find(ctx, p.Src, 0)
+			if ferr != nil {
+				report.SidecarsFailed++
+				report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — %v", p.Src, ferr))
+				continue
+			}
+			if st != sidecar.FilePresent {
+				listed, lerr := mover.FolderListed(ctx, p.Src)
+				if lerr != nil {
+					report.SidecarsFailed++
+					report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — %v", p.Src, lerr))
+					continue
+				}
+				if !listed {
 					report.SidecarsFailed++
 					report.SidecarNotes = append(report.SidecarNotes, pinnedNote(p.Src))
 				} else {
@@ -601,7 +616,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 
 // pinnedNote is said of a pending subtitle whose folder lists nothing.
 func pinnedNote(src string) string {
-	return fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending %q --commit`)", src, src)
+	return fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted? if the folder is gone for good, `custodian file --forget-pending %s --commit`)", src, shellQuote(src))
 }
 
 // ForgetPending finds the pending subtitles named (their source paths), the
@@ -637,4 +652,16 @@ func ForgetPending(ctx context.Context, l *ledger.Ledger, srcs []string, commit 
 		}
 	}
 	return found, unknown, nil
+}
+
+// shellQuote quotes s for a POSIX shell so a pasted command takes it as is:
+// nothing inside single quotes is expanded.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Actionable counts the pending subtitles a dry RetryPending found something
+// to do for: brought, settled in place, gone, or dropped.
+func (r *ApplyReport) Actionable() int {
+	return r.SidecarsMoved + r.SidecarsSkipped + r.SidecarsVanished + r.SidecarsDropped
 }

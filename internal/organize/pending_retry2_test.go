@@ -48,7 +48,7 @@ func TestForgetPendingClearsARowWhileTheShareIsDown(t *testing.T) {
 	if len(rep.SidecarNotes) != 1 || !strings.Contains(rep.SidecarNotes[0], "--forget-pending") {
 		t.Errorf("notes %q do not name the way out", rep.SidecarNotes)
 	}
-	if !strings.Contains(rep.SidecarNotes[0], `--forget-pending "/incoming/S/1.en.srt"`) {
+	if !strings.Contains(rep.SidecarNotes[0], `--forget-pending '/incoming/S/1.en.srt'`) {
 		t.Errorf("note %q does not name the exact subtitle", rep.SidecarNotes[0])
 	}
 	pendSidecar(t, l, "f1", "/incoming/T/1.fr.srt", ".fr.srt")

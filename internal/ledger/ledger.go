@@ -23,16 +23,21 @@ import (
 var schemaSQL string
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 11
+const currentSchemaVersion = 12
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {
 	db *sql.DB
+	// reader is an open without the run lock: it leaves upgrade seeding to
+	// a locked writer.
+	reader bool
 }
 
 // Open opens (or creates) the ledger at path and applies the embedded
 // schema. Idempotent — calling Open twice on the same file is fine.
-func Open(path string) (*Ledger, error) {
+func Open(path string) (*Ledger, error) { return open(path, false) }
+
+func open(path string, reader bool) (*Ledger, error) {
 	if err := refuseForeign(path); err != nil {
 		return nil, err
 	}
@@ -45,7 +50,7 @@ func Open(path string) (*Ledger, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	l := &Ledger{db: db}
+	l := &Ledger{db: db, reader: reader}
 	// A reader opens without the run lock, so two first opens or upgrades can
 	// meet; the loser finds the work done on a later try.
 	for try := 0; ; try++ {
@@ -171,7 +176,14 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 	if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upgrade_todo WHERE name = 'seed_cuts'`).Scan(&todo); err != nil {
 		return fmt.Errorf("ledger: reading upgrade_todo: %w", err)
 	}
-	if current < 11 || rebuilt || todo > 0 {
+	switch {
+	case (current < 11 || rebuilt) && l.reader:
+		// Seeding under no lock could race a writer's `groups complete`:
+		// left to the next locked run.
+		if _, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO upgrade_todo(name) VALUES ('seed_cuts')`); err != nil {
+			return fmt.Errorf("ledger: noting upgrade_todo: %w", err)
+		}
+	case (current < 11 || rebuilt || todo > 0) && !l.reader:
 		if err := l.seedCuts(ctx); err != nil {
 			return err
 		}
@@ -257,16 +269,22 @@ func transient(err error) bool {
 		strings.Contains(m, "UNIQUE constraint failed: schema_version")
 }
 
-// OpenForReading opens the ledger like Open, or, where it cannot be written
-// at all (a read-only folder or mount: WAL needs its side files), as an
-// immutable read-only copy — nothing can change it there. Such a copy must
-// already be at this build's schema.
+// OpenForReading opens the ledger like Open, but leaves any write an upgrade
+// needs (seeding cut marks) to a locked writer, and where it cannot be
+// written at all (a read-only folder or mount, or another user's file) opens
+// it read-only. Such a copy must already be at this build's schema.
 func OpenForReading(path string) (*Ledger, error) {
-	l, err := Open(path)
+	l, err := open(path, true)
 	if err == nil || !readOnlyErr(err) {
 		return l, err
 	}
-	db, oerr := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
+	// mode=ro still reads the WAL; immutable, which skips it, only when there
+	// is none to skip.
+	dsn := "file:" + path + "?mode=ro"
+	if fi, serr := os.Stat(path + "-wal"); serr != nil || fi.Size() == 0 {
+		dsn += "&immutable=1"
+	}
+	db, oerr := sql.Open("sqlite", dsn)
 	if oerr != nil {
 		return nil, err
 	}
@@ -274,7 +292,7 @@ func OpenForReading(path string) (*Ledger, error) {
 	var v int
 	if qerr := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v); qerr != nil || v < currentSchemaVersion {
 		_ = db.Close()
-		return nil, fmt.Errorf("%w (read-only, and from an older build: open it once where it can be written)", err)
+		return nil, fmt.Errorf("%w (opened read-only, and its schema is older than this build's: open it once where it can be written)", err)
 	}
 	return &Ledger{db: db}, nil
 }

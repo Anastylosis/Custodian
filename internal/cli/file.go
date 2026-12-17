@@ -132,7 +132,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
-		n := dry.SidecarsMoved + dry.SidecarsVanished + dry.SidecarsDropped
+		n := dry.Actionable()
 		if n == 0 {
 			for _, note := range dry.SidecarNotes {
 				fmt.Fprintf(out, "  %s\n", note)
