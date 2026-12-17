@@ -17,16 +17,16 @@ import (
 // own size) are already there, not three missing videos stopping the run.
 func TestExecuteCountsSymlinkedVideosAlreadyAtTheirTargets(t *testing.T) {
 	root := t.TempDir()
-	real := filepath.Join(root, "store")
+	store := filepath.Join(root, "store")
 	if err := os.MkdirAll(filepath.Join(root, "data", "P"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(real, 0o755); err != nil {
+	if err := os.MkdirAll(store, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var froms []string
 	for i := 1; i <= 3; i++ {
-		v := filepath.Join(real, "v"+string(rune('0'+i))+".mp4")
+		v := filepath.Join(store, "v"+string(rune('0'+i))+".mp4")
 		if err := os.WriteFile(v, make([]byte, 1000), 0o644); err != nil {
 			t.Fatal(err)
 		}
