@@ -134,8 +134,9 @@ func TestErrorMappingIsByCode(t *testing.T) {
 		{`{"ok":false,"code":"forbidden","message":"path \"/etc/x.srt\" is outside Stash's library roots"}`, nil, []error{vfs.ErrExist, vfs.ErrNotExist}, "forbidden"},
 		{`{"ok":false,"code":"io","message":"already exists, says the disk"}`, nil, []error{vfs.ErrExist, vfs.ErrNotExist}, "(io)"},
 		{`{"ok":false,"code":"exists"}`, vfs.ErrExist, nil, "no message"},
-		{`{"ok":false,"message":"something"}`, nil, []error{vfs.ErrExist, vfs.ErrNotExist}, "refused by the plugin: something"},
-		{`{}`, nil, []error{vfs.ErrExist, vfs.ErrNotExist}, "refused"},
+		// No code is not the plugin answering: the backend is down.
+		{`{"ok":false,"message":"something"}`, vfs.ErrBackendDown, []error{vfs.ErrExist, vfs.ErrNotExist}, "no code: something"},
+		{`{}`, vfs.ErrBackendDown, []error{vfs.ErrExist, vfs.ErrNotExist}, "no code"},
 	}
 	for _, tc := range tests {
 		fs := New(&scriptedRunner{reply: tc.reply}, "")
@@ -197,7 +198,7 @@ func TestTransportAndDecodingFailures(t *testing.T) {
 		t.Errorf("transport error = %v", err)
 	}
 	for _, reply := range []string{`"a string, not an object"`, `{"ok":`} {
-		if err := New(&scriptedRunner{reply: reply}, "").Remove(ctx, "/data/lib/clip.en.srt"); err == nil || !strings.Contains(err.Error(), "decoding") {
+		if err := New(&scriptedRunner{reply: reply}, "").Remove(ctx, "/data/lib/clip.en.srt"); !errors.Is(err, vfs.ErrBackendDown) || !strings.Contains(err.Error(), "not its format") {
 			t.Errorf("reply %s: err = %v", reply, err)
 		}
 	}
@@ -441,5 +442,30 @@ func TestProbeCallsAPluginWithoutTheRootsCheckIncompatible(t *testing.T) {
 	r := &scriptedRunner{reply: `{"ok":false,"code":"bad_request","message":"unknown op \"roots\""}`}
 	if _, err := New(&probeThenScripted{r}, "").Probe(context.Background()); !errors.Is(err, ErrPluginIncompatible) {
 		t.Fatalf("Probe error = %v, want ErrPluginIncompatible", err)
+	}
+}
+
+// flakyRunner fails its first call, then answers.
+type flakyRunner struct{ calls int }
+
+func (f *flakyRunner) RunPluginOperation(context.Context, string, map[string]any) (json.RawMessage, error) {
+	f.calls++
+	if f.calls == 1 {
+		return nil, errors.New("Client.Timeout exceeded")
+	}
+	return json.RawMessage(`{"ok":true,"exists":true}`), nil
+}
+
+// One dropped read is retried; a dropped mutation is not, since it may have
+// happened, and the backend counts as down.
+func TestATransientErrorIsRetriedOnlyForReads(t *testing.T) {
+	ctx := context.Background()
+	r := &flakyRunner{}
+	if ok, err := New(r, "").Exists(ctx, "/data/x.en.srt"); err != nil || !ok || r.calls != 2 {
+		t.Errorf("Exists = %v, %v after %d calls, want true after a retry", ok, err, r.calls)
+	}
+	r = &flakyRunner{}
+	if err := New(r, "").Remove(ctx, "/data/x.en.srt"); !errors.Is(err, vfs.ErrBackendDown) || r.calls != 1 {
+		t.Errorf("Remove = %v after %d calls, want down after one", err, r.calls)
 	}
 }

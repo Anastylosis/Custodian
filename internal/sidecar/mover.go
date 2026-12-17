@@ -143,7 +143,7 @@ func (mv *Mover) Plan(ctx context.Context, srcVideo, dstVideo string) ([]Planned
 
 	entries, err := mv.fs.ReadDir(ctx, srcDirLocal)
 	if err != nil {
-		return nil, err
+		return nil, namingDir(err, srcDirLocal)
 	}
 	siblings := make([]string, 0, len(entries))
 	listed := false
@@ -188,7 +188,7 @@ func (mv *Mover) Visible(ctx context.Context, video string) error {
 	}
 	entries, err := mv.fs.ReadDir(ctx, dirLocal)
 	if err != nil {
-		return err
+		return namingDir(err, dirLocal)
 	}
 	for _, e := range entries {
 		if !e.IsDir && strings.EqualFold(e.Name, base) {
@@ -353,4 +353,13 @@ func (mv *Mover) Retire(ctx context.Context, moves []PlannedMove) Retirement {
 		}
 	}
 	return r
+}
+
+// namingDir puts the folder into an error that does not name it, so Watch
+// counts the same failure in different folders as different failures.
+func namingDir(err error, dir string) error {
+	if strings.Contains(err.Error(), dir) {
+		return err
+	}
+	return fmt.Errorf("list %s: %w", dir, err)
 }

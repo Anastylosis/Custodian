@@ -1459,10 +1459,10 @@ and what they do about a failure depends on what it says:
 | What the look reports | What happens to that video | What happens to the run |
 |---|---|---|
 | One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
-| Three different folders **in a row** cannot be read | the third video is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there |
+| Three different folders cannot be read with no successful look in between | the third video is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there; one unreadable folder never stops a run, however many videos it holds |
 | The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
 | Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |
-| The **backend is gone** (the SSH connection dropped, the Stash plugin stopped answering) | left as it was | **stops** before the next video |
+| The **backend is gone** (the SSH connection dropped, the Stash plugin stopped answering or answers in a form it never uses) | left as it was | **stops** before the next video. With the Stash plugin, a read that fails is tried once more first; a move or delete that fails is not, since it may have happened |
 
 A stopped run exits with an error naming the reason. Everything it did before
 stopping is in the mutation log and the changes JSON as usual, so `undo` and

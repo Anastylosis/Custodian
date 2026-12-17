@@ -1,10 +1,12 @@
 package sidecar
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
 
@@ -97,4 +99,31 @@ func TestWatch_NilNeverStops(t *testing.T) {
 	if w.Stopped() != nil {
 		t.Errorf("nil Watch Stopped() = %v, want nil", w.Stopped())
 	}
+}
+
+// A backend that fails every folder with the same text still stops the run:
+// Plan names the folder.
+func TestWatchStopsOnAnOutageThatNeverNamesTheFolder(t *testing.T) {
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv, err := NewMover(sameErrFS{vfs.NewMem()}, mp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w Watch
+	for i, dir := range []string{"/a", "/b", "/c"} {
+		_, err := mv.Plan(context.Background(), dir+"/clip.mp4", "/k/keep.mp4")
+		w.Observe(err)
+		if stopped := w.Stopped() != nil; stopped != (i == 2) {
+			t.Fatalf("after folder %d: stopped = %v (%v)", i+1, stopped, err)
+		}
+	}
+}
+
+type sameErrFS struct{ *vfs.Mem }
+
+func (sameErrFS) ReadDir(context.Context, string) ([]vfs.Entry, error) {
+	return nil, errors.New("refused by the plugin: no message")
 }

@@ -172,6 +172,11 @@ func (f *FS) invoke(ctx context.Context, args map[string]any) (response, error) 
 	}
 	op, _ := args["op"].(string)
 	raw, err := f.runner.RunPluginOperation(ctx, f.pluginID, args)
+	if err != nil && ctx.Err() == nil && readOnly[op] {
+		// One slow or dropped call is not an outage; a mutation is never
+		// sent twice, since the first may have happened.
+		raw, err = f.runner.RunPluginOperation(ctx, f.pluginID, args)
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return response{}, fmt.Errorf("stashfs: %s via plugin %q: %w", op, f.pluginID, err)
@@ -185,10 +190,17 @@ func (f *FS) invoke(ctx context.Context, args map[string]any) (response, error) 
 	}
 	var resp response
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return response{}, fmt.Errorf("stashfs: decoding the plugin's answer to %s: %w", op, err)
+		return response{}, f.markDown(fmt.Errorf("%w: stashfs: the plugin's answer to %s is not its format: %w", vfs.ErrBackendDown, op, err))
+	}
+	if !resp.OK && resp.Code == "" {
+		// Every refusal the plugin makes carries a code; one without is not
+		// the plugin answering.
+		return response{}, f.markDown(fmt.Errorf("%w: stashfs: %s answered with no code: %s", vfs.ErrBackendDown, op, resp.Message))
 	}
 	return resp, nil
 }
+
+var readOnly = map[string]bool{"version": true, "roots": true, "readdir": true, "exists": true, "read": true}
 
 // refusal maps a failed response to an error, by code. The plugin's message
 // already names the path, so it is kept whole.
