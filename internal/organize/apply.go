@@ -52,10 +52,18 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
+		var left []sidecar.PlannedMove
 		if moved, ok := lastMoved(ctx, mover, l, e, err); ok {
 			// The subtitles an earlier run failed to bring are still at the old path.
-			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
-			total += len(left)
+			var lerr error
+			if left, lerr = mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); lerr == nil {
+				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, left)
+			}
+			if lerr != nil {
+				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
+				watch.Observe(lerr)
+				continue
+			}
 			e = moved
 			moves, err = mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 		}
@@ -64,9 +72,17 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 			notes = append(notes, fmt.Sprintf("%s: another file of that name is at %s", e.CurrentPath, e.TargetPath))
 			continue
 		} else if st == sidecar.FilePresent {
+			there, lerr := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+			if lerr == nil {
+				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, there)
+			}
+			if lerr != nil {
+				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
+				watch.Observe(lerr)
+				continue
+			}
 			watch.Observe(nil)
-			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
-			total += len(left)
+			total += len(there)
 			continue
 		}
 		if err != nil {
@@ -79,7 +95,7 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 			continue
 		}
 		watch.Observe(nil)
-		total += len(moves)
+		total += len(withoutClaimed(moves, left)) + len(left)
 	}
 	return total, notes
 }
@@ -255,18 +271,19 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		// The subtitles an earlier run failed to bring are still at the old
 		// path; they go with this move, and the path is recorded only if they do.
 		var err error
-		if leftBehind, err = a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
+		if leftBehind, err = a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); err == nil {
+			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, leftBehind)
+		}
+		if err != nil {
+			a.leftBehindFailed(e, err, report)
 			return
 		}
 		e = moved
 		sideMoves, sideErr = a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
 	}
 	st := atTarget(ctx, a.mover, a.l, e, sideErr)
-	if st != sidecar.FileAbsent {
-		a.watch.Observe(nil) // the library answered
-	}
 	if st == sidecar.FileOther {
+		a.watch.Observe(nil) // the library answered
 		// Not this machine failing to see the library: something else is there.
 		report.Failed++
 		report.Failures = append(report.Failures,
@@ -275,12 +292,16 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	}
 	if st == sidecar.FilePresent {
 		// Moved before, by a run that may have stopped before its subtitles.
-		report.AlreadyThere++
 		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+		if err == nil {
+			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, left)
+		}
 		if err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
+			a.leftBehindFailed(e, err, report)
 			return
 		}
+		a.watch.Observe(nil) // the library answered, at both ends
+		report.AlreadyThere++
 		if a.moveSidecars(ctx, left, report) {
 			a.recordPath(ctx, e, report)
 		}
@@ -313,7 +334,8 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	report.Succeeded++
 	// Recorded last: a run stopped among the subtitles leaves the old path,
 	// so the next one finds the video moved and brings what is left behind.
-	if a.moveSidecars(ctx, append(sideMoves, leftBehind...), report) {
+	// Left-behind first: a subtitle both plans claim goes by the old stem.
+	if a.moveSidecars(ctx, append(leftBehind, withoutClaimed(sideMoves, leftBehind)...), report) {
 		a.recordPath(ctx, e, report)
 	}
 }
@@ -487,3 +509,48 @@ func mode(dryRun bool) string {
 
 // HumanBytes re-exports for use by the CLI.
 var HumanBytes = confirm.HumanBytes
+
+// leftBehindUnseen is an error when a run is known to have left subtitles
+// beside video but its folder now lists nothing: a share not mounted, so the
+// path must not be recorded over them.
+func leftBehindUnseen(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, video string, left []sidecar.PlannedMove) error {
+	if l == nil || len(left) > 0 {
+		return nil
+	}
+	n, err := l.FailedSidecarsFrom(ctx, video)
+	if err != nil || n == 0 {
+		return err
+	}
+	if empty, err := mover.FolderEmpty(ctx, video); err != nil || !empty {
+		return err
+	}
+	return fmt.Errorf("%w: %d subtitle(s) a run left beside %s are not there to see", sidecar.ErrVideoNotVisible, n, video)
+}
+
+// leftBehindFailed reports a file whose old folder could not be looked at:
+// its path is not recorded, so a later run still brings what is there, and a
+// folder that cannot be seen counts toward the stop like a video that cannot.
+func (a *applier) leftBehindFailed(e Entry, err error, report *ApplyReport) {
+	a.watch.Observe(err)
+	report.Failed++
+	report.Failures = append(report.Failures, fmt.Sprintf(
+		"file %s: left as the ledger has it — %v (if that folder was removed, `custodian sync --full`)", e.FileID, err))
+}
+
+// withoutClaimed drops from moves any whose source another plan already claims.
+func withoutClaimed(moves, claimed []sidecar.PlannedMove) []sidecar.PlannedMove {
+	if len(claimed) == 0 {
+		return moves
+	}
+	taken := map[string]bool{}
+	for _, m := range claimed {
+		taken[m.SrcLocal] = true
+	}
+	var out []sidecar.PlannedMove
+	for _, m := range moves {
+		if !taken[m.SrcLocal] {
+			out = append(out, m)
+		}
+	}
+	return out
+}

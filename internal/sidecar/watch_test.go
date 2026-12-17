@@ -148,3 +148,21 @@ func TestFindDoesNotTakeAFolderForTheVideo(t *testing.T) {
 		t.Errorf("Find = %v, %v; want absent", st, err)
 	}
 }
+
+func TestFindHandlesFoldersAndNormalisations(t *testing.T) {
+	mp, err := pathmap.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv, err := NewMover(vfs.NewMem("/d/foo.mp4/x", "/d/Zoe\u0308.mp4/x", "/d/Zo\u00eb.mp4"), mp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if st, _ := mv.Find(ctx, "/d/Foo.mp4", 0); st != FileAbsent {
+		t.Errorf("Find(Foo.mp4) = %v; a folder differing in case is not the video", st)
+	}
+	if st, _ := mv.Find(ctx, "/d/Zo\u00eb.mp4", 0); st != FilePresent {
+		t.Errorf("Find(NFC Zoë.mp4) = %v; the file must win over an NFD folder", st)
+	}
+}

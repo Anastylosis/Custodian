@@ -761,7 +761,9 @@ another size is reported as such, and does not count toward the stop. Where
 an earlier `file` run moved a file but the ledger kept its old path (a
 subtitle of it kept failing), the next run moves it on from where that run
 put it, bringing the subtitles still beside the old path, unless another file
-the ledger knows is there; `--commit`
+the ledger knows is there. If the mutation log says subtitles were left beside
+the old path and that folder now lists nothing (a share not mounted), the
+file is reported and its old path kept, and it counts toward the stop; `--commit`
 records its new path and brings along any subtitles left beside the old one,
 as a run stopped part-way leaves them. Anything less than an exact match is
 reported as missing. On the reference library, a full dry run over 61,217 scenes takes

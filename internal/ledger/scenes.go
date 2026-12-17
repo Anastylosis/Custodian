@@ -410,3 +410,19 @@ func (l *Ledger) LastFileMove(ctx context.Context, fileID string) (string, bool,
 	}
 	return to, true, nil
 }
+
+// FailedSidecarsFrom counts the subtitles beside video whose last logged move
+// by a `file` run failed: left behind there, as far as custodian knows.
+func (l *Ledger) FailedSidecarsFrom(ctx context.Context, video string) (int, error) {
+	prefix := strings.TrimSuffix(video, path.Ext(video))
+	var n int
+	err := l.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT m.from_value) FROM mutation_log m JOIN run r ON r.id = m.run_id
+		WHERE r.kind = 'file' AND m.kind = 'sidecar' AND (m.ok IS NULL OR m.ok = 0)
+		  AND substr(m.from_value, 1, length(?1)) = ?1
+		  AND NOT EXISTS (SELECT 1 FROM mutation_log later WHERE later.kind = 'sidecar' AND later.ok = 1
+		    AND later.from_value = m.from_value AND later.id > m.id)`, prefix).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("ledger: reading failed subtitle moves from %s: %w", video, err)
+	}
+	return n, nil
+}

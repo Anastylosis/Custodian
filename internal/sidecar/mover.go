@@ -245,29 +245,21 @@ func (mv *Mover) Find(ctx context.Context, video string, size int64) (FileState,
 	}
 	want := norm.NFC.String(base)
 	for _, e := range entries {
-		if e.Name == base || norm.NFC.String(e.Name) == want {
-			if e.IsDir {
-				return FileAbsent, nil // a folder by that name is not the video
-			}
-			if e.Name == base {
-				return sized(e), nil
-			}
-		}
-	}
-	caseVariant := false
-	for _, e := range entries {
-		if e.IsDir {
-			continue
-		}
-		switch got := norm.NFC.String(e.Name); {
-		case got == want:
+		if !e.IsDir && e.Name == base {
 			return sized(e), nil
-		case strings.EqualFold(got, want):
-			caseVariant = true
 		}
 	}
-	if caseVariant {
-		return FileAbsent, nil
+	for _, e := range entries {
+		if !e.IsDir && norm.NFC.String(e.Name) == want {
+			return sized(e), nil
+		}
+	}
+	// A folder by that name, or anything differing only in case, is not the
+	// video; on a case-insensitive share Exists would answer for it.
+	for _, e := range entries {
+		if strings.EqualFold(norm.NFC.String(e.Name), want) {
+			return FileAbsent, nil
+		}
 	}
 	ok, err := mv.fs.Exists(ctx, pathmap.Join(dirLocal, base))
 	if ok {
@@ -442,4 +434,21 @@ func namingDir(err error, dir string) error {
 		return err
 	}
 	return fmt.Errorf("list %s: %w", dir, err)
+}
+
+// FolderEmpty reports whether the folder video is in lists nothing — which is
+// also what a share that is not mounted gives.
+func (mv *Mover) FolderEmpty(ctx context.Context, video string) (bool, error) {
+	if mv == nil {
+		return false, nil
+	}
+	dirLocal, err := mv.mp.ToLocal(pathmap.Dir(video))
+	if err != nil {
+		return false, err
+	}
+	entries, err := mv.fs.ReadDir(ctx, dirLocal)
+	if err != nil {
+		return false, namingDir(err, dirLocal)
+	}
+	return len(entries) == 0, nil
 }

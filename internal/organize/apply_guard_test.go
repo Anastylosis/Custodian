@@ -444,7 +444,7 @@ func TestExecuteDoesNotMoveOnFromAnotherKnownFile(t *testing.T) {
 func TestExecuteCountsAFoundTargetAsTheLibraryAnswering(t *testing.T) {
 	_, client := newFakeStash(t)
 	l := newTestLedger(t)
-	fs := vfs.NewMem("/data/P/2024-01-02_P-T_1080p.mp4", "/data/P/2024-01-04_P-T_1080p.mp4")
+	fs := vfs.NewMem("/data/P/2024-01-02_P-T_1080p.mp4", "/data/P/2024-01-04_P-T_1080p.mp4", "/incoming/other.txt")
 	report, err := Execute(context.Background(), client, l,
 		manyPlan("/gone/a.mp4", "/incoming/b.mp4", "/gone/c.mp4", "/incoming/d.mp4", "/gone/e.mp4"), testMover(t, fs), Options{Commit: true})
 	if err != nil {
@@ -452,5 +452,53 @@ func TestExecuteCountsAFoundTargetAsTheLibraryAnswering(t *testing.T) {
 	}
 	if report.Stopped != "" {
 		t.Errorf("stopped: %s; want the found targets to break the streak", report.Stopped)
+	}
+}
+
+// An earlier rename dropped a dotted part, and its subtitle failed: both the
+// left-behind plan and the move's own plan see that subtitle. It goes once,
+// by the old video's stem, and is counted once.
+func TestExecuteMovesALeftBehindSubtitleOnceUnderItsOwnName(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/A/T.1080p.mp4", "T.1080p.mp4", 1080)}}})
+	runID, _ := l.BeginRun(context.Background(), "file", "")
+	id, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f1", From: "/A/T.1080p.mp4", To: "/A/T.mp4"})
+	_ = l.MarkMutation(context.Background(), id, true, "")
+	fs := vfs.NewMem("/A/T.mp4", "/A/T.1080p.en.srt")
+	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/A/T.1080p.mp4", TargetPath: "/C/X.mp4", Status: "move"}}}
+	if n, _ := PreviewSidecars(context.Background(), plan, testMover(t, fs), l); n != 1 {
+		t.Errorf("preview counts %d sidecars, want 1", n)
+	}
+	if _, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.Files["/C/X.en.srt"] || fs.Files["/C/X.1080p.en.srt"] {
+		t.Errorf("files = %v; want the subtitle as /C/X.en.srt", fs.Files)
+	}
+}
+
+// Subtitles a run is known to have left behind, in a folder that now lists
+// nothing (a share not mounted), keep the old path in the ledger and count
+// as not seen.
+func TestExecuteDoesNotRecordOverSubtitlesItCannotSee(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/1.mp4", "1.mp4", 1080)}}})
+	runID, _ := l.BeginRun(context.Background(), "file", "")
+	id, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f1", From: "/incoming/1.mp4", To: "/data/A/1.mp4"})
+	_ = l.MarkMutation(context.Background(), id, true, "")
+	sid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "sidecar", Target: "1.en.srt", From: "/incoming/1.en.srt", To: "/data/A/1.en.srt"})
+	_ = l.MarkMutation(context.Background(), sid, false, "permission denied")
+	fs := vfs.NewMem("/data/A/1.mp4")
+	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/incoming/1.mp4", TargetPath: "/data/B/1.mp4", Status: "move"}}}
+	report, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p string
+	_ = l.DB().QueryRow(`SELECT path FROM file WHERE id = 'f1'`).Scan(&p)
+	if report.Failed != 1 || p != "/incoming/1.mp4" {
+		t.Errorf("failed %d, ledger path %q; want it held at the old path", report.Failed, p)
 	}
 }
