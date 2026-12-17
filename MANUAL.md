@@ -463,6 +463,12 @@ and `prune` against every copy as Stash has it now:
 - A keeper with no duration is never kept. While copies are being compared,
   a copy with no duration holds the group until Stash probes it.
 
+A scene's byte-equal twin (a multifile group) and a group of scenes holding
+that scene are applied one at a time: `apply` holds either while the other
+is unsettled. A multifile group whose quarantined twin is gone, or whose
+scene another group merged away, is settled by `prune`, naming any twin
+still in quarantine.
+
 A scene can sit in two groups (it carries two endpoints' stash_ids). Groups
 sharing two or more scenes decide the same copies: `plan` lets the larger
 one choose and gives the other no keeper (rule `overlap`); a group already

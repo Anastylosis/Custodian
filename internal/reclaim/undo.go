@@ -416,6 +416,10 @@ func (u *undoer) pending(kind, target string) []ledger.Mutation {
 // --quarantine-dir than this undo was given.
 func (u *undoer) quarantineMoves(g ledger.Group, fileID string) []ledger.Mutation {
 	var out []ledger.Mutation
+	owners, _ := u.l.AppliedBy(context.Background(), fileID)
+	if len(owners) > 0 && !slices.Contains(owners, g.Signature) {
+		return nil // another group's apply moved it, and its undo returns it
+	}
 	for _, m := range u.pending("move", "file "+fileID) {
 		if (g.AppliedRun != 0 && m.RunID == g.AppliedRun) || insideDir(m.To, u.opts.QuarantineDir) {
 			out = append(out, m)
@@ -1263,6 +1267,10 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 	// group can be released.
 	for _, f := range mine {
 		if other, path, err := u.l.FileLivesOn(ctx, f.FileID, sceneID); err == nil && other != "" {
+			if other == g.Keeper && insideDir(path, u.opts.QuarantineDir) {
+				u.leftoverBack(ctx, g, f.FileID, path, lr)
+				return
+			}
 			lr.Notes = append(lr.Notes, fmt.Sprintf("scene is gone from Stash; its file lives on under scene %s at %s, left as it is", other, path))
 			return
 		}
@@ -1274,6 +1282,10 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 		for _, sc := range scenes {
 			for _, sf := range sc.Files {
 				if sf.ID == f.FileID {
+					if sc.ID == g.Keeper && insideDir(sf.Path, u.opts.QuarantineDir) {
+						u.leftoverBack(ctx, g, sf.ID, sf.Path, lr)
+						return
+					}
 					lr.Notes = append(lr.Notes, fmt.Sprintf("scene is gone from Stash; its file lives on under scene %s at %s, left as it is", sc.ID, sf.Path))
 					return
 				}
@@ -1300,10 +1312,32 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 		return
 	}
 	if u.opts.Commit && g.Keeper != "" {
-		if err := u.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, nil, u.runID); err != nil {
+		if err := u.l.RecordMergedFor(context.WithoutCancel(ctx), g.Keeper, g.SceneIDs, durations, nil, u.runID); err != nil {
 			lr.Errs = append(lr.Errs, err.Error())
 			return
 		}
 	}
 	lr.Notes = append(lr.Notes, "scene is gone from Stash with its file; nothing to bring back — the keeper stays held to its length")
+}
+
+// leftoverBack brings home a loser's file that an interrupted prune left on
+// the keeper inside quarantine: the merge cannot be undone, but the file can
+// leave quarantine, where nothing would ever take it out again.
+func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path string, lr *UndoLoserReport) {
+	moves := u.quarantineMoves(g, fileID)
+	origin, ok := u.origin(moves)
+	if len(moves) == 0 || !ok {
+		lr.Errs = append(lr.Errs, fmt.Sprintf("file %s hangs off keeper %s inside %s and the log does not say where it came from — move it out by hand", fileID, g.Keeper, u.opts.QuarantineDir))
+		return
+	}
+	if err := u.do(ctx, ledger.Mutation{
+		Kind: "undo:move", Target: "file " + fileID, From: path, To: origin, Note: "moveFiles",
+	}, func(ctx context.Context) error {
+		return u.client.MoveFiles(ctx, []string{fileID}, stash.MoveTarget{Folder: pathmap.Dir(origin), Basename: pathmap.Base(origin)})
+	}); err != nil {
+		lr.Errs = append(lr.Errs, err.Error())
+		return
+	}
+	lr.MovedBack = true
+	lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged into keeper %s; its file left quarantine for %s and stays on the keeper", g.Keeper, origin))
 }

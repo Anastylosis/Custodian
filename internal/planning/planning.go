@@ -4,6 +4,7 @@ package planning
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/keeper"
@@ -51,6 +52,23 @@ func Choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 		}
 		if groups[i].Verdict == ledger.VerdictPartial {
 			gr.Eligible = evidence.CompleteSceneIDs(groups[i])
+			// A copy the operator marked complete that the copies and merged
+			// lengths still call whole is eligible too.
+			for _, id := range groups[i].SceneIDs {
+				if !gr.Complete[id] || slices.Contains(gr.Eligible, id) || files[id].Duration <= 0 {
+					continue
+				}
+				var others []float64
+				for _, o := range groups[i].SceneIDs {
+					if o != id {
+						others = append(others, files[o].Duration)
+					}
+					others = append(others, gr.Merged[o])
+				}
+				if keeper.Whole(files[id].Duration, gr.Runtimes, true, others) {
+					gr.Eligible = append(gr.Eligible, id)
+				}
+			}
 		}
 		c := choices.Choose(groups[i], files, gr)
 

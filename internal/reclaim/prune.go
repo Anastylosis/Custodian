@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"path"
 	"slices"
 	"strings"
@@ -803,8 +802,10 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		pg.Skipped, pg.Reason = true, err.Error()
 		return pg
 	case !found:
-		pg.Skipped, pg.Reason = true, fmt.Sprintf("scene %s is gone from Stash", sceneID)
-		return pg
+		// Merged away by another group's prune, or deleted: nothing of this
+		// group is left to delete here. A twin it quarantined that now hangs
+		// off another scene is named for the operator.
+		return p.settleMultifile(ctx, g, pg, fmt.Sprintf("scene %s is gone from Stash", sceneID))
 	}
 
 	rows, err := p.l.MutationsByRun(ctx, g.AppliedRun)
@@ -842,6 +843,9 @@ func (p *pruner) multifileGroup(ctx context.Context, g ledger.Group) PruneGroup 
 		pg.Bytes += f.Size
 	}
 	if len(pg.Losers) == 0 {
+		if survivor != nil && !insideDir(survivor.Path, p.opts.QuarantineDir) {
+			return p.settleMultifile(ctx, g, pg, "its quarantined files are gone (deleted by hand)")
+		}
 		pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
 		return pg
 	}
@@ -1011,20 +1015,50 @@ func livesOnReason(loser, path, scene, signature string) string {
 		"delete that file in Stash and prune again, or `custodian undo %s` to release the group and keep it", loser, path, scene, signature)
 }
 
-// recordMerged holds the keeper to the copies it absorbs. Where runtimes on
-// file vouched for the keeper, a longer copy is held at the longest runtime:
-// the runtimes leave with the merged scenes, and a copy's extra over them
-// (credits, padding) must not later outweigh the keeper's own wholeness.
+// recordMerged holds the keeper to the copies it absorbs (RecordMergedFor).
 func (p *pruner) recordMerged(ctx context.Context, g ledger.Group, durations []float64, merged []string) error {
-	runtimes, _, _, err := p.l.Wholeness(ctx, g.SceneIDs)
+	return p.l.RecordMergedFor(context.WithoutCancel(ctx), g.Keeper, g.SceneIDs, durations, merged, p.runID)
+}
+
+// settleMultifile closes a multifile group with nothing left for it to
+// delete. It needs apply's record of the files it moved: each is named if it
+// still sits somewhere in Stash, for the operator to keep or delete.
+func (p *pruner) settleMultifile(ctx context.Context, g ledger.Group, pg PruneGroup, why string) PruneGroup {
+	files, err := p.l.AppliedFiles(ctx, g.Signature)
 	if err != nil {
-		return err
+		pg.Skipped, pg.Reason = true, err.Error()
+		return pg
 	}
-	if len(runtimes) > 0 {
-		longest := slices.Max(runtimes)
-		for i, d := range durations {
-			durations[i] = math.Min(d, longest)
+	if len(files) == 0 {
+		pg.Skipped, pg.Reason = true, why+", and this group's files were not recorded at apply (an older build) — check "+
+			p.opts.QuarantineDir+" in Stash; `custodian undo "+g.Signature+"` releases the group"
+		return pg
+	}
+	var left []string
+	for _, f := range files {
+		scenes, _, err := p.client.FindScenes(ctx, stash.SceneFilter{PathContains: f.Path}, 1, 50)
+		if err != nil {
+			pg.Skipped, pg.Reason = true, err.Error()
+			return pg
+		}
+		for _, sc := range scenes {
+			for _, sf := range sc.Files {
+				if sf.ID == f.FileID {
+					left = append(left, fmt.Sprintf("%s (now on scene %s)", sf.Path, sc.ID))
+				}
+			}
 		}
 	}
-	return p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, merged, p.runID)
+	pg.Settled = why + "; nothing to delete, the group is settled"
+	if len(left) > 0 {
+		pg.Settled += " — still in quarantine, keep or delete by hand: " + strings.Join(left, ", ")
+	}
+	if p.opts.Commit {
+		if err := p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID); err != nil {
+			pg.Errs = append(pg.Errs, err.Error())
+			return pg
+		}
+	}
+	pg.Done = true
+	return pg
 }

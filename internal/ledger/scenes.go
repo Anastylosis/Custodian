@@ -279,6 +279,8 @@ type SceneFile struct {
 	// only there when the server has calculateMD5 on.
 	Oshash string
 	MD5    string
+	// Duration is 0 for a file Stash never probed.
+	Duration float64
 }
 
 // MultiFileScenes returns, for every live scene with more than one live
@@ -292,7 +294,7 @@ type SceneFile struct {
 // are here so the caller can tell the two apart.
 func (l *Ledger) MultiFileScenes(ctx context.Context) (map[string][]SceneFile, error) {
 	rows, err := l.db.QueryContext(ctx, `
-		SELECT scene_id, id, path, basename, size, oshash, md5
+		SELECT scene_id, id, path, basename, size, oshash, md5, duration
 		FROM file
 		WHERE gone_run IS NULL AND scene_id IN (
 			SELECT scene_id FROM file WHERE gone_run IS NULL GROUP BY scene_id HAVING COUNT(*) > 1
@@ -308,7 +310,7 @@ func (l *Ledger) MultiFileScenes(ctx context.Context) (map[string][]SceneFile, e
 		var sceneID string
 		var f SceneFile
 		var oshash, md5 sql.NullString
-		if err := rows.Scan(&sceneID, &f.ID, &f.Path, &f.Basename, &f.Size, &oshash, &md5); err != nil {
+		if err := rows.Scan(&sceneID, &f.ID, &f.Path, &f.Basename, &f.Size, &oshash, &md5, &f.Duration); err != nil {
 			return nil, fmt.Errorf("ledger: scanning multi-file scene row: %w", err)
 		}
 		f.Oshash, f.MD5 = oshash.String, md5.String

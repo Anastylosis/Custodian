@@ -521,3 +521,63 @@ func (l *Ledger) ForgetApplied(ctx context.Context, signature string) error {
 	}
 	return nil
 }
+
+// OtherGroupOn returns another live group — certain, partial or quarantined —
+// holding sceneID, with multi saying whether to look for multifile groups
+// (one scene) or groups of scenes where sceneID is not the keeper; "" if none.
+func (l *Ledger) OtherGroupOn(ctx context.Context, sceneID, signature string, multi bool) (string, string, error) {
+	for _, v := range []string{VerdictQuarantined, VerdictCertain, VerdictPartial} {
+		groups, err := l.Groups(ctx, GroupFilter{Verdict: v})
+		if err != nil {
+			return "", "", err
+		}
+		for _, g := range groups {
+			if g.Signature == signature || !slices.Contains(g.SceneIDs, sceneID) {
+				continue
+			}
+			if multi && len(g.SceneIDs) == 1 && v == VerdictQuarantined {
+				return g.Signature, v, nil
+			}
+			if !multi && len(g.SceneIDs) > 1 && g.Keeper != "" && g.Keeper != sceneID {
+				return g.Signature, v, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
+// RecordMergedFor is RecordMerged for a group: where runtimes on file vouched
+// for its keeper, a longer copy is held at the longest runtime — the runtimes
+// leave with the merged scenes, and a copy's extra over them (credits,
+// padding) must not later outweigh the keeper's own wholeness.
+func (l *Ledger) RecordMergedFor(ctx context.Context, keeper string, groupScenes []string, durations []float64, merged []string, runID int64) error {
+	runtimes, _, _, err := l.Wholeness(ctx, groupScenes)
+	if err != nil {
+		return err
+	}
+	if len(runtimes) > 0 {
+		longest := slices.Max(runtimes)
+		for i, d := range durations {
+			durations[i] = math.Min(d, longest)
+		}
+	}
+	return l.RecordMerged(ctx, keeper, durations, merged, runID)
+}
+
+// AppliedBy lists the groups whose apply recorded quarantining this file.
+func (l *Ledger) AppliedBy(ctx context.Context, fileID string) ([]string, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT signature FROM applied_file WHERE file_id = ? ORDER BY signature`, fileID)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading who applied file %s: %w", fileID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

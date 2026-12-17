@@ -611,7 +611,7 @@ func TestMultifileUndoReportStringCommitAndDryRun(t *testing.T) {
 	}
 }
 
-func TestMultifilePruneSkipsAGoneScene(t *testing.T) {
+func TestMultifilePruneSettlesAGoneScene(t *testing.T) {
 	sc := twoFileScene()
 	f, c, l, applyRep := multifileApplied(t, sc, "f10b")
 	delete(f.scenes, "10")
@@ -621,12 +621,12 @@ func TestMultifilePruneSkipsAGoneScene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}
-	if !prep.Groups[0].Skipped || !strings.Contains(prep.Groups[0].Reason, "gone from Stash") {
-		t.Errorf("PruneGroup = %+v", prep.Groups[0])
+	if g := prep.Groups[0]; g.Skipped || !strings.Contains(g.Settled, "gone from Stash") || slices.Contains(f.writes(), "deleteFiles") {
+		t.Errorf("PruneGroup = %+v; want it settled with nothing sent", g)
 	}
 }
 
-func TestMultifilePruneSkipsWhenNothingIsLeftToReclaim(t *testing.T) {
+func TestMultifilePruneSettlesWhenItsQuarantineWasCleaned(t *testing.T) {
 	sc := twoFileScene()
 	f, c, l, applyRep := multifileApplied(t, sc, "f10b")
 	backdateRun(t, l, applyRep.RunID, 60*24*time.Hour)
@@ -642,8 +642,8 @@ func TestMultifilePruneSkipsWhenNothingIsLeftToReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}
-	if !prep.Groups[0].Skipped || !strings.Contains(prep.Groups[0].Reason, "nothing left to reclaim") {
-		t.Errorf("PruneGroup = %+v", prep.Groups[0])
+	if g := prep.Groups[0]; g.Skipped || g.Settled == "" {
+		t.Errorf("PruneGroup = %+v; want it settled", g)
 	}
 	if slices.Contains(f.writes(), "deleteFiles") {
 		t.Error("deleteFiles ran with nothing left to reclaim")

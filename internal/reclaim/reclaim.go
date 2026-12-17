@@ -453,6 +453,12 @@ func (a *applier) fetch(ctx context.Context, g ledger.Group, files map[string]le
 		}
 		// Overlapping groups settle one at a time, or a copy one of them keeps
 		// is quarantined by the other.
+		if mf, _, err := a.l.OtherGroupOn(ctx, id, g.Signature, true); err != nil || mf != "" {
+			if err != nil {
+				return freshGroup{}, "", err
+			}
+			return freshGroup{}, fmt.Sprintf("scene %s has a file in quarantine for multifile group %s — prune that group first (or `custodian undo %s`), then `custodian plan` again", id, mf, mf), nil
+		}
 		if other, verdict, err := a.l.KeeperElsewhere(ctx, id, g.Signature); err != nil || other != "" {
 			if err != nil {
 				return freshGroup{}, "", err
@@ -1177,6 +1183,17 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	sceneID := g.SceneIDs[0]
 	mr.SceneID = sceneID
+	// A scene another group would merge away keeps its twin out of
+	// quarantine until that group is settled: its prune merges the scene.
+	if other, v, err := a.l.OtherGroupOn(ctx, sceneID, g.Signature, false); err != nil || other != "" {
+		mr.Skipped = true
+		if err != nil {
+			mr.Reason = err.Error()
+		} else {
+			mr.Reason = fmt.Sprintf("scene %s is a loser in group %s (%s) — settle that group first", sceneID, other, v)
+		}
+		return mr
+	}
 
 	chosen, reason := FileChoice(g)
 	if reason != "" {
@@ -1291,6 +1308,12 @@ func (a *applier) writeFiles(ctx context.Context, sc *stash.Scene, chosen string
 		mr.PrimarySet = true
 	}
 	for _, p := range plans {
+		if a.opts.Commit {
+			if err := a.l.RecordApplied(context.WithoutCancel(ctx), mr.Signature,
+				ledger.AppliedFile{SceneID: sc.ID, FileID: p.file.ID, Path: p.report.To, Duration: p.file.Duration}); err != nil {
+				return err
+			}
+		}
 		moved, err := a.quarantineFile(ctx, p)
 		mr.Moved = append(mr.Moved, moved)
 		mr.Bytes += moved.Bytes

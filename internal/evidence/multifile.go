@@ -187,6 +187,10 @@ func chooseMultifileWinner(files []ledger.SceneFile, filed func(string) bool) (l
 
 // betterMultifileFile reports whether a should be preferred over b.
 func betterMultifileFile(a, b ledger.SceneFile, filed func(string) bool) bool {
+	// The same bytes, but only a probed file gives the scene a length.
+	if pa, pb := a.Duration > 0, b.Duration > 0; pa != pb {
+		return pa
+	}
 	fa, fb := filed(a.Path), filed(b.Path)
 	if fa != fb {
 		return fa
