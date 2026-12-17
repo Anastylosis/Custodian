@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -392,4 +393,20 @@ func (l *Ledger) OtherLiveFileAt(ctx context.Context, p, fileID string) (bool, e
 		return false, fmt.Errorf("ledger: looking for a file at %s: %w", p, err)
 	}
 	return n > 0, nil
+}
+
+// LastFileMove is where the last successful `file` run moved fileID, if any:
+// a path the ledger keeps stale while a subtitle of it keeps failing.
+func (l *Ledger) LastFileMove(ctx context.Context, fileID string) (string, bool, error) {
+	var to string
+	err := l.db.QueryRowContext(ctx, `SELECT m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
+		WHERE r.kind = 'file' AND m.kind = 'move' AND m.target = ? AND m.ok = 1
+		ORDER BY m.id DESC LIMIT 1`, "file "+fileID).Scan(&to)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("ledger: reading the last move of file %s: %w", fileID, err)
+	}
+	return to, true, nil
 }

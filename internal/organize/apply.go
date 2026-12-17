@@ -52,7 +52,14 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 	all := append(append([]Entry{}, plan.Moves...), plan.Renames...)
 	for i, e := range all {
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-		if alreadyThere(ctx, mover, l, e, err) {
+		if moved, ok := lastMoved(ctx, mover, l, e, err); ok {
+			e = moved
+			moves, err = mover.Plan(ctx, e.CurrentPath, e.TargetPath)
+		}
+		if st := atTarget(ctx, mover, l, e, err); st == sidecar.FileOther {
+			notes = append(notes, fmt.Sprintf("%s: another file of that name is at %s", e.CurrentPath, e.TargetPath))
+			continue
+		} else if st == sidecar.FilePresent {
 			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			total += len(left)
 			continue
@@ -106,20 +113,42 @@ type ApplyReport struct {
 	Stopped string
 }
 
-// alreadyThere reports whether a video the backend cannot see where the
-// ledger has it is at its target instead, so it is not counted as missing.
-func alreadyThere(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Entry, planErr error) bool {
+// atTarget says what a video the backend cannot see where the ledger has it
+// finds at its target: itself (moved before), another file of that name, or
+// nothing.
+func atTarget(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Entry, planErr error) sidecar.FileState {
 	if !errors.Is(planErr, sidecar.ErrVideoNotVisible) {
-		return false
+		return sidecar.FileAbsent
 	}
 	if l != nil {
 		// Another file the ledger knows at the target is that file, not ours.
 		if taken, err := l.OtherLiveFileAt(ctx, e.TargetPath, e.FileID); err != nil || taken {
-			return false
+			return sidecar.FileAbsent
 		}
 	}
-	ok, err := mover.HasFile(ctx, e.TargetPath, e.Size)
-	return err == nil && ok
+	st, err := mover.Find(ctx, e.TargetPath, e.Size)
+	if err != nil {
+		return sidecar.FileAbsent
+	}
+	return st
+}
+
+// lastMoved points a stale entry at where an earlier `file` run moved its
+// file, when the ledger still has the path before: a subtitle that kept
+// failing held the record back, and the target has changed since.
+func lastMoved(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Entry, planErr error) (Entry, bool) {
+	if l == nil || !errors.Is(planErr, sidecar.ErrVideoNotVisible) {
+		return e, false
+	}
+	last, ok, err := l.LastFileMove(ctx, e.FileID)
+	if err != nil || !ok || last == e.CurrentPath || last == e.TargetPath {
+		return e, false
+	}
+	if st, err := mover.Find(ctx, last, e.Size); err != nil || st != sidecar.FilePresent {
+		return e, false
+	}
+	e.CurrentPath = last
+	return e, true
 }
 
 // Execute runs the moveFiles mutation for each actionable entry, relocates
@@ -212,7 +241,19 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-	if alreadyThere(ctx, a.mover, a.l, e, sideErr) {
+	if moved, ok := lastMoved(ctx, a.mover, a.l, e, sideErr); ok {
+		e = moved
+		sideMoves, sideErr = a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
+	}
+	st := atTarget(ctx, a.mover, a.l, e, sideErr)
+	if st == sidecar.FileOther {
+		// Not this machine failing to see the library: something else is there.
+		report.Failed++
+		report.Failures = append(report.Failures,
+			fmt.Sprintf("file %s: left where the ledger has it; another file of that name, another size, is at %s", e.FileID, e.TargetPath))
+		return
+	}
+	if st == sidecar.FilePresent {
 		// Moved before, by a run that may have stopped before its subtitles.
 		report.AlreadyThere++
 		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)

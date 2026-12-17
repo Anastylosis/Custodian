@@ -296,13 +296,85 @@ func (e *errRenameFS) Rename(context.Context, string, string) error {
 	return errors.New("permission denied")
 }
 
-// The exact name is found even when a case variant is listed first.
-func TestHasFileFindsTheExactNameBehindACaseVariant(t *testing.T) {
-	mv := testMover(t, vfs.NewMem("/data/P/x_1080P.mp4", "/data/P/x_1080p.mp4"))
-	if ok, err := mv.HasFile(context.Background(), "/data/P/x_1080p.mp4", 0); err != nil || !ok {
-		t.Errorf("HasFile = %v, %v; want the exact file found", ok, err)
+// The exact name is found even when a case variant is listed first, and a
+// file of another size is told apart from a missing one.
+func TestFindTellsTheExactFileFromItsNeighbours(t *testing.T) {
+	fs := vfs.NewMem("/data/P/x_1080P.mp4", "/data/P/x_1080p.mp4")
+	fs.Contents = map[string]string{"/data/P/x_1080p.mp4": "12345"}
+	mv := testMover(t, fs)
+	ctx := context.Background()
+	if st, err := mv.Find(ctx, "/data/P/x_1080p.mp4", 5); err != nil || st != sidecar.FilePresent {
+		t.Errorf("Find = %v, %v; want the exact file present", st, err)
 	}
-	if ok, _ := mv.HasFile(context.Background(), "/data/P/x_1080p.mp4", 999); ok {
-		t.Error("HasFile accepted a file of another size")
+	if st, _ := mv.Find(ctx, "/data/P/x_1080p.mp4", 999); st != sidecar.FileOther {
+		t.Errorf("Find = %v; want another file of that name", st)
+	}
+	if st, _ := mv.Find(ctx, "/data/P/X_1080P.MP4", 5); st != sidecar.FileAbsent {
+		t.Errorf("Find = %v; want a case variant absent", st)
+	}
+}
+
+// A subtitle that always fails holds back the ledger's record of the move;
+// after the target changes, the next run moves the video on from where the
+// earlier run put it rather than stopping on three "missing" videos.
+func TestExecuteMovesOnFromWhereAnEarlierRunPutTheFile(t *testing.T) {
+	_, client := newFakeStash(t)
+	l := newTestLedger(t)
+	var scenes []stash.Scene
+	var paths []string
+	for i := 1; i <= 3; i++ {
+		n := string(rune('0' + i))
+		scenes = append(scenes, stash.Scene{ID: n, Files: []stash.File{file("f"+n, "/incoming/"+n+".mp4", n+".mp4", 1080)}})
+		paths = append(paths, "/incoming/"+n+".mp4", "/incoming/"+n+".en.srt")
+	}
+	seedScan(t, l, scenes)
+	fs := &errRenameFS{Mem: vfs.NewMem(paths...)}
+	mp, _ := pathmap.New(nil)
+	mv, _ := sidecar.NewMover(fs, mp, nil)
+	plan := &ApplyPlan{}
+	for i := 1; i <= 3; i++ {
+		n := string(rune('0' + i))
+		plan.Moves = append(plan.Moves, Entry{SceneID: n, FileID: "f" + n, CurrentPath: "/incoming/" + n + ".mp4",
+			TargetPath: "/data/A/" + n + ".mp4", Status: "move"})
+	}
+	if _, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true}); err != nil {
+		t.Fatalf("run 1: %v", err)
+	}
+	// Stash moved the videos; their subtitles stayed behind.
+	for i := 1; i <= 3; i++ {
+		n := string(rune('0' + i))
+		delete(fs.Files, "/incoming/"+n+".mp4")
+		fs.Files["/data/A/"+n+".mp4"] = true
+		plan.Moves[i-1].TargetPath = "/data/B/" + n + ".mp4"
+	}
+	report, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true})
+	if err != nil {
+		t.Fatalf("run 2: %v", err)
+	}
+	if report.Succeeded != 3 || report.Stopped != "" {
+		t.Errorf("run 2 = %+v; want all three moved on from /data/A", report)
+	}
+}
+
+// Another file of the same name at the target is reported, and does not
+// count toward the stop for videos the library cannot see.
+func TestExecuteReportsAnotherFileAtTheTargetWithoutStopping(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/data/P/2024-01-01_P-T_1080p.mp4", "/data/P/2024-01-02_P-T_1080p.mp4", "/data/P/2024-01-03_P-T_1080p.mp4", "/incoming/d.mp4")
+	fs.Contents = map[string]string{}
+	for _, p := range []string{"/data/P/2024-01-01_P-T_1080p.mp4", "/data/P/2024-01-02_P-T_1080p.mp4", "/data/P/2024-01-03_P-T_1080p.mp4"} {
+		fs.Contents[p] = "other"
+	}
+	plan := manyPlan("/incoming/a.mp4", "/incoming/b.mp4", "/incoming/c.mp4", "/incoming/d.mp4")
+	for i := range plan.Moves {
+		plan.Moves[i].Size = 999
+	}
+	report, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if report.Failed != 3 || report.Stopped != "" || movedIDs(f) != "f4" {
+		t.Errorf("report = %+v, moved %q; want three reported and the fourth moved", report, movedIDs(f))
 	}
 }

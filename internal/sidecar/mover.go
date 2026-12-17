@@ -210,36 +210,65 @@ func (mv *Mover) Visible(ctx context.Context, video string) error {
 	return mv.confirmVisible(ctx, video, pathmap.Join(dirLocal, base))
 }
 
-// HasFile reports whether video is there under exactly that name, with the
-// given size (0: unknown): listed so, or, when the listing spells it
-// otherwise (another Unicode normalisation), found by the filesystem. A name
-// differing only in case is another file, and so is one of another size; a
-// symlink's listed size is its own, so it is not compared.
-func (mv *Mover) HasFile(ctx context.Context, video string, size int64) (bool, error) {
+// FileState is what Find found at a path.
+type FileState int
+
+const (
+	FileAbsent  FileState = iota
+	FilePresent           // the file, as far as name and size tell
+	FileOther             // a file of that name but another size
+)
+
+// Find looks for video under exactly that name (a different Unicode
+// normalisation counts as the same name, a different case does not), with the
+// given size; a size of 0 on either side is unknown, and a symlink's listed
+// size is its own, so neither is compared. A name only the filesystem finds is
+// taken as present.
+func (mv *Mover) Find(ctx context.Context, video string, size int64) (FileState, error) {
 	if mv == nil {
-		return false, nil
+		return FileAbsent, nil
 	}
 	dir, base := pathmap.Dir(video), pathmap.Base(video)
 	dirLocal, err := mv.mp.ToLocal(dir)
 	if err != nil {
-		return false, err
+		return FileAbsent, err
 	}
 	entries, err := mv.fs.ReadDir(ctx, dirLocal)
 	if err != nil {
-		return false, namingDir(err, dirLocal)
+		return FileAbsent, namingDir(err, dirLocal)
 	}
-	for _, e := range entries {
-		if !e.IsDir && e.Name == base {
-			return e.Link || size == 0 || e.Size == size, nil
+	sized := func(e vfs.Entry) FileState {
+		if e.Link || size == 0 || e.Size == 0 || e.Size == size {
+			return FilePresent
 		}
+		return FileOther
 	}
 	want := norm.NFC.String(base)
 	for _, e := range entries {
-		if !e.IsDir && strings.EqualFold(norm.NFC.String(e.Name), want) && norm.NFC.String(e.Name) != want {
-			return false, nil
+		if !e.IsDir && e.Name == base {
+			return sized(e), nil
 		}
 	}
-	return mv.fs.Exists(ctx, pathmap.Join(dirLocal, base))
+	caseVariant := false
+	for _, e := range entries {
+		if e.IsDir {
+			continue
+		}
+		switch got := norm.NFC.String(e.Name); {
+		case got == want:
+			return sized(e), nil
+		case strings.EqualFold(got, want):
+			caseVariant = true
+		}
+	}
+	if caseVariant {
+		return FileAbsent, nil
+	}
+	ok, err := mv.fs.Exists(ctx, pathmap.Join(dirLocal, base))
+	if ok {
+		return FilePresent, err
+	}
+	return FileAbsent, err
 }
 
 // confirmVisible settles a video the directory listing did not show. The
