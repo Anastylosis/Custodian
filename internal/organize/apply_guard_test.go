@@ -264,39 +264,6 @@ func TestExecuteDoesNotTakeAFileTheLedgerKnowsForTheMovedOne(t *testing.T) {
 	}
 }
 
-// A run whose subtitle moves fail leaves the ledger's old path, so the next
-// run finds the video moved and brings what is left.
-func TestExecuteKeepsTheOldPathWhenASubtitleFails(t *testing.T) {
-	_, client := newFakeStash(t)
-	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/a.mp4", "a.mp4", 1080)}}})
-	fs := &errRenameFS{Mem: vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt")}
-	mp, err := pathmap.New(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mv, err := sidecar.NewMover(fs, mp, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Execute(context.Background(), client, l, manyPlan("/incoming/a.mp4"), mv, Options{Commit: true}); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	var p string
-	if err := l.DB().QueryRow(`SELECT path FROM file WHERE id = 'f1'`).Scan(&p); err != nil {
-		t.Fatal(err)
-	}
-	if p != "/incoming/a.mp4" {
-		t.Errorf("ledger path = %q, want the old one kept while a subtitle is left behind", p)
-	}
-}
-
-type errRenameFS struct{ *vfs.Mem }
-
-func (e *errRenameFS) Rename(context.Context, string, string) error {
-	return errors.New("permission denied")
-}
-
 // The exact name is found even when a case variant is listed first, and a
 // file of another size is told apart from a missing one.
 func TestFindTellsTheExactFileFromItsNeighbours(t *testing.T) {
@@ -312,48 +279,6 @@ func TestFindTellsTheExactFileFromItsNeighbours(t *testing.T) {
 	}
 	if st, _ := mv.Find(ctx, "/data/P/X_1080P.MP4", 5); st != sidecar.FileAbsent {
 		t.Errorf("Find = %v; want a case variant absent", st)
-	}
-}
-
-// A subtitle that always fails holds back the ledger's record of the move;
-// after the target changes, the next run moves the video on from where the
-// earlier run put it rather than stopping on three "missing" videos.
-func TestExecuteMovesOnFromWhereAnEarlierRunPutTheFile(t *testing.T) {
-	_, client := newFakeStash(t)
-	l := newTestLedger(t)
-	var scenes []stash.Scene
-	var paths []string
-	for i := 1; i <= 3; i++ {
-		n := string(rune('0' + i))
-		scenes = append(scenes, stash.Scene{ID: n, Files: []stash.File{file("f"+n, "/incoming/"+n+".mp4", n+".mp4", 1080)}})
-		paths = append(paths, "/incoming/"+n+".mp4", "/incoming/"+n+".en.srt")
-	}
-	seedScan(t, l, scenes)
-	fs := &errRenameFS{Mem: vfs.NewMem(paths...)}
-	mp, _ := pathmap.New(nil)
-	mv, _ := sidecar.NewMover(fs, mp, nil)
-	plan := &ApplyPlan{}
-	for i := 1; i <= 3; i++ {
-		n := string(rune('0' + i))
-		plan.Moves = append(plan.Moves, Entry{SceneID: n, FileID: "f" + n, CurrentPath: "/incoming/" + n + ".mp4",
-			TargetPath: "/data/A/" + n + ".mp4", Status: "move"})
-	}
-	if _, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true}); err != nil {
-		t.Fatalf("run 1: %v", err)
-	}
-	// Stash moved the videos; their subtitles stayed behind.
-	for i := 1; i <= 3; i++ {
-		n := string(rune('0' + i))
-		delete(fs.Files, "/incoming/"+n+".mp4")
-		fs.Files["/data/A/"+n+".mp4"] = true
-		plan.Moves[i-1].TargetPath = "/data/B/" + n + ".mp4"
-	}
-	report, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true})
-	if err != nil {
-		t.Fatalf("run 2: %v", err)
-	}
-	if report.Succeeded != 3 || report.Stopped != "" {
-		t.Errorf("run 2 = %+v; want all three moved on from /data/A", report)
 	}
 }
 
@@ -393,52 +318,6 @@ func (f *toggleRenameFS) Rename(ctx context.Context, src, dst string) error {
 	return f.Mem.Rename(ctx, src, dst)
 }
 
-// The subtitle that held the record back goes with the move on, once it can.
-func TestExecuteBringsTheSubtitleAnEarlierRunLeftBehind(t *testing.T) {
-	_, client := newFakeStash(t)
-	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/1.mp4", "1.mp4", 1080)}}})
-	fs := &toggleRenameFS{Mem: vfs.NewMem("/incoming/1.mp4", "/incoming/1.en.srt"), failing: true}
-	mp, _ := pathmap.New(nil)
-	mv, _ := sidecar.NewMover(fs, mp, nil)
-	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/incoming/1.mp4", TargetPath: "/data/A/1.mp4", Status: "move"}}}
-	if _, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true}); err != nil {
-		t.Fatal(err)
-	}
-	delete(fs.Files, "/incoming/1.mp4")
-	fs.Files["/data/A/1.mp4"] = true
-	fs.failing = false
-	plan.Moves[0].TargetPath = "/data/B/1.mp4"
-	if _, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true}); err != nil {
-		t.Fatal(err)
-	}
-	if fs.Files["/incoming/1.en.srt"] || !fs.Files["/data/B/1.en.srt"] {
-		t.Errorf("files = %v; want the subtitle brought to /data/B", fs.Files)
-	}
-}
-
-// A file the ledger knows at the earlier run's destination is that file: the
-// entry is not re-pointed there, and its subtitles stay.
-func TestExecuteDoesNotMoveOnFromAnotherKnownFile(t *testing.T) {
-	_, client := newFakeStash(t)
-	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{
-		{ID: "1", Files: []stash.File{file("f1", "/incoming/1.mp4", "1.mp4", 1080)}},
-		{ID: "2", Files: []stash.File{file("f2", "/data/A/1.mp4", "1.mp4", 1080)}},
-	})
-	runID, _ := l.BeginRun(context.Background(), "file", "")
-	id, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f1", From: "/incoming/1.mp4", To: "/data/A/1.mp4"})
-	_ = l.MarkMutation(context.Background(), id, true, "")
-	fs := vfs.NewMem("/data/A/1.mp4", "/data/A/1.en.srt")
-	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/incoming/1.mp4", TargetPath: "/data/B/1.mp4", Status: "move"}}}
-	if _, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true}); err != nil {
-		t.Fatal(err)
-	}
-	if !fs.Files["/data/A/1.en.srt"] {
-		t.Errorf("scene 2's subtitle was moved: %v", fs.Files)
-	}
-}
-
 // Finding a file at a target shows the library is reachable: it resets the
 // run's count of videos not seen.
 func TestExecuteCountsAFoundTargetAsTheLibraryAnswering(t *testing.T) {
@@ -455,74 +334,83 @@ func TestExecuteCountsAFoundTargetAsTheLibraryAnswering(t *testing.T) {
 	}
 }
 
-// An earlier rename dropped a dotted part, and its subtitle failed: both the
-// left-behind plan and the move's own plan see that subtitle. It goes once,
-// by the old video's stem, and is counted once.
-func TestExecuteMovesALeftBehindSubtitleOnceUnderItsOwnName(t *testing.T) {
+// A subtitle that fails to move does not hold back the video's path: the
+// ledger records where Stash put the file, and the subtitle stays pending.
+func TestExecuteRecordsThePathAndKeepsAFailedSubtitlePending(t *testing.T) {
 	_, client := newFakeStash(t)
 	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/A/T.1080p.mp4", "T.1080p.mp4", 1080)}}})
-	runID, _ := l.BeginRun(context.Background(), "file", "")
-	id, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f1", From: "/A/T.1080p.mp4", To: "/A/T.mp4"})
-	_ = l.MarkMutation(context.Background(), id, true, "")
-	fs := vfs.NewMem("/A/T.mp4", "/A/T.1080p.en.srt")
-	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/A/T.1080p.mp4", TargetPath: "/C/X.mp4", Status: "move"}}}
-	if n, _ := PreviewSidecars(context.Background(), plan, testMover(t, fs), l); n != 1 {
-		t.Errorf("preview counts %d sidecars, want 1", n)
-	}
-	if _, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true}); err != nil {
-		t.Fatal(err)
-	}
-	if !fs.Files["/C/X.en.srt"] || fs.Files["/C/X.1080p.en.srt"] {
-		t.Errorf("files = %v; want the subtitle as /C/X.en.srt", fs.Files)
-	}
-}
-
-// Subtitles a run is known to have left behind, in a folder that now lists
-// nothing (a share not mounted), keep the old path in the ledger and count
-// as not seen.
-func TestExecuteDoesNotRecordOverSubtitlesItCannotSee(t *testing.T) {
-	_, client := newFakeStash(t)
-	l := newTestLedger(t)
-	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/1.mp4", "1.mp4", 1080)}}})
-	runID, _ := l.BeginRun(context.Background(), "file", "")
-	id, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f1", From: "/incoming/1.mp4", To: "/data/A/1.mp4"})
-	_ = l.MarkMutation(context.Background(), id, true, "")
-	sid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "sidecar", Target: "1.en.srt", From: "/incoming/1.en.srt", To: "/data/A/1.en.srt"})
-	_ = l.MarkMutation(context.Background(), sid, false, "permission denied")
-	fs := vfs.NewMem("/data/A/1.mp4")
-	plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: "/incoming/1.mp4", TargetPath: "/data/B/1.mp4", Status: "move"}}}
-	report, err := Execute(context.Background(), client, l, plan, testMover(t, fs), Options{Commit: true})
-	if err != nil {
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/a.mp4", "a.mp4", 1080)}}})
+	fs := &toggleRenameFS{Mem: vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt"), failing: true}
+	mp, _ := pathmap.New(nil)
+	mv, _ := sidecar.NewMover(fs, mp, nil)
+	if _, err := Execute(context.Background(), client, l, manyPlan("/incoming/a.mp4"), mv, Options{Commit: true}); err != nil {
 		t.Fatal(err)
 	}
 	var p string
 	_ = l.DB().QueryRow(`SELECT path FROM file WHERE id = 'f1'`).Scan(&p)
-	if report.Failed != 1 || p != "/incoming/1.mp4" {
-		t.Errorf("failed %d, ledger path %q; want it held at the old path", report.Failed, p)
+	pending, _ := l.PendingSidecars(context.Background())
+	if p != "/data/P/2024-01-01_P-T_1080p.mp4" || len(pending) != 1 || pending[0].Src != "/incoming/a.en.srt" {
+		t.Errorf("path %q, pending %+v; want the new path and the subtitle pending", p, pending)
 	}
 }
 
-// The dry run stops where --commit would, refusals included.
-func TestPreviewStopsWhereTheCommitWould(t *testing.T) {
+// A pending subtitle follows its video wherever it has gone since, even after
+// later moves: each run brings it beside the file's current path.
+func TestRetryPendingBringsASubtitleToWhereTheVideoIsNow(t *testing.T) {
+	_, client := newFakeStash(t)
 	l := newTestLedger(t)
-	var scenes []stash.Scene
-	plan := &ApplyPlan{}
-	runID, _ := l.BeginRun(context.Background(), "file", "")
-	for i := 1; i <= 3; i++ {
-		n := string(rune('0' + i))
-		scenes = append(scenes, stash.Scene{ID: n, Files: []stash.File{file("f"+n, "/in"+n+"/v.mp4", "v.mp4", 1080)}})
-		mid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "move", Target: "file f" + n, From: "/in" + n + "/v.mp4", To: "/A/v" + n + ".mp4"})
-		_ = l.MarkMutation(context.Background(), mid, true, "")
-		sid, _ := l.AppendMutation(context.Background(), ledger.Mutation{RunID: runID, Kind: "sidecar", Target: "v.en.srt", From: "/in" + n + "/v.en.srt"})
-		_ = l.MarkMutation(context.Background(), sid, false, "permission denied")
-		plan.Moves = append(plan.Moves, Entry{SceneID: n, FileID: "f" + n, CurrentPath: "/in" + n + "/v.mp4", TargetPath: "/B/v" + n + ".mp4", Status: "move"})
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/incoming/1.mp4", "1.mp4", 1080)}}})
+	fs := &toggleRenameFS{Mem: vfs.NewMem("/incoming/1.mp4", "/incoming/1.en.srt"), failing: true}
+	mp, _ := pathmap.New(nil)
+	mv, _ := sidecar.NewMover(fs, mp, nil)
+	move := func(from, to string) {
+		plan := &ApplyPlan{Moves: []Entry{{SceneID: "1", FileID: "f1", CurrentPath: from, TargetPath: to, Status: "move"}}}
+		if _, err := Execute(context.Background(), client, l, plan, mv, Options{Commit: true}); err != nil {
+			t.Fatal(err)
+		}
+		delete(fs.Files, from) // Stash moved the video
+		fs.Files[to] = true
 	}
-	seedScan(t, l, scenes)
-	plan.Moves = append(plan.Moves, Entry{SceneID: "9", FileID: "f9", CurrentPath: "/ok/w.mp4", TargetPath: "/B/w.mp4", Status: "move"})
-	fs := vfs.NewMem("/A/v1.mp4", "/A/v2.mp4", "/A/v3.mp4", "/ok/w.mp4", "/ok/w.en.srt")
-	n, notes := PreviewSidecars(context.Background(), plan, testMover(t, fs), l)
-	if n != 0 || len(notes) == 0 || !strings.Contains(notes[len(notes)-1], "--commit would stop here") {
-		t.Errorf("preview = %d sidecars, notes %q; want it to stop before the fourth", n, notes)
+	move("/incoming/1.mp4", "/data/A/1.mp4")
+	move("/data/A/1.mp4", "/data/B/1.mp4")
+	fs.failing = false
+	rep, err := RetryPending(context.Background(), l, mv, true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := l.PendingSidecars(context.Background())
+	if rep.SidecarsMoved != 1 || !fs.Files["/data/B/1.en.srt"] || fs.Files["/incoming/1.en.srt"] || len(pending) != 0 {
+		t.Errorf("moved %d, files %v, pending %v; want the subtitle beside /data/B/1.mp4", rep.SidecarsMoved, fs.Files, pending)
+	}
+}
+
+// A subtitle that is gone, or whose place beside the video is taken, is
+// settled and reported rather than retried for ever.
+func TestRetryPendingSettlesWhatCannotBeBrought(t *testing.T) {
+	l := newTestLedger(t)
+	seedScan(t, l, []stash.Scene{{ID: "1", Files: []stash.File{file("f1", "/data/B/1.mp4", "1.mp4", 1080)}}})
+	for _, src := range []string{"/incoming/1.en.srt", "/incoming/1.fr.srt"} {
+		suffix := src[len("/incoming/1"):]
+		if err := l.AddPendingSidecar(context.Background(), ledger.PendingSidecar{FileID: "f1", Src: src, Suffix: suffix}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs := vfs.NewMem("/data/B/1.mp4", "/data/B/1.fr.srt", "/incoming/1.fr.srt") // en is gone; fr's place is taken
+	rep, err := RetryPending(context.Background(), l, testMover(t, fs), true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := l.PendingSidecars(context.Background())
+	if len(pending) != 0 || rep.SidecarsSkipped != 2 {
+		t.Errorf("skipped %d, pending %v; want both settled and reported", rep.SidecarsSkipped, pending)
+	}
+}
+
+// The dry run says, after its last entry too, where --commit would stop.
+func TestPreviewSaysWhenTheLastEntryWouldStopTheRun(t *testing.T) {
+	fs := vfs.NewMem("/elsewhere/x.txt")
+	_, notes := PreviewSidecars(context.Background(), manyPlan("/gone/a.mp4", "/gone/b.mp4", "/gone/c.mp4"), testMover(t, fs), nil)
+	if len(notes) == 0 || !strings.Contains(notes[len(notes)-1], "--commit would stop here, with 0") {
+		t.Errorf("notes = %q; want the stop said", notes)
 	}
 }

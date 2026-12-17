@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
+	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/spf13/cobra"
@@ -88,14 +90,30 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	pending, err := l.PendingSidecars(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 && mover != nil {
+		if err := mover.Connect(ctx); err != nil {
+			return fmt.Errorf(doctorHint, err)
+		}
+	}
 	if !flagFileCommit {
-		if total > 0 {
+		if len(pending) > 0 && mover != nil {
+			rep, _ := organize.RetryPending(ctx, l, mover, false, 0)
+			fmt.Fprintf(out, "\nSubtitles left behind by earlier runs: %d\n", len(pending))
+			for _, note := range rep.SidecarNotes {
+				fmt.Fprintf(out, "  %s\n", note)
+			}
+		}
+		if total > 0 || len(pending) > 0 {
 			fmt.Fprintln(out, "\nDry run. Re-run with --commit to move these via Stash.")
 		}
 		return nil
 	}
 	if total == 0 {
-		return nil
+		return retryPending(ctx, out, l, mover, 0)
 	}
 
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
@@ -116,5 +134,28 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		}
 		return err
 	}
-	return organize.PrintApplyReport(out, report)
+	if err := organize.PrintApplyReport(out, report); err != nil {
+		return err
+	}
+	return retryPending(ctx, out, l, mover, report.RunID)
+}
+
+// retryPending brings the subtitles earlier runs left behind, and says how
+// that went.
+func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *sidecar.Mover, runID int64) error {
+	if mover == nil {
+		return nil
+	}
+	rep, err := organize.RetryPending(ctx, l, mover, true, runID)
+	if err != nil {
+		return err
+	}
+	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsFailed; n > 0 {
+		fmt.Fprintf(out, "\nSubtitles left behind by earlier runs: %d brought, %d settled where they were, %d still pending\n",
+			rep.SidecarsMoved, rep.SidecarsSkipped, rep.SidecarsFailed)
+		for _, note := range rep.SidecarNotes {
+			fmt.Fprintf(out, "  %s\n", note)
+		}
+	}
+	return nil
 }

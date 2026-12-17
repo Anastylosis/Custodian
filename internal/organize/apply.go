@@ -12,7 +12,6 @@ import (
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	stash "github.com/Anastylosis/stash-go"
-	"golang.org/x/text/unicode/norm"
 )
 
 // ApplyPlan collects the actionable entries for the commit step.
@@ -56,40 +55,17 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 		// Asked before every entry, as Execute does.
 		if stop := watch.Stopped(); stop != nil {
 			notes = append(notes, fmt.Sprintf("--commit would stop here, with %d file(s) not attempted: %v", len(all)-i, stop))
-			break
+			return total, notes
 		}
 		moves, err := mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-		var left []sidecar.PlannedMove
-		if moved, ok := lastMoved(ctx, mover, l, e, err); ok {
-			// The subtitles an earlier run failed to bring are still at the old path.
-			var lerr error
-			if left, lerr = mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); lerr == nil {
-				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, e.FileID, left)
-			}
-			if lerr != nil {
-				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
-				watch.Observe(lerr)
-				continue
-			}
-			e = moved
-			moves, err = mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-		}
 		if st := atTarget(ctx, mover, l, e, err); st == sidecar.FileOther {
 			watch.Observe(nil) // the library answered
 			notes = append(notes, fmt.Sprintf("%s: another file of that name is at %s", e.CurrentPath, e.TargetPath))
 			continue
 		} else if st == sidecar.FilePresent {
-			there, lerr := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
-			if lerr == nil {
-				lerr = leftBehindUnseen(ctx, mover, l, e.CurrentPath, e.FileID, there)
-			}
-			if lerr != nil {
-				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
-				watch.Observe(lerr)
-				continue
-			}
 			watch.Observe(nil)
-			total += len(there)
+			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+			total += len(left)
 			continue
 		}
 		if err != nil {
@@ -98,7 +74,11 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 			continue
 		}
 		watch.Observe(nil)
-		total += len(withoutClaimed(moves, left)) + len(left)
+		total += len(moves)
+	}
+	// The last entry can be the one that trips the watch, as in Execute.
+	if stop := watch.Stopped(); stop != nil {
+		notes = append(notes, fmt.Sprintf("--commit would stop here, with 0 file(s) not attempted: %v", stop))
 	}
 	return total, notes
 }
@@ -155,28 +135,6 @@ func atTarget(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Ent
 		return sidecar.FileAbsent
 	}
 	return st
-}
-
-// lastMoved points a stale entry at where an earlier `file` run moved its
-// file, when the ledger still has the path before: a subtitle that kept
-// failing held the record back, and the target has changed since.
-func lastMoved(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, e Entry, planErr error) (Entry, bool) {
-	if l == nil || !errors.Is(planErr, sidecar.ErrVideoNotVisible) {
-		return e, false
-	}
-	last, ok, err := l.LastFileMove(ctx, e.FileID)
-	if err != nil || !ok || last == e.CurrentPath || last == e.TargetPath {
-		return e, false
-	}
-	// Another file the ledger knows there is that file, as at the target.
-	if taken, err := l.OtherLiveFileAt(ctx, last, e.FileID); err != nil || taken {
-		return e, false
-	}
-	if st, err := mover.Find(ctx, last, e.Size); err != nil || st != sidecar.FilePresent {
-		return e, false
-	}
-	e.CurrentPath = last
-	return e, true
 }
 
 // Execute runs the moveFiles mutation for each actionable entry, relocates
@@ -269,21 +227,6 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Resolve sidecars first: the source directory is about to change.
 	sideMoves, sideErr := a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-	var leftBehind []sidecar.PlannedMove
-	if moved, ok := lastMoved(ctx, a.mover, a.l, e, sideErr); ok {
-		// The subtitles an earlier run failed to bring are still at the old
-		// path; they go with this move, and the path is recorded only if they do.
-		var err error
-		if leftBehind, err = a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath); err == nil {
-			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, e.FileID, leftBehind)
-		}
-		if err != nil {
-			a.leftBehindFailed(e, err, report)
-			return
-		}
-		e = moved
-		sideMoves, sideErr = a.mover.Plan(ctx, e.CurrentPath, e.TargetPath)
-	}
 	st := atTarget(ctx, a.mover, a.l, e, sideErr)
 	if st == sidecar.FileOther {
 		a.watch.Observe(nil) // the library answered
@@ -294,20 +237,16 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 		return
 	}
 	if st == sidecar.FilePresent {
-		// Moved before, by a run that may have stopped before its subtitles.
-		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
-		if err == nil {
-			err = leftBehindUnseen(ctx, a.mover, a.l, e.CurrentPath, e.FileID, left)
-		}
-		if err != nil {
-			a.leftBehindFailed(e, err, report)
-			return
-		}
-		a.watch.Observe(nil) // the library answered, at both ends
+		// Moved before this run, outside custodian or by an older build.
+		a.watch.Observe(nil)
 		report.AlreadyThere++
-		if a.moveSidecars(ctx, left, report) {
-			a.recordPath(ctx, e, report)
+		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+		if err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
 		}
+		a.pend(ctx, e, left, report)
+		a.recordPath(ctx, e, report)
+		a.moveSidecars(ctx, e, left, report)
 		return
 	}
 	if a.watch.Observe(sideErr) {
@@ -324,27 +263,27 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 			fmt.Sprintf("%s: could not inspect sidecars: %v", e.CurrentPath, sideErr))
 	}
 
+	// Pending before the video moves: whatever stops this run after moveFiles,
+	// the next one knows which subtitles are still to follow.
+	a.pend(ctx, e, sideMoves, report)
 	err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + e.FileID, From: e.CurrentPath, To: e.TargetPath, Note: "moveFiles",
 	}, func() error {
 		return a.client.MoveFiles(ctx, []string{e.FileID}, stash.MoveTarget{Folder: targetDir, Basename: targetBase})
 	})
 	if err != nil {
+		a.unpend(ctx, e, sideMoves)
 		report.Failed++
 		report.Failures = append(report.Failures, fmt.Sprintf("file %s → %s: %v", e.FileID, e.TargetPath, err))
 		return
 	}
 	report.Succeeded++
-	// Recorded last: a run stopped among the subtitles leaves the old path,
-	// so the next one finds the video moved and brings what is left behind.
-	// Left-behind first: a subtitle both plans claim goes by the old stem.
-	if a.moveSidecars(ctx, append(leftBehind, withoutClaimed(sideMoves, leftBehind)...), report) {
-		a.recordPath(ctx, e, report)
-	}
+	a.recordPath(ctx, e, report)
+	a.moveSidecars(ctx, e, sideMoves, report)
 }
 
-// recordPath writes a moved file's new path to the ledger, so the next plan
-// does not start from the old one.
+// recordPath writes a moved file's new path to the ledger as soon as Stash
+// has moved it; subtitles still to follow are in pending_sidecar.
 func (a *applier) recordPath(ctx context.Context, e Entry, report *ApplyReport) {
 	if !a.commit {
 		return
@@ -354,34 +293,64 @@ func (a *applier) recordPath(ctx context.Context, e Entry, report *ApplyReport) 
 	}
 }
 
-// moveSidecars moves the planned sidecars and reports whether every one was
-// settled. A run interrupted or failing among them leaves the old path in the
-// ledger, so the next run finds the video moved and brings the rest.
-func (a *applier) moveSidecars(ctx context.Context, sideMoves []sidecar.PlannedMove, report *ApplyReport) bool {
+// pend records each planned subtitle move as pending before it is tried.
+func (a *applier) pend(ctx context.Context, e Entry, moves []sidecar.PlannedMove, report *ApplyReport) {
+	if !a.commit {
+		return
+	}
+	for _, m := range moves {
+		if m.Shared != "" {
+			continue
+		}
+		if err := a.l.AddPendingSidecar(context.WithoutCancel(ctx), ledger.PendingSidecar{FileID: e.FileID, Src: m.SrcStash, Suffix: m.Suffix}); err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, err.Error())
+		}
+	}
+}
+
+func (a *applier) unpend(ctx context.Context, e Entry, moves []sidecar.PlannedMove) {
+	if !a.commit {
+		return
+	}
+	for _, m := range moves {
+		_ = a.l.DeletePendingSidecar(context.WithoutCancel(ctx), e.FileID, m.SrcStash)
+	}
+}
+
+// moveSidecars moves the planned sidecars. Each one settled — moved, or
+// left because its place is taken or it is gone — is cleared from pending; a
+// failure stays pending, for the next run to bring beside the video.
+func (a *applier) moveSidecars(ctx context.Context, e Entry, sideMoves []sidecar.PlannedMove, report *ApplyReport) {
 	if len(sideMoves) == 0 {
-		return ctx.Err() == nil
+		return
 	}
 	if !a.commit {
 		report.SidecarsMoved += len(sideMoves) // dry-run preview only; nothing actually moved
-		return true
+		return
 	}
+	a.settle(ctx, e.FileID, a.mover.Apply(ctx, sideMoves), report)
+}
 
-	res := a.mover.Apply(ctx, sideMoves)
+// settle records what one Apply did with a file's subtitles.
+func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result, report *ApplyReport) {
+	logCtx := context.WithoutCancel(ctx)
 	report.SidecarsMoved += len(res.Moved)
 	report.SidecarsSkipped += len(res.Skipped)
 	report.SidecarsFailed += len(res.Failed)
 	for _, m := range res.Moved {
 		a.logSidecar(ctx, m.SrcStash, m.DstStash, true, "")
+		_ = a.l.DeletePendingSidecar(logCtx, fileID, m.SrcStash)
 	}
 	for _, s := range res.Skipped {
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("skipped %s: %s", s.Move.SrcStash, s.Reason))
 		a.logSidecar(ctx, s.Move.SrcStash, s.Move.DstStash, false, "skipped: "+s.Reason)
+		_ = a.l.DeletePendingSidecar(logCtx, fileID, s.Move.SrcStash)
 	}
 	for _, f := range res.Failed {
-		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("FAILED %s → %s: %v", f.Move.SrcStash, f.Move.DstStash, f.Err))
+		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("FAILED %s → %s: %v (kept pending; the next `custodian file` tries again)", f.Move.SrcStash, f.Move.DstStash, f.Err))
 		a.logSidecar(ctx, f.Move.SrcStash, f.Move.DstStash, false, f.Err.Error())
+		_ = a.l.NotePendingSidecar(logCtx, fileID, f.Move.SrcStash, f.Err.Error())
 	}
-	return len(res.Failed) == 0 && ctx.Err() == nil
 }
 
 func (a *applier) logSidecar(ctx context.Context, from, to string, ok bool, note string) {
@@ -515,49 +484,37 @@ func mode(dryRun bool) string {
 // HumanBytes re-exports for use by the CLI.
 var HumanBytes = confirm.HumanBytes
 
-// leftBehindUnseen is an error when a run is known to have left subtitles
-// beside video but its folder now lists nothing: a share not mounted, so the
-// path must not be recorded over them.
-func leftBehindUnseen(ctx context.Context, mover *sidecar.Mover, l *ledger.Ledger, video, fileID string, left []sidecar.PlannedMove) error {
-	if l == nil || len(left) > 0 {
-		return nil
+// RetryPending brings every subtitle an earlier run could not move to beside
+// its video, wherever the ledger has the video now. One that is gone, or
+// whose place beside the video is taken, is settled and reported; a failure
+// stays pending. Without commit it only says what it would do.
+func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, commit bool, runID int64) (*ApplyReport, error) {
+	report := &ApplyReport{DryRun: !commit, RunID: runID}
+	if l == nil || mover == nil {
+		return report, nil
 	}
-	n, err := l.FailedSidecarsFrom(ctx, video, fileID)
-	if err != nil || n == 0 {
-		return err
+	pending, err := l.PendingSidecars(ctx)
+	if err != nil {
+		return report, err
 	}
-	if empty, err := mover.FolderEmpty(ctx, video); err != nil || !empty {
-		return err
-	}
-	return fmt.Errorf("%w: %d subtitle(s) a run left beside %s are not there to see", sidecar.ErrVideoNotVisible, n, video)
-}
-
-// leftBehindFailed reports a file whose old folder could not be looked at:
-// its path is not recorded, so a later run still brings what is there, and a
-// folder that cannot be seen counts toward the stop like a video that cannot.
-func (a *applier) leftBehindFailed(e Entry, err error, report *ApplyReport) {
-	a.watch.Observe(err)
-	report.Failed++
-	report.Failures = append(report.Failures, fmt.Sprintf(
-		"file %s: left as the ledger has it — %v (if those subtitles were moved or removed by hand, or the folder was, `custodian sync --full`)", e.FileID, err))
-}
-
-// withoutClaimed drops from moves any whose source another plan already claims.
-func withoutClaimed(moves, claimed []sidecar.PlannedMove) []sidecar.PlannedMove {
-	if len(claimed) == 0 {
-		return moves
-	}
-	// Folded, so a case-insensitive share's two spellings of one folder match.
-	key := func(p string) string { return strings.ToLower(norm.NFC.String(p)) }
-	taken := map[string]bool{}
-	for _, m := range claimed {
-		taken[key(m.SrcLocal)] = true
-	}
-	var out []sidecar.PlannedMove
-	for _, m := range moves {
-		if !taken[key(m.SrcLocal)] {
-			out = append(out, m)
+	a := &applier{l: l, mover: mover, commit: commit, runID: runID}
+	for _, p := range pending {
+		if ctx.Err() != nil {
+			break
 		}
+		stem := strings.TrimSuffix(path.Base(p.Path), path.Ext(p.Path))
+		dst := path.Join(path.Dir(p.Path), stem+p.Suffix)
+		if !commit {
+			report.SidecarsMoved++
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("would bring %s → %s (left behind by an earlier run)", p.Src, dst))
+			continue
+		}
+		res, err := mover.MoveOne(ctx, p.Src, dst)
+		if err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: %v (kept pending)", p.Src, err))
+			continue
+		}
+		a.settle(ctx, p.FileID, res, report)
 	}
-	return out
+	return report, nil
 }

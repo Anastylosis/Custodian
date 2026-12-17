@@ -266,3 +266,15 @@ CREATE TABLE IF NOT EXISTS cut_lifted (
   run_id   INTEGER,
   PRIMARY KEY (file_key, scene_id, source, origin, accuser)
 );
+
+-- Subtitles `file` has yet to settle beside their video: written before the
+-- video's moveFiles, cleared as each subtitle moves, and retried by every
+-- later run beside wherever the file is then. suffix is what follows the
+-- video's stem (".en.srt").
+CREATE TABLE IF NOT EXISTS pending_sidecar (
+  file_id TEXT NOT NULL,
+  src     TEXT NOT NULL,
+  suffix  TEXT NOT NULL DEFAULT '',
+  note    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (file_id, src)
+);

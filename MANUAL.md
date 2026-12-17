@@ -756,21 +756,21 @@ non-Latin script is such a case by default; set `organize.unicode_names` to
 keep it (see [`organize`](#organize)). Characters illegal on Windows/SMB
 shares, and symbols such as emoji, are stripped either way.
 
-`file --commit` records each file's new path in the ledger as it moves it. A
-file the ledger still has at an old path but that already sits at its target
-under exactly that name (and size, where both are known), and no other file
-the ledger knows is there, because it was moved before this or outside a run,
-is counted as `already at target` rather than missing; a file of that name but
-another size is reported as such, and does not count toward the stop. Where
-an earlier `file` run moved a file but the ledger kept its old path (a
-subtitle of it kept failing), the next run moves it on from where that run
-put it, bringing the subtitles still beside the old path, unless another file
-the ledger knows is there. If the mutation log says subtitles were left beside
-the old path and that folder now lists nothing (a share not mounted), the
-file is reported and its old path kept, and it counts toward the stop; `--commit`
-records its new path and brings along any subtitles left beside the old one,
-as a run stopped part-way leaves them. Anything less than an exact match is
-reported as missing. On the reference library, a full dry run over 61,217 scenes takes
+`file --commit` records each file's new path in the ledger as soon as Stash
+has moved it. Its subtitles are noted as pending before the video moves, and
+cleared as each one follows; one that cannot move (a permission, a share gone
+for a moment) stays pending, and every later `file` run — with `--commit`,
+even one with no video to move — brings it beside wherever its video is then.
+One that has vanished, or whose place beside the video is taken, is reported
+and dropped. The dry run lists what is pending.
+
+A file the ledger still has at an old path but that already sits at its
+target under exactly that name (and size, where both are known), and no other
+file the ledger knows is there — moved outside custodian, or by an older
+build — is counted as `already at target` rather than missing, its path is
+recorded, and any subtitles beside the old path are brought. A file of that
+name but another size is reported as such, and does not count toward the
+stop. Anything less than an exact match is reported as missing. On the reference library, a full dry run over 61,217 scenes takes
 under a second and reports 1,040 to move, 528 to rename, 26,914 already
 filed, 31,980 with no usable metadata, and 755 conflicts — target paths two
 scenes both want, which you should inspect before any commit.
@@ -1526,8 +1526,7 @@ in a single call. Dry runs apply the same rules, so the place to find out is
 before `--commit`.
 
 Fix the mount, the connection or `path_map`, confirm with `custodian doctor`,
-and run the command again: it picks up where the stop left it. For `file`,
-run `custodian sync --full` first if files were moved outside it.
+and run the command again: it picks up where the stop left it.
 
 After a run that moved subtitles, run a Stash scan over the affected folders
 so the captions are re-attached.

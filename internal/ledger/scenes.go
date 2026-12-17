@@ -3,7 +3,6 @@ package ledger
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -395,39 +394,54 @@ func (l *Ledger) OtherLiveFileAt(ctx context.Context, p, fileID string) (bool, e
 	return n > 0, nil
 }
 
-// LastFileMove is where the last successful `file` run moved fileID, if any:
-// a path the ledger keeps stale while a subtitle of it keeps failing.
-func (l *Ledger) LastFileMove(ctx context.Context, fileID string) (string, bool, error) {
-	var to string
-	err := l.db.QueryRowContext(ctx, `SELECT m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
-		WHERE r.kind = 'file' AND m.kind = 'move' AND m.target = ? AND m.ok = 1
-		ORDER BY m.id DESC LIMIT 1`, "file "+fileID).Scan(&to)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("ledger: reading the last move of file %s: %w", fileID, err)
-	}
-	return to, true, nil
+// PendingSidecar is a subtitle `file` has yet to settle beside its video.
+type PendingSidecar struct {
+	FileID, Src, Suffix, Note string
+	// Path is the file's current ledger path, where the subtitle belongs.
+	Path string
 }
 
-// FailedSidecarsFrom counts the subtitles of video whose move failed in the
-// `file` run that last moved fileID, and were not moved since: left behind,
-// as far as custodian knows. Skips are not failures, and a row without an
-// outcome is a move that happened.
-func (l *Ledger) FailedSidecarsFrom(ctx context.Context, video, fileID string) (int, error) {
-	stem := strings.TrimSuffix(video, path.Ext(video)) + "."
-	var n int
-	err := l.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT m.from_value) FROM mutation_log m
-		WHERE m.kind = 'sidecar' AND m.ok = 0 AND m.note NOT LIKE 'skipped:%'
-		  AND substr(m.from_value, 1, length(?1)) = ?1
-		  AND m.run_id = (SELECT mv.run_id FROM mutation_log mv JOIN run r ON r.id = mv.run_id
-		      WHERE r.kind = 'file' AND mv.kind = 'move' AND mv.target = ?2 AND mv.ok = 1
-		      ORDER BY mv.id DESC LIMIT 1)
-		  AND NOT EXISTS (SELECT 1 FROM mutation_log later WHERE later.kind = 'sidecar' AND later.ok = 1
-		    AND later.from_value = m.from_value AND later.id > m.id)`, stem, "file "+fileID).Scan(&n)
+// AddPendingSidecar records a subtitle move before it is attempted.
+func (l *Ledger) AddPendingSidecar(ctx context.Context, p PendingSidecar) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO pending_sidecar(file_id, src, suffix, note) VALUES(?, ?, ?, ?)
+		ON CONFLICT(file_id, src) DO UPDATE SET suffix = excluded.suffix, note = excluded.note`,
+		p.FileID, p.Src, p.Suffix, p.Note)
 	if err != nil {
-		return 0, fmt.Errorf("ledger: reading failed subtitle moves from %s: %w", video, err)
+		return fmt.Errorf("ledger: recording pending subtitle %s: %w", p.Src, err)
 	}
-	return n, nil
+	return nil
+}
+
+// NotePendingSidecar records why a pending subtitle is still pending.
+func (l *Ledger) NotePendingSidecar(ctx context.Context, fileID, src, note string) error {
+	_, err := l.db.ExecContext(ctx, `UPDATE pending_sidecar SET note = ? WHERE file_id = ? AND src = ?`, note, fileID, src)
+	return err
+}
+
+// DeletePendingSidecar clears a subtitle that has been settled.
+func (l *Ledger) DeletePendingSidecar(ctx context.Context, fileID, src string) error {
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM pending_sidecar WHERE file_id = ? AND src = ?`, fileID, src); err != nil {
+		return fmt.Errorf("ledger: clearing pending subtitle %s: %w", src, err)
+	}
+	return nil
+}
+
+// PendingSidecars lists the pending subtitles of live files, with each
+// file's current path.
+func (l *Ledger) PendingSidecars(ctx context.Context) ([]PendingSidecar, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT p.file_id, p.src, p.suffix, p.note, f.path
+		FROM pending_sidecar p JOIN file f ON f.id = p.file_id AND f.gone_run IS NULL ORDER BY p.file_id, p.src`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: listing pending subtitles: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PendingSidecar
+	for rows.Next() {
+		var p PendingSidecar
+		if err := rows.Scan(&p.FileID, &p.Src, &p.Suffix, &p.Note, &p.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

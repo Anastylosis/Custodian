@@ -436,19 +436,19 @@ func namingDir(err error, dir string) error {
 	return fmt.Errorf("list %s: %w", dir, err)
 }
 
-// FolderEmpty reports whether the folder video is in lists nothing — which is
-// also what a share that is not mounted gives.
-func (mv *Mover) FolderEmpty(ctx context.Context, video string) (bool, error) {
+// MoveOne moves one subtitle, given by Stash paths, without overwriting:
+// how a subtitle left behind by an earlier run is brought to its video.
+func (mv *Mover) MoveOne(ctx context.Context, src, dst string) (Result, error) {
 	if mv == nil {
-		return false, nil
+		return Result{}, nil
 	}
-	dirLocal, err := mv.mp.ToLocal(pathmap.Dir(video))
+	srcLocal, err := mv.mp.ToLocal(src)
 	if err != nil {
-		return false, err
+		return Result{}, err
 	}
-	entries, err := mv.fs.ReadDir(ctx, dirLocal)
+	dstLocal, err := mv.mp.ToLocal(dst)
 	if err != nil {
-		return false, namingDir(err, dirLocal)
+		return Result{}, err
 	}
-	return len(entries) == 0, nil
+	return mv.Apply(ctx, []PlannedMove{{SrcStash: src, DstStash: dst, SrcLocal: srcLocal, DstLocal: dstLocal}}), nil
 }
