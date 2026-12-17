@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -405,8 +406,23 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	if reason == "" {
 		reason = p.collectLeftovers(ctx, g, keeper, gone, rows, &pg)
 	}
+	// Losers already gone (deleted by hand, or a merge Stash finished) are
+	// accounted for on every prune, not only when all are: their lengths are
+	// what the keeper is held to, and one living on holds the group.
+	var goneDurations []float64
+	if reason == "" && len(gone) > 0 {
+		var err error
+		if goneDurations, reason, err = p.goneFiles(ctx, g, gone); err != nil {
+			reason = err.Error()
+		}
+	}
 	if reason == "" {
 		others := map[string]float64{}
+		if len(pg.Losers) > 0 {
+			for i, d := range goneDurations {
+				others[fmt.Sprintf("a copy already gone (%d)", i+1)] = d
+			}
+		}
 		for _, lo := range pg.Losers {
 			others["scene "+lo.SceneID] = lo.Duration
 		}
@@ -432,17 +448,9 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 			pg.Skipped, pg.Reason = true, "nothing left to reclaim — the losers are already gone"
 			return pg
 		}
-		durations, reason, err := p.goneFiles(ctx, g, gone)
-		if err != nil || reason != "" {
-			pg.Skipped, pg.Reason = true, reason
-			if err != nil {
-				pg.Reason = err.Error()
-			}
-			return pg
-		}
 		pg.Settled = "the losers were already gone (merged earlier, or by hand); nothing to delete, the group is settled"
 		if p.opts.Commit {
-			err := p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, gone, p.runID)
+			err := p.recordMerged(ctx, g, goneDurations, gone)
 			if err == nil {
 				err = p.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, ledger.VerdictReclaimed, p.runID)
 			}
@@ -458,15 +466,15 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 	if p.opts.Commit {
 		// Before the merge: once it is sent the losers cannot be read back,
 		// and the keeper stays held to the longest copy it absorbs.
-		var durations []float64
-		var merged []string
+		durations := slices.Clone(goneDurations)
+		merged := slices.Clone(gone)
 		for _, lo := range append(slices.Clone(pg.Losers), pg.Leftovers...) {
 			durations = append(durations, lo.Duration)
 			if lo.SceneID != "" {
 				merged = append(merged, lo.SceneID)
 			}
 		}
-		if err := p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, merged, p.runID); err != nil {
+		if err := p.recordMerged(ctx, g, durations, merged); err != nil {
 			pg.Errs = append(pg.Errs, err.Error())
 			return pg
 		}
@@ -556,8 +564,8 @@ func (p *pruner) collectLosers(ctx context.Context, g ledger.Group, rows []ledge
 			strings.Join(unfinished, ", "), g.Signature)
 	}
 	if len(pg.Rescued) > 0 {
-		return nil, fmt.Sprintf("rescued: scene(s) %s no longer carry %s",
-			strings.Join(pg.Rescued, ", "), p.opts.Tag)
+		return nil, fmt.Sprintf("rescued: scene(s) %s no longer carry %s — nothing is deleted; `custodian undo %s` releases the group",
+			strings.Join(pg.Rescued, ", "), p.opts.Tag, g.Signature)
 	}
 	return gone, ""
 }
@@ -968,7 +976,9 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 				"`custodian undo %s` releases the group", id, g.Signature), nil
 		}
 		for _, f := range files {
-			if other, path, err := p.l.FileLivesOn(ctx, f.FileID, id); err != nil || other != "" {
+			// On the keeper it is a leftover of an earlier merge, which this
+			// prune deletes, not a copy living on.
+			if other, path, err := p.l.FileLivesOn(ctx, f.FileID, id); err != nil || (other != "" && other != g.Keeper) {
 				if err != nil {
 					return nil, "", err
 				}
@@ -984,7 +994,7 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 			for _, sc := range scenes {
 				for _, sf := range sc.Files {
 					// Another file now at that path is not this one.
-					if sf.Path == f.Path && sf.ID == f.FileID {
+					if sf.Path == f.Path && sf.ID == f.FileID && sc.ID != g.Keeper {
 						return nil, livesOnReason(id, f.Path, sc.ID, g.Signature), nil
 					}
 				}
@@ -999,4 +1009,22 @@ func (p *pruner) goneFiles(ctx context.Context, g ledger.Group, gone []string) (
 func livesOnReason(loser, path, scene, signature string) string {
 	return fmt.Sprintf("scene %s is gone, but its file %s lives on under scene %s — nothing is settled or deleted; "+
 		"delete that file in Stash and prune again, or `custodian undo %s` to release the group and keep it", loser, path, scene, signature)
+}
+
+// recordMerged holds the keeper to the copies it absorbs. Where runtimes on
+// file vouched for the keeper, a longer copy is held at the longest runtime:
+// the runtimes leave with the merged scenes, and a copy's extra over them
+// (credits, padding) must not later outweigh the keeper's own wholeness.
+func (p *pruner) recordMerged(ctx context.Context, g ledger.Group, durations []float64, merged []string) error {
+	runtimes, _, _, err := p.l.Wholeness(ctx, g.SceneIDs)
+	if err != nil {
+		return err
+	}
+	if len(runtimes) > 0 {
+		longest := slices.Max(runtimes)
+		for i, d := range durations {
+			durations[i] = math.Min(d, longest)
+		}
+	}
+	return p.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, merged, p.runID)
 }

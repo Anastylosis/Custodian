@@ -550,6 +550,11 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 			gr.Errs = append(gr.Errs, err.Error())
 			return gr
 		}
+		// What that apply quarantined is undone: a later apply records its own.
+		if err := u.l.ForgetApplied(context.WithoutCancel(ctx), g.Signature); err != nil {
+			gr.Errs = append(gr.Errs, err.Error())
+			return gr
+		}
 	}
 	gr.Done = true
 	return gr
@@ -1275,5 +1280,30 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 			}
 		}
 	}
-	lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined")
+	// Its files are gone too (deleted from quarantine by hand): nothing to
+	// bring back. The keeper stays held to the copy, and the group is released.
+	known := mine
+	if len(known) == 0 {
+		last, err := u.l.LastFiles(ctx, []string{sceneID})
+		if err != nil {
+			lr.Errs = append(lr.Errs, err.Error())
+			return
+		}
+		known = last[sceneID]
+	}
+	var durations []float64
+	for _, f := range known {
+		durations = append(durations, f.Duration)
+	}
+	if len(durations) == 0 {
+		lr.Errs = append(lr.Errs, "scene is gone from Stash since it was quarantined, and its length was never seen")
+		return
+	}
+	if u.opts.Commit && g.Keeper != "" {
+		if err := u.l.RecordMerged(context.WithoutCancel(ctx), g.Keeper, durations, nil, u.runID); err != nil {
+			lr.Errs = append(lr.Errs, err.Error())
+			return
+		}
+	}
+	lr.Notes = append(lr.Notes, "scene is gone from Stash with its file; nothing to bring back — the keeper stays held to its length")
 }

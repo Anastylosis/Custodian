@@ -265,7 +265,7 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 			return Choice{Steps: []Step{{
 				Rule: "cut", Outcome: "no keeper",
 				Detail: fmt.Sprintf("every copy outside quarantine (%s) was found shorter than a runtime on file or another copy — "+
-					"`custodian groups complete <id>` if one is whole, or bring a longer copy out of quarantine, sync and plan again", strings.Join(cut, ", ")),
+					"`custodian canon` to fetch a runtime, `custodian groups complete <id>` if one is whole, or bring a longer copy out of quarantine, sync and plan again", strings.Join(cut, ", ")),
 			}}}
 		}
 		cutStep = &Step{Rule: "cut", Outcome: "excluded: " + strings.Join(cut, ", "),

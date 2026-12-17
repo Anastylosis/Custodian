@@ -513,3 +513,11 @@ func (l *Ledger) FileLivesOn(ctx context.Context, fileID, sceneID string) (strin
 	}
 	return scene, path, err
 }
+
+// ForgetApplied drops a group's applied_file rows once undo has reversed it.
+func (l *Ledger) ForgetApplied(ctx context.Context, signature string) error {
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM applied_file WHERE signature = ?`, signature); err != nil {
+		return fmt.Errorf("ledger: clearing files applied for %s: %w", signature, err)
+	}
+	return nil
+}

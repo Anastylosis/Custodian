@@ -456,7 +456,9 @@ and `prune` against every copy as Stash has it now:
 - With no runtime on file, or when `groups complete` lifted a copy's runtime
   check, it must not be shorter than another copy at the trimmed line. That
   includes the longest copy `prune` already merged into any of the group's
-  scenes, so a copy deleted in an earlier group still counts.
+  scenes, so a copy deleted in an earlier group still counts. Where runtimes
+  on file vouched for the keeper, that length is held at the longest
+  runtime: a copy's extra credits do not outweigh the keeper later.
   `groups complete` does not lift this.
 - A keeper with no duration is never kept. While copies are being compared,
   a copy with no duration holds the group until Stash probes it.
@@ -469,7 +471,9 @@ decided by another unsettled one — applied, or planned under another
 quarantines a scene only when it is not the keeper of another unsettled
 group, so groups sharing one scene are applied one at a time. When `prune`
 finds every loser already gone (a delete Stash finished though the client
-gave up, or a merge done by hand) it settles the group, sending nothing —
+gave up, or a merge done by hand) it settles the group, sending nothing — a
+loser gone while others remain is accounted for the same way before the rest
+are merged —
 but only when every file `apply` quarantined for it is gone from Stash too; a
 loser file Stash re-homed under another scene is named and the group held. `plan` refuses
 `--verdict quarantined` and `reclaimed`, and leaves such groups alone under
