@@ -154,7 +154,11 @@ type Stash struct {
 
 // Cove is the server to use instead of Stash: a non-empty URL selects it.
 type Cove struct {
-	URL         string        `yaml:"url"`
+	URL string `yaml:"url"`
+	// Username and PasswordEnv log in for a session: Cove answers a session
+	// in about a millisecond and an API token in about 220.
+	Username    string        `yaml:"username"`
+	PasswordEnv string        `yaml:"password_env"`
 	APITokenEnv string        `yaml:"api_token_env"`
 	Timeout     time.Duration `yaml:"timeout"`
 }
@@ -271,6 +275,14 @@ func (c *Config) Server() (kind, url string) {
 		return "cove", strings.TrimRight(c.Cove.URL, "/")
 	}
 	return "stash", strings.TrimRight(c.Stash.URL, "/")
+}
+
+// CovePassword reads the password from the environment variable cove.password_env names.
+func (c *Config) CovePassword() string {
+	if c.Cove.PasswordEnv == "" {
+		return ""
+	}
+	return os.Getenv(c.Cove.PasswordEnv)
 }
 
 // CoveAPIToken reads the token from the environment variable cove.api_token_env names.

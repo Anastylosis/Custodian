@@ -25,7 +25,11 @@ stash:
 # section is then not used.
 cove:
   url: ""
-  # The API token is read from the environment variable named here.
+  # Log in with a user and a password read from the environment variable
+  # named here: much faster than an API token, which Cove checks slowly.
+  username: ""
+  password_env: COVE_PASSWORD
+  # Used only when no username is set.
   api_token_env: COVE_API_TOKEN
   timeout: 3m
 

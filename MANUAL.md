@@ -1167,7 +1167,9 @@ stash:
 
 cove:
   url: ""                        # set it to use Cove instead of Stash
-  api_token_env: COVE_API_TOKEN
+  username: ""                   # log in (fast); the password comes from
+  password_env: COVE_PASSWORD    #   this env var
+  api_token_env: COVE_API_TOKEN  # slow fallback when no username is set
 
 scan:
   phash_distance: 4              # used by the phash generator only
