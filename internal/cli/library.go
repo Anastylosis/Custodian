@@ -55,7 +55,7 @@ func localDirCandidate(p string) (string, bool) {
 func openLibraryFS(ctx context.Context, cfg *config.Config, client *stash.Client) (vfs.FS, func(), error) {
 	fs, cleanup, err := sidecar.OpenFS(ctx, cfg, sidecar.WithStash(client))
 	if errors.Is(err, sidecar.ErrAccessOff) {
-		return nil, cleanup, fmt.Errorf("%w, and this command has to reach the library's files — set it to auto, local or ssh", err)
+		return nil, cleanup, fmt.Errorf("%w, and this command has to reach the library's files — set it to auto, local, ssh or stash", err)
 	}
 	return fs, cleanup, err
 }
