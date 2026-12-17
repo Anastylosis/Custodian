@@ -379,6 +379,60 @@ func TestRejudgeResolvesStashIDConflict(t *testing.T) {
 	}
 }
 
+// A conflict a resolution lifted is settled again on every rejudge: the
+// resolution row survives an idle run, and a withdrawn identity rejects the
+// group and drops its keeper.
+func TestRejudgeSettlesALiftedConflictAgain(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	seedRejectedConflict(t, l, testEndpoint,
+		conflictCase{"101", "aaaa1111", 1672, "Some Title", "2022-09-24", 18, ""},
+		conflictCase{"102", "bbbb2222", 1672, "Some Title", "2024-10-05", 16, ""},
+		1672, 1672)
+	if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+		t.Fatalf("Rejudge: %v", err)
+	}
+	if err := l.SetChoice(ctx, "sig-conflict", "101", []string{"102"}, nil); err != nil {
+		t.Fatalf("SetChoice: %v", err)
+	}
+
+	sum, err := Rejudge(ctx, l, DefaultTrimmed)
+	if err != nil {
+		t.Fatalf("idle Rejudge: %v", err)
+	}
+	if sum.ToCertain+sum.Reverted != 0 {
+		t.Errorf("idle Rejudge moved something: %+v", sum)
+	}
+	g := onlyGroup(t, l)
+	if g.Verdict != Certain || g.Keeper != "101" || !hasEvidenceKind(&g, "stash_id_resolved") {
+		t.Fatalf("after idle Rejudge: verdict %s keeper %q evidence %+v, want certain, 101, resolution kept", g.Verdict, g.Keeper, g.Evidence)
+	}
+
+	if err := l.PutCanonical(ctx, ledger.Canonical{
+		SceneID: "102", Source: "stash-box", Origin: testEndpoint, Duration: 1672,
+		Title: "An Entirely Different Scene", ReleaseDate: "2024-10-05", Richness: 16,
+		MatchedBy: "stash_id", LookupKey: "bbbb2222",
+	}); err != nil {
+		t.Fatalf("PutCanonical: %v", err)
+	}
+	if _, err := Rejudge(ctx, l, DefaultTrimmed); err != nil {
+		t.Fatalf("Rejudge after withdrawal: %v", err)
+	}
+	g = onlyGroup(t, l)
+	if g.Verdict != Rejected || g.Keeper != "" {
+		t.Errorf("after withdrawal: verdict %s keeper %q, want rejected with no keeper", g.Verdict, g.Keeper)
+	}
+}
+
+func onlyGroup(t *testing.T, l *ledger.Ledger) ledger.Group {
+	t.Helper()
+	groups, err := l.Groups(context.Background(), ledger.GroupFilter{})
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("Groups = %+v, %v, want one", groups, err)
+	}
+	return groups[0]
+}
+
 // Two entries of one length, which is all a phash group's scenes ever are:
 // nothing the endpoint says ties them together, so its "two scenes" stands.
 func TestRejudgeLeavesAConflictRejectedOnRuntimeAgreementAlone(t *testing.T) {

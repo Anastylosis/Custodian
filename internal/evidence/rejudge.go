@@ -117,7 +117,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 			sum.Unjudged++
 			continue
 		case canonMissing, canonUnresolved, canonSingleScene:
-			if !derivedVerdict(g.Verdict) {
+			if !derivedVerdict(g.Verdict) && (base != Rejected || g.Verdict == Rejected) {
 				continue
 			}
 			newVerdict, reason, evs = revert(g.Verdict, g, base)
@@ -176,19 +176,26 @@ func derivedVerdict(v string) bool {
 // the group a duplicate. Any other group reads as `conflicted` — held for
 // review — because the certain/conflicted line depends on the tolerance that
 // scan was run with, which Rejudge does not know; the next scan redraws it.
+//
+// A `certain` carrying a stash_id_conflict is one a resolution lifted, so it
+// is settled again too.
 func scanVerdict(ctx context.Context, l *ledger.Ledger, g ledger.Group) (string, error) {
-	if !derivedVerdict(g.Verdict) {
+	if !derivedVerdict(g.Verdict) && g.Verdict != Certain {
 		return g.Verdict, nil
 	}
+	notRejected := Conflicted
+	if g.Verdict == Certain {
+		notRejected = Certain
+	}
 	if _, conflict := stashIDConflictReason(&g); !conflict {
-		return Conflicted, nil
+		return notRejected, nil
 	}
 	d, ok, err := l.GetDecision(ctx, g.Signature)
 	if err != nil {
 		return "", fmt.Errorf("evidence: rejudge: reading decision for %s: %w", g.Signature, err)
 	}
 	if ok && d.Kind == "duplicate" {
-		return Conflicted, nil
+		return notRejected, nil
 	}
 	return Rejected, nil
 }
