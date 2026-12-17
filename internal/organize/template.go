@@ -42,7 +42,8 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.Organiz
 		if v == "" {
 			return "", "missing required field: " + field
 		}
-		if sanitizedFieldEmpty(v, cfg.UnicodeNames) {
+		// Only a folder component can vanish and refile the scene a level up.
+		if strings.Contains(path.Dir(cfg.PathTemplate), "{"+field+"}") && sanitizedFieldEmpty(v, cfg.UnicodeNames) {
 			return "", "not fileable: " + field + " is empty after sanitising"
 		}
 	}
@@ -224,6 +225,10 @@ func sanitizePath(p string, unicodeNames bool) string {
 		}
 		return -1
 	}, p)
+	if unicodeNames {
+		// A stripped character between a letter and its mark leaves them apart.
+		p = norm.NFC.String(p)
+	}
 
 	// Collapse multiple spaces/dots/underscores left by stripping.
 	for strings.Contains(p, "  ") {
@@ -296,7 +301,7 @@ func truncatePath(fullPath string, sceneID string) string {
 		return fullPath
 	}
 
-	dir := path.Dir(fullPath)
+	dir := capComponents(path.Dir(fullPath))
 	ext := path.Ext(fullPath)
 	suffix := "_" + sceneID + ext
 
@@ -343,4 +348,24 @@ func heightToToken(h int) string {
 	default:
 		return "8k"
 	}
+}
+
+// maxComponentLen is the per-name limit of the filesystems a library sits on.
+const maxComponentLen = 255
+
+// capComponents shortens each folder name to maxComponentLen bytes, on a rune
+// boundary: a non-Latin studio or performer name can exceed it on its own.
+func capComponents(dir string) string {
+	parts := strings.Split(dir, "/")
+	for i, part := range parts {
+		if len(part) <= maxComponentLen {
+			continue
+		}
+		n := maxComponentLen
+		for n > 0 && !utf8.RuneStart(part[n]) {
+			n--
+		}
+		parts[i] = strings.TrimRight(part[:n], ". ")
+	}
+	return strings.Join(parts, "/")
 }

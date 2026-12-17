@@ -715,9 +715,10 @@ are skipped — they are about to leave the library.
 
 Scenes missing any of `organize.required_fields` (performer and date by
 default) are left where they are — and so is a scene where a required field
-is *present* but sanitises away to nothing (`not fileable: performer is
-empty after sanitising`), rather than filing it a level up in the tree with
-that folder component silently missing. A performer or studio name in a
+is *present*, names a folder in the template, and sanitises away to nothing
+(`not fileable: performer is empty after sanitising`), rather than filing it a
+level up in the tree with that folder component silently missing. A field
+used only in the filename is not refused for this. A performer or studio name in a
 non-Latin script is such a case by default; set `organize.unicode_names` to
 keep it (see [`organize`](#organize)). Characters illegal on Windows/SMB
 shares, and symbols such as emoji, are stripped either way.
@@ -1081,12 +1082,13 @@ Template variables, filled from the scene's metadata:
 Folder separators in the template create subdirectories. `space_char` applies
 to filename components, `folder_space_char` to folder names, so
 `Some Performer` can stay a readable folder while becoming
-`Some.Performer` in the filename. Paths are truncated with an `_{id}` suffix
-before they exceed filesystem limits.
+`Some.Performer` in the filename. A path over 240 bytes has its filename
+truncated with an `_{id}` suffix, and any folder name over 255 bytes is cut
+to fit, on a character boundary.
 
 Names keep printable ASCII only by default: `Zoë Bloom` files as `Zo Bloom`,
-and a required field with no ASCII left (`田中さくら`) is refused, not filed
-under `base_dir`. `unicode_names: true` keeps letters, digits and combining
+and a required folder field with no ASCII left (`田中さくら`) is refused, not
+filed under `base_dir`. `unicode_names: true` keeps letters, digits and combining
 marks in any script, normalised so one name always spells one way. Turning it
 on changes the target of every filed scene whose metadata has such a letter,
 so the next `custodian file` moves them: read its dry run first.

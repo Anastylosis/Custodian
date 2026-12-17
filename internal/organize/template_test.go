@@ -416,3 +416,37 @@ func TestTruncatePathKeepsValidUTF8(t *testing.T) {
 		}
 	}
 }
+
+// A required field that sanitises away is refused only where it is a folder:
+// in the filename alone it cannot refile the scene, and files as before.
+func TestComputeTargetPathRefusesAnEmptiedFieldOnlyAsAFolder(t *testing.T) {
+	cfg := defaultCfg()
+	cfg.PathTemplate = "{studio}/{date}_{performer}-{title}_{resolution}.{ext}"
+	cfg.RequiredFields = []string{"studio", "performer"}
+	sc := &stash.Scene{ID: "42", Title: "T", Date: "2024-01-01", Studio: &stash.Studio{Name: "Studio"},
+		Performers: []stash.Performer{{Name: "田中さくら"}}}
+	if _, reason := ComputeTargetPath(sc, &stash.File{Basename: "x.mp4", Height: 1080}, cfg); reason != "" {
+		t.Errorf("reason = %q, want a performer only in the filename not to refuse the scene", reason)
+	}
+}
+
+func TestComputeTargetPathRenormalisesAfterStripping(t *testing.T) {
+	target, _ := ComputeTargetPath(&stash.Scene{ID: "1", Title: "Cafe?\u0301", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "P"}}}, &stash.File{Basename: "x.mp4", Height: 1080}, unicodeCfg())
+	if !strings.Contains(target, "Caf\u00e9") {
+		t.Errorf("target = %q, want the letter and its mark composed", target)
+	}
+}
+
+func TestComputeTargetPathCapsALongFolderName(t *testing.T) {
+	cfg := unicodeCfg()
+	cfg.PathTemplate = "{studio}/{date}_{title}.{ext}"
+	cfg.RequiredFields = nil
+	target, _ := ComputeTargetPath(&stash.Scene{ID: "7", Title: "T", Date: "2024-01-01",
+		Studio: &stash.Studio{Name: strings.Repeat("花子", 60)}}, &stash.File{Basename: "x.mp4", Height: 1080}, cfg)
+	for _, part := range strings.Split(target, "/") {
+		if len(part) > 255 || !utf8.ValidString(part) {
+			t.Errorf("component %q is %d bytes, valid %v", part, len(part), utf8.ValidString(part))
+		}
+	}
+}
