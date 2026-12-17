@@ -9,7 +9,9 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
+	"os"
 
 	// Registers the "sqlite" driver; Open dials it by name.
 	_ "modernc.org/sqlite"
@@ -29,6 +31,9 @@ type Ledger struct {
 // Open opens (or creates) the ledger at path and applies the embedded
 // schema. Idempotent — calling Open twice on the same file is fine.
 func Open(path string) (*Ledger, error) {
+	if err := refuseForeign(path); err != nil {
+		return nil, err
+	}
 	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -55,6 +60,33 @@ func (l *Ledger) Close() error {
 // production code should use the typed methods on Ledger.
 func (l *Ledger) DB() *sql.DB {
 	return l.db
+}
+
+// ErrNotALedger refuses a database that holds tables but not a ledger's.
+var ErrNotALedger = errors.New("ledger: this is not a custodian ledger (it has tables, none of them a ledger's) — nothing was changed; check --ledger")
+
+// refuseForeign reads an existing file, with no pragmas, before the WAL pragma or
+// schema.sql can touch it: one with tables but none of a ledger's is someone
+// else's database, such as the pre-rebuild custodian.sqlite.
+func refuseForeign(path string) error {
+	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
+		return nil
+	}
+	db, err := sql.Open("sqlite", path) // no pragmas: a read changes nothing
+	if err != nil {
+		return fmt.Errorf("ledger: opening sqlite at %s: %w", path, err)
+	}
+	defer func() { _ = db.Close() }()
+	var tables, ours int
+	if err := db.QueryRow(
+		`SELECT COUNT(*), COUNT(*) FILTER (WHERE name IN ('scene', 'candidate_group'))
+		 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&tables, &ours); err != nil {
+		return fmt.Errorf("ledger: reading the tables of %s: %w", path, err)
+	}
+	if tables > 0 && ours == 0 {
+		return fmt.Errorf("%w: %s", ErrNotALedger, path)
+	}
+	return nil
 }
 
 // applySchema runs the embedded schema.sql, which is always the latest
