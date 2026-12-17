@@ -429,7 +429,9 @@ and `prune` refuse a stored keeper that has been marked since. `scan`,
 against each runtime on file for its scene, however far the group itself
 could be judged, always at the default trimmed line — and, in a group `plan`
 can act on (`certain`, `partial`, quarantined), against every other copy's
-runtimes too, so a copy with no runtime of its own is still measured. Dry runs
+runtimes too, so a copy with no runtime of its own is still measured. Such a
+mark is only lifted by the copy whose runtime made it, never by the marked
+copy's own answer. Dry runs
 do this as well: it writes the marks to the ledger, nothing to Stash. Each answer marks for itself: a file short
 of a stash-box entry stays marked until that entry, answering again, shows it
 complete — never because the entry went away, because another source is more
@@ -439,7 +441,7 @@ endpoint and are never lifted automatically. `status` counts the marks, and
 those whose answer is no longer on file; if you have checked such a file and
 the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
 mark and keeps it off that file. It needs the file's oshash, so it cannot cover
-a later file.
+a later file; `--undo` withdraws it.
 
 Read-only against Stash: `rejudge` only reads and writes the ledger.
 

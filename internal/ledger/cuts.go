@@ -21,7 +21,9 @@ const cutKeysSQL = `scene_id = ?1 AND file_key IN (` + primaryKeySQL + `, 'scene
 // CutMark is the answer a scene's file was found shorter than.
 type CutMark struct {
 	Source, Origin, Detail string
-	Canon                  float64
+	// Accuser is the scene whose answer it was; '' for a carried-over mark.
+	Accuser string
+	Canon   float64
 }
 
 // MarkCut records that sceneID's primary file fell short of the given answer.
@@ -31,11 +33,11 @@ func (l *Ledger) MarkCut(ctx context.Context, sceneID string, m CutMark, runID i
 	if ok, err := l.markedComplete(ctx, sceneID); err != nil || ok {
 		return err
 	}
-	_, err := l.db.ExecContext(ctx, `INSERT INTO cut_suspect(file_key, scene_id, source, origin, canon, detail, run_id)
-		VALUES(`+primaryKeySQL+`, ?1, ?2, ?3, ?4, ?5, ?6)
-		ON CONFLICT(file_key, scene_id, source, origin) DO UPDATE SET
+	_, err := l.db.ExecContext(ctx, `INSERT INTO cut_suspect(file_key, scene_id, source, origin, accuser, canon, detail, run_id)
+		VALUES(`+primaryKeySQL+`, ?1, ?2, ?3, ?7, ?4, ?5, ?6)
+		ON CONFLICT(file_key, scene_id, source, origin, accuser) DO UPDATE SET
 		  canon = excluded.canon, detail = excluded.detail, run_id = excluded.run_id`,
-		sceneID, m.Source, m.Origin, m.Canon, m.Detail, nullableRun(runID))
+		sceneID, m.Source, m.Origin, m.Canon, m.Detail, nullableRun(runID), m.Accuser)
 	if err != nil {
 		return fmt.Errorf("ledger: marking scene %s a cut: %w", sceneID, err)
 	}
@@ -56,10 +58,14 @@ func (l *Ledger) CutMarkOf(ctx context.Context, sceneID string) (CutMark, bool, 
 	return m, true, nil
 }
 
-// ClearCutFrom lifts the row one answer (source, origin) put on sceneID's file.
-func (l *Ledger) ClearCutFrom(ctx context.Context, sceneID, source, origin string) error {
-	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL+` AND source = ?2 AND origin = ?3`,
-		sceneID, source, origin); err != nil {
+// ClearCutFrom lifts the row one answer — accuser's (source, origin) — put on
+// sceneID's file.
+func (l *Ledger) ClearCutFrom(ctx context.Context, sceneID, source, origin, accuser string) error {
+	if accuser == "" {
+		return nil
+	}
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL+` AND source = ?2 AND origin = ?3 AND accuser = ?4`,
+		sceneID, source, origin, accuser); err != nil {
 		return fmt.Errorf("ledger: clearing the cut mark on scene %s: %w", sceneID, err)
 	}
 	return nil
@@ -105,6 +111,16 @@ func (l *Ledger) MarkComplete(ctx context.Context, sceneID, reason, decidedAt st
 	return l.ClearCut(ctx, sceneID)
 }
 
+// UnmarkComplete withdraws the operator's word on sceneID's current file; the
+// next judgement may mark it again.
+func (l *Ledger) UnmarkComplete(ctx context.Context, sceneID string) error {
+	key, err := l.completeKey(ctx, sceneID)
+	if err != nil {
+		return err
+	}
+	return l.DeleteDecision(ctx, key)
+}
+
 func (l *Ledger) markedComplete(ctx context.Context, sceneID string) (bool, error) {
 	key, err := l.completeKey(ctx, sceneID)
 	if err != nil {
@@ -140,8 +156,9 @@ func (l *Ledger) seedCuts(ctx context.Context) error {
 		return fmt.Errorf("ledger: reading stored judgements: %w", err)
 	}
 	type seed struct {
-		id string
-		m  CutMark
+		id     string
+		m      CutMark
+		actual float64
 	}
 	var seeds []seed
 	for rows.Next() {
@@ -156,15 +173,26 @@ func (l *Ledger) seedCuts(ctx context.Context) error {
 			continue
 		}
 		m := CutMark{Source: parts[1], Detail: "found shorter before this ledger was upgraded: " + parts[2]}
-		if _, after, ok := strings.Cut(parts[2], " vs "); ok {
+		before, after, ok := strings.Cut(parts[2], " vs ")
+		if ok {
 			if c, err := strconv.ParseFloat(strings.TrimSuffix(strings.Fields(after)[0], "s"), 64); err == nil {
 				m.Canon = c
 			}
 		}
-		seeds = append(seeds, seed{parts[0], m})
+		actual, _ := strconv.ParseFloat(strings.TrimSuffix(strings.Fields(before + " ")[0], "s"), 64)
+		seeds = append(seeds, seed{parts[0], m, actual})
 	}
 	_ = rows.Close()
 	for _, s := range seeds {
+		// The judgement measured a file; a scene whose file has since changed
+		// length holds another one, judged afresh.
+		files, err := l.PrimaryFiles(ctx, []string{s.id})
+		if err != nil {
+			return err
+		}
+		if f, ok := files[s.id]; ok && s.actual > 0 && f.Duration > 0 && (f.Duration < s.actual-1 || f.Duration > s.actual+1) {
+			continue
+		}
 		if err := l.MarkCut(ctx, s.id, s.m, 0); err != nil {
 			return err
 		}
@@ -201,37 +229,55 @@ func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
-// rebuildCutTable replaces a cut_suspect table of an earlier shape — keyed
-// without source and origin — with the current one, reporting whether it did.
-func (l *Ledger) rebuildCutTable(ctx context.Context) (bool, error) {
+// rebuildCutTable brings a cut_suspect table of an earlier shape to the
+// current one in one transaction, keeping every mark it held as a carried-over
+// mark (no source, origin or accuser), which no answer lifts.
+func (l *Ledger) rebuildCutTable(ctx context.Context) error {
+	cols := map[string]bool{}
+	pk := 0
 	rows, err := l.db.QueryContext(ctx, `PRAGMA table_info(cut_suspect)`)
 	if err != nil {
-		return false, fmt.Errorf("ledger: reading cut_suspect: %w", err)
+		return fmt.Errorf("ledger: reading cut_suspect: %w", err)
 	}
-	pk := 0
-	hasOrigin := false
 	for rows.Next() {
 		var cid, notnull, pkPos int
 		var name, typ string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pkPos); err != nil {
 			_ = rows.Close()
-			return false, err
+			return err
 		}
+		cols[name] = true
 		if pkPos > 0 {
 			pk++
 		}
-		hasOrigin = hasOrigin || name == "origin"
 	}
 	_ = rows.Close()
-	if pk == 4 && hasOrigin {
-		return false, nil
+	if pk == 5 && cols["accuser"] {
+		return nil
 	}
-	if _, err := l.db.ExecContext(ctx, `DROP TABLE cut_suspect`); err != nil {
-		return false, fmt.Errorf("ledger: replacing cut_suspect: %w", err)
+	detail := "'carried over from an earlier build'"
+	if cols["detail"] {
+		detail = "detail"
 	}
-	if _, err := l.db.ExecContext(ctx, schemaSQL); err != nil {
-		return false, fmt.Errorf("ledger: recreating cut_suspect: %w", err)
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return true, nil
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`CREATE TABLE cut_suspect_new (
+		  file_key TEXT NOT NULL, scene_id TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+		  origin TEXT NOT NULL DEFAULT '', accuser TEXT NOT NULL DEFAULT '', canon REAL NOT NULL DEFAULT 0,
+		  detail TEXT NOT NULL DEFAULT '', run_id INTEGER,
+		  PRIMARY KEY (file_key, scene_id, source, origin, accuser))`,
+		`INSERT OR IGNORE INTO cut_suspect_new(file_key, scene_id, detail) SELECT file_key, scene_id, ` + detail + ` FROM cut_suspect`,
+		`DROP TABLE cut_suspect`,
+		`ALTER TABLE cut_suspect_new RENAME TO cut_suspect`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("ledger: rebuilding cut_suspect: %w", err)
+		}
+	}
+	return tx.Commit()
 }

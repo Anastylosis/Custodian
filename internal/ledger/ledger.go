@@ -148,15 +148,14 @@ func (l *Ledger) applySchema(ctx context.Context) error {
 	}
 
 	if current < 11 {
-		// Builds before this one stamped v10 with other cut_suspect shapes.
-		rebuilt, err := l.rebuildCutTable(ctx)
-		if err != nil {
+		// Builds before this one stamped v10 with other cut_suspect shapes,
+		// and may have lifted marks this one keeps: rebuild, then seed again
+		// (seeding is idempotent, so an interrupted upgrade just repeats it).
+		if err := l.rebuildCutTable(ctx); err != nil {
 			return err
 		}
-		if current < 10 || rebuilt {
-			if err := l.seedCuts(ctx); err != nil {
-				return err
-			}
+		if err := l.seedCuts(ctx); err != nil {
+			return err
 		}
 	}
 

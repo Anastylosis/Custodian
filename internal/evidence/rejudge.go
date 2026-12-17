@@ -815,9 +815,9 @@ func MarkScenes(ctx context.Context, l *ledger.Ledger, runID int64) error {
 		for _, c := range canons[id] {
 			switch classify(f.Duration, c.Duration, DefaultTrimmed) {
 			case classShorter:
-				err = markFrom(ctx, l, id, f.Duration, c, "", runID)
+				err = markFrom(ctx, l, id, f.Duration, c, id, runID)
 			case classMatch:
-				err = l.ClearCutFrom(ctx, id, c.Source, c.Origin)
+				err = l.ClearCutFrom(ctx, id, c.Source, c.Origin, id)
 			}
 			if err != nil {
 				return fmt.Errorf("evidence: %w", err)
@@ -849,10 +849,16 @@ func markAcrossGroups(ctx context.Context, l *ledger.Ledger, canons map[string][
 						continue
 					}
 					for _, c := range canons[other] {
-						if classify(f.Duration, c.Duration, DefaultTrimmed) == classShorter {
-							if err := markFrom(ctx, l, id, f.Duration, c, " of scene "+other, runID); err != nil {
-								return fmt.Errorf("evidence: %w", err)
-							}
+						var err error
+						switch classify(f.Duration, c.Duration, DefaultTrimmed) {
+						case classShorter:
+							err = markFrom(ctx, l, id, f.Duration, c, other, runID)
+						case classMatch:
+							// Only the answer that accused can acquit.
+							err = l.ClearCutFrom(ctx, id, c.Source, c.Origin, other)
+						}
+						if err != nil {
+							return fmt.Errorf("evidence: %w", err)
 						}
 					}
 				}
@@ -862,8 +868,12 @@ func markAcrossGroups(ctx context.Context, l *ledger.Ledger, canons map[string][
 	return nil
 }
 
-func markFrom(ctx context.Context, l *ledger.Ledger, id string, actual float64, c ledger.Canonical, whose string, runID int64) error {
-	return l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Canon: c.Duration,
+func markFrom(ctx context.Context, l *ledger.Ledger, id string, actual float64, c ledger.Canonical, accuser string, runID int64) error {
+	whose := ""
+	if accuser != id {
+		whose = " of scene " + accuser
+	}
+	return l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Accuser: accuser, Canon: c.Duration,
 		Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s%s)", actual, c.Duration, orUnknown(c.Source), whose)}, runID)
 }
 

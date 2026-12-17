@@ -388,7 +388,10 @@ func shortSignature(sig string) string {
 	return string(r[:n]) + "…"
 }
 
-var flagCompleteReason string
+var (
+	flagCompleteReason string
+	flagCompleteUndo   bool
+)
 
 func newCompleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -403,6 +406,7 @@ afresh.`,
 		RunE: runComplete,
 	}
 	cmd.Flags().StringVar(&flagCompleteReason, "reason", "", "why, recorded with the decision")
+	cmd.Flags().BoolVar(&flagCompleteUndo, "undo", false, "withdraw an earlier complete on this file; the next scan or rejudge may mark it again")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
@@ -413,6 +417,13 @@ func runComplete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer cleanup()
+	if flagCompleteUndo {
+		if err := l.UnmarkComplete(context.Background(), args[0]); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "scene %s's file no longer recorded complete — run `custodian rejudge`\n", args[0])
+		return nil
+	}
 	reason := flagCompleteReason
 	if reason == "" {
 		reason = "checked by the operator"
