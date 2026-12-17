@@ -2,46 +2,64 @@ package fsplugin
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 )
 
-// tempPattern names the plugin's own scratch files. The extension is one Stash
+// Every name below is relative to an *os.Root opened on a library root, so the
+// kernel refuses any path that leaves it at the moment of use, not only when
+// confine checked it.
+
+// tempPrefix names the plugin's own scratch files. The extension is one Stash
 // does not read as a caption, so a scan running mid-operation indexes nothing.
-const tempPattern = ".custodian-fs-*.tmp"
+const tempPrefix, tempSuffix = ".custodian-fs-", ".tmp"
+
+// createTemp claims a fresh temporary name in dir.
+func createTemp(r *os.Root, dir string) (*os.File, string, error) {
+	for range 16 {
+		name := filepath.Join(dir, fmt.Sprintf("%s%016x%s", tempPrefix, rand.Uint64(), tempSuffix))
+		f, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, name, err
+	}
+	return nil, "", errors.New("no free temporary name")
+}
 
 // writeTemp writes body to a fresh temporary file in dir and syncs it, so the
 // bytes are on disk before the name anyone looks for exists.
-func writeTemp(dir string, body []byte) (string, error) {
-	f, err := os.CreateTemp(dir, tempPattern)
+func writeTemp(r *os.Root, dir string, body []byte) (string, error) {
+	f, name, err := createTemp(r, dir)
 	if err != nil {
 		return "", err
 	}
-	name := f.Name()
 	if _, err := f.Write(body); err != nil {
 		_ = f.Close()
-		_ = os.Remove(name)
+		_ = r.Remove(name)
 		return "", err
 	}
-	return name, syncClose(f, name)
+	return name, syncClose(r, f, name)
 }
 
 // syncClose flushes and closes a temporary, removing it when either fails.
-func syncClose(f *os.File, name string) error {
-	// CreateTemp makes files 0600. A library is routinely read by more than
-	// the account Stash runs as (a media server, an SMB export), so the file
-	// gets the mode the local backend would have given it. Best effort: a
+func syncClose(r *os.Root, f *os.File, name string) error {
+	// A library is routinely read by more than the account Stash runs as (a
+	// media server, an SMB export), so the file gets the mode the local
+	// backend would have given it, whatever the umask. Best effort: a
 	// filesystem without modes is not a reason to fail a move.
 	_ = f.Chmod(0o644)
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		_ = os.Remove(name)
+		_ = r.Remove(name)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
+		_ = r.Remove(name)
 		return err
 	}
 	return nil
@@ -52,71 +70,78 @@ func syncClose(f *os.File, name string) error {
 // caller's to remove.
 //
 // A hard link is the primitive because it is the portable operation that
-// refuses an occupied name atomically — os.Rename silently replaces on POSIX,
+// refuses an occupied name atomically — a rename silently replaces on POSIX,
 // and a stat followed by a rename leaves a window for the very overwrite this
 // exists to prevent. Filesystems without hard links (exFAT, some NAS overlay
 // and FUSE mounts) are real in this audience, so there the stat-then-rename is
 // accepted as the fallback: it is what the local and SSH backends have always
 // done, and unlike claiming the name with O_EXCL and copying into it, it can
 // never leave a truncated subtitle sitting under the real name.
-func (h *Handler) placeNoReplace(tmp, dst string) error {
-	err := h.link(tmp, dst)
+func (h *Handler) placeNoReplace(r *os.Root, tmp, dst string) error {
+	err := h.link(r, tmp, dst)
 	if err == nil {
 		// The content is in place under both names. A leftover temporary is
 		// litter, not a failure of the operation.
-		_ = os.Remove(tmp)
+		_ = r.Remove(tmp)
 		return nil
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return fail(CodeExists, "%q already exists", dst)
 	}
-	if _, serr := os.Lstat(dst); serr == nil {
+	if _, serr := r.Lstat(dst); serr == nil {
 		return fail(CodeExists, "%q already exists", dst)
 	} else if !errors.Is(serr, fs.ErrNotExist) {
 		return ioFail(serr, "stat %q", dst)
 	}
-	if rerr := os.Rename(tmp, dst); rerr != nil {
+	if rerr := r.Rename(tmp, dst); rerr != nil {
 		return ioFail(rerr, "place %q", dst)
 	}
 	return nil
 }
 
-// moveNoReplace moves src to dst without overwriting.
+// moveNoReplace moves src (under sr) to dst (under dr) without overwriting.
 //
-// Same filesystem: link the new name, then drop the old one. Anything else —
-// a library spanning mounts, or a filesystem with no links — goes through a
-// verified copy onto a temporary beside dst, which is then placed the same
-// no-overwrite way. The source is removed last, and only once the destination
-// is whole, so the worst an interruption leaves behind is a duplicate.
-func (h *Handler) moveNoReplace(src, dst string) error {
-	err := h.link(src, dst)
-	if err == nil {
-		if rerr := os.Remove(src); rerr != nil {
-			return ioFail(rerr, "moved to %q but could not remove original %q", dst, src)
+// Same root: link the new name, then drop the old one. Anything else — two
+// roots, a library spanning mounts, or a filesystem with no links — goes
+// through a verified copy onto a temporary beside dst, which is then placed
+// the same no-overwrite way. The source is removed last, and only once the
+// destination is whole, so the worst an interruption leaves behind is a
+// duplicate.
+func (h *Handler) moveNoReplace(sr *os.Root, src string, dr *os.Root, dst string) error {
+	if sr == dr {
+		err := h.link(sr, src, dst)
+		if err == nil {
+			if rerr := sr.Remove(src); rerr != nil {
+				return ioFail(rerr, "moved to %q but could not remove original %q", dst, src)
+			}
+			return nil
 		}
-		return nil
-	}
-	if errors.Is(err, fs.ErrExist) {
-		return fail(CodeExists, "rename: %q already exists", dst)
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, serr := os.Lstat(src); errors.Is(serr, fs.ErrNotExist) {
-			return fail(CodeNotExist, "rename: %q does not exist", src)
+		if errors.Is(err, fs.ErrExist) {
+			return fail(CodeExists, "rename: %q already exists", dst)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, serr := sr.Lstat(src); errors.Is(serr, fs.ErrNotExist) {
+				return fail(CodeNotExist, "rename: %q does not exist", src)
+			}
 		}
 	}
 
-	tmp, err := copyToTemp(src, filepath.Dir(dst))
+	tmp, err := copyToTemp(sr, src, dr, filepath.Dir(dst))
 	if err != nil {
+		var oe *opError
+		if errors.As(err, &oe) {
+			return err
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return fail(CodeNotExist, "rename: %q does not exist", src)
 		}
 		return ioFail(err, "copy %q", src)
 	}
-	if err := h.placeNoReplace(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	if err := h.placeNoReplace(dr, tmp, dst); err != nil {
+		_ = dr.Remove(tmp)
 		return err
 	}
-	if err := os.Remove(src); err != nil {
+	if err := sr.Remove(src); err != nil {
 		return ioFail(err, "copied to %q but could not remove original %q", dst, src)
 	}
 	return nil
@@ -124,8 +149,8 @@ func (h *Handler) moveNoReplace(src, dst string) error {
 
 // copyToTemp copies src onto a synced temporary in dir and verifies the byte
 // count against the source, returning the temporary's name.
-func copyToTemp(src, dir string) (string, error) {
-	in, err := os.Open(src)
+func copyToTemp(sr *os.Root, src string, dr *os.Root, dir string) (string, error) {
+	in, err := sr.Open(src)
 	if err != nil {
 		return "", err
 	}
@@ -134,31 +159,33 @@ func copyToTemp(src, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if !want.Mode().IsRegular() {
+		return "", fail(CodeForbidden, "rename: %q is not a regular file", src)
+	}
 
-	out, err := os.CreateTemp(dir, tempPattern)
+	out, name, err := createTemp(dr, dir)
 	if err != nil {
 		return "", err
 	}
-	name := out.Name()
 	n, err := io.Copy(out, in)
 	if err != nil {
 		_ = out.Close()
-		_ = os.Remove(name)
+		_ = dr.Remove(name)
 		return "", err
 	}
-	if err := syncClose(out, name); err != nil {
+	if err := syncClose(dr, out, name); err != nil {
 		return "", err
 	}
 	// Verified against what landed on disk, not against what io.Copy says it
 	// wrote: a short copy that reported success is the case worth catching
 	// before the original is deleted.
-	got, err := os.Stat(name)
+	got, err := dr.Stat(name)
 	if err != nil {
-		_ = os.Remove(name)
+		_ = dr.Remove(name)
 		return "", err
 	}
 	if n != want.Size() || got.Size() != want.Size() {
-		_ = os.Remove(name)
+		_ = dr.Remove(name)
 		return "", errors.New("short copy: the temporary does not match the source's size")
 	}
 	return name, nil

@@ -39,6 +39,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // Version is the plugin's release version, reported by the version operation
@@ -136,9 +137,12 @@ func ioFail(err error, format string, args ...any) error {
 type Handler struct {
 	roots RootProvider
 	exts  map[string]bool
-	// link is os.Link, replaceable so tests can stand in for a filesystem
+	// link is (*os.Root).Link, replaceable so tests can stand in for a filesystem
 	// without hard links or a rename across devices.
-	link func(oldname, newname string) error
+	link func(r *os.Root, oldname, newname string) error
+	// afterConfine runs once a path has passed its checks: tests swap a link
+	// in there, where a real attacker would race.
+	afterConfine func()
 
 	rootsOnce sync.Once
 	rootList  []string
@@ -153,7 +157,7 @@ func NewHandler(roots RootProvider) *Handler {
 	for _, e := range Extensions {
 		exts[strings.ToLower(e)] = true
 	}
-	return &Handler{roots: roots, exts: exts, link: os.Link}
+	return &Handler{roots: roots, exts: exts, link: (*os.Root).Link}
 }
 
 // Handle runs one operation and always answers with a Response.
@@ -233,7 +237,20 @@ func (h *Handler) readDir(ctx context.Context, p string) (Response, error) {
 	if !t.info.IsDir() {
 		return Response{}, fail(CodeBadRequest, "readdir %q: not a directory", p)
 	}
-	entries, err := os.ReadDir(t.real)
+	r, err := t.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = r.Close() }()
+	d, err := r.Open(t.rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Response{}, nil
+		}
+		return Response{}, ioFail(err, "readdir %q", p)
+	}
+	defer func() { _ = d.Close() }()
+	entries, err := d.ReadDir(-1)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Response{}, nil
@@ -270,7 +287,12 @@ func (h *Handler) mkdirAll(ctx context.Context, p string) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	if err := os.MkdirAll(t.real, 0o755); err != nil {
+	r, err := t.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = r.Close() }()
+	if err := r.MkdirAll(t.rel, 0o755); err != nil {
 		return Response{}, ioFail(err, "mkdirall %q", p)
 	}
 	return Response{}, nil
@@ -286,7 +308,12 @@ func (h *Handler) remove(ctx context.Context, p string) (Response, error) {
 	if t.info == nil {
 		return Response{}, nil
 	}
-	if err := os.Remove(t.real); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	r, err := t.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = r.Close() }()
+	if err := r.Remove(t.rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return Response{}, ioFail(err, "remove %q", p)
 	}
 	return Response{}, nil
@@ -309,10 +336,22 @@ func (h *Handler) rename(ctx context.Context, src, dst string) (Response, error)
 	if d.info != nil {
 		return Response{}, fail(CodeExists, "rename: %q already exists", dst)
 	}
-	if err := os.MkdirAll(filepath.Dir(d.real), 0o755); err != nil {
+	sr, err := s.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = sr.Close() }()
+	dr := sr
+	if d.rootDir != s.rootDir {
+		if dr, err = d.open(); err != nil {
+			return Response{}, err
+		}
+		defer func() { _ = dr.Close() }()
+	}
+	if err := dr.MkdirAll(filepath.Dir(d.rel), 0o755); err != nil {
 		return Response{}, ioFail(err, "mkdir for %q", dst)
 	}
-	if err := h.moveNoReplace(s.real, d.real); err != nil {
+	if err := h.moveNoReplace(sr, s.rel, dr, d.rel); err != nil {
 		return Response{}, err
 	}
 	return Response{}, nil
@@ -330,7 +369,13 @@ func (h *Handler) read(ctx context.Context, p string) (Response, error) {
 	if t.info.Size() > MaxContentBytes {
 		return Response{}, fail(CodeTooLarge, "read: %q is %d bytes, over the %d byte limit", p, t.info.Size(), MaxContentBytes)
 	}
-	f, err := os.Open(t.real)
+	r, err := t.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = r.Close() }()
+	// Non-blocking, so a FIFO swapped in cannot hang the plugin on open.
+	f, err := r.OpenFile(t.rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Response{}, fail(CodeNotExist, "read: %q does not exist", p)
@@ -338,6 +383,10 @@ func (h *Handler) read(ctx context.Context, p string) (Response, error) {
 		return Response{}, ioFail(err, "read %q", p)
 	}
 	defer func() { _ = f.Close() }()
+	// What was opened, not what was checked: it must be a file.
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return Response{}, fail(CodeForbidden, "path %q is not a regular file", p)
+	}
 	// The size above is a stat; the file may have grown since. Read one byte
 	// past the cap so that is caught rather than silently truncated.
 	body, err := io.ReadAll(io.LimitReader(f, MaxContentBytes+1))
@@ -383,30 +432,35 @@ func (h *Handler) write(ctx context.Context, p, content string) (Response, error
 	if err != nil {
 		return Response{}, err
 	}
-	partial := strings.HasSuffix(t.real, PartialSuffix)
+	partial := strings.HasSuffix(t.rel, PartialSuffix)
 	if t.info != nil && !partial {
 		return Response{}, fail(CodeExists, "write: %q already exists", p)
 	}
 
-	dir := filepath.Dir(t.real)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	r, err := t.open()
+	if err != nil {
+		return Response{}, err
+	}
+	defer func() { _ = r.Close() }()
+	dir := filepath.Dir(t.rel)
+	if err := r.MkdirAll(dir, 0o755); err != nil {
 		return Response{}, ioFail(err, "mkdir for %q", p)
 	}
-	tmp, err := writeTemp(dir, body)
+	tmp, err := writeTemp(r, dir, body)
 	if err != nil {
 		return Response{}, ioFail(err, "write %q", p)
 	}
 	if partial {
 		// confineSidecar has already established that whatever sits at the
 		// name is a regular file, not a link or a directory.
-		if err := os.Rename(tmp, t.real); err != nil {
-			_ = os.Remove(tmp)
+		if err := r.Rename(tmp, t.rel); err != nil {
+			_ = r.Remove(tmp)
 			return Response{}, ioFail(err, "write %q", p)
 		}
 		return Response{Size: int64(len(body))}, nil
 	}
-	if err := h.placeNoReplace(tmp, t.real); err != nil {
-		_ = os.Remove(tmp)
+	if err := h.placeNoReplace(r, tmp, t.rel); err != nil {
+		_ = r.Remove(tmp)
 		return Response{}, err
 	}
 	return Response{Size: int64(len(body))}, nil

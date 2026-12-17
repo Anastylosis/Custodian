@@ -530,7 +530,7 @@ var errCrossDevice = &os.LinkError{Op: "link", Err: errors.New("invalid cross-de
 
 func TestRule5_RenameAcrossFilesystemsCopiesVerifiesAndDeletes(t *testing.T) {
 	l := newLib(t)
-	l.h.link = func(_, _ string) error { return errCrossDevice }
+	l.h.link = func(_ *os.Root, _, _ string) error { return errCrossDevice }
 	src := l.put(l.in("inbox", "clip.en.srt"), strings.Repeat("subtitle line\n", 1000))
 	want := l.body(src)
 	dst := l.in("filed", "clip.en.srt")
@@ -558,7 +558,7 @@ func TestRule5_RenameFallbackStillRefusesAnOccupiedDestination(t *testing.T) {
 	l := newLib(t)
 	src := l.put(l.in("a.en.srt"), "new")
 	dst := l.in("filed", "b.en.srt")
-	l.h.link = func(_, _ string) error {
+	l.h.link = func(_ *os.Root, _, _ string) error {
 		l.put(dst, "PRECIOUS") // it appears mid-operation
 		return errCrossDevice
 	}
@@ -574,7 +574,7 @@ func TestRule5_RenameFallbackStillRefusesAnOccupiedDestination(t *testing.T) {
 func TestRule5_LinkReportingExistsIsExists(t *testing.T) {
 	l := newLib(t)
 	src := l.put(l.in("a.en.srt"), "new")
-	l.h.link = func(_, _ string) error { return &os.LinkError{Op: "link", Err: os.ErrExist} }
+	l.h.link = func(_ *os.Root, _, _ string) error { return &os.LinkError{Op: "link", Err: os.ErrExist} }
 	wantCode(t, l.do(map[string]any{"op": "rename", "src": src, "dst": l.in("b.en.srt")}), CodeExists)
 	if l.body(src) != "new" {
 		t.Error("the source was lost")
@@ -584,16 +584,16 @@ func TestRule5_LinkReportingExistsIsExists(t *testing.T) {
 func TestRule5_SourceVanishingMidRenameIsNotExist(t *testing.T) {
 	l := newLib(t)
 	src := l.put(l.in("a.en.srt"), "new")
-	l.h.link = func(old, _ string) error {
-		_ = os.Remove(old)
+	l.h.link = func(r *os.Root, old, _ string) error {
+		_ = r.Remove(old)
 		return &os.LinkError{Op: "link", Err: os.ErrNotExist}
 	}
 	wantCode(t, l.do(map[string]any{"op": "rename", "src": src, "dst": l.in("b.en.srt")}), CodeNotExist)
 
 	// And when only the copy notices it is gone.
 	src = l.put(l.in("c.en.srt"), "new")
-	l.h.link = func(old, _ string) error {
-		_ = os.Remove(old)
+	l.h.link = func(r *os.Root, old, _ string) error {
+		_ = r.Remove(old)
 		return errCrossDevice
 	}
 	wantCode(t, l.do(map[string]any{"op": "rename", "src": src, "dst": l.in("d.en.srt")}), CodeNotExist)
@@ -648,10 +648,10 @@ func TestRule6_WriteLosesTheRaceSafely(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := newLib(t)
 			p := l.in("clip.en.srt")
-			l.h.link = func(old, new string) error {
+			l.h.link = func(r *os.Root, old, new string) error {
 				l.put(p, "PRECIOUS")
 				if linkErr == nil {
-					return os.Link(old, new)
+					return r.Link(old, new)
 				}
 				return linkErr
 			}
@@ -668,7 +668,7 @@ func TestRule6_WriteLosesTheRaceSafely(t *testing.T) {
 
 func TestRule6_WriteWithoutHardLinksStillPlacesTheFile(t *testing.T) {
 	l := newLib(t)
-	l.h.link = func(_, _ string) error { return errCrossDevice }
+	l.h.link = func(_ *os.Root, _, _ string) error { return errCrossDevice }
 	p := l.in("clip.en.srt")
 	wantOK(t, l.do(map[string]any{"op": "write", "path": p, "content": b64("body")}))
 	if l.body(p) != "body" {
@@ -806,4 +806,48 @@ func TestRemove(t *testing.T) {
 	}
 	// Missing is fine, as with the local and SSH backends.
 	wantOK(t, l.do(map[string]any{"op": "remove", "path": p}))
+}
+
+// Rule 3 at the moment of use: a link swapped in after the checks still
+// cannot lead out of the library, for a read, a write or a remove.
+func TestRule3_ASwapAfterTheChecksStaysInside(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink swaps need privileges on Windows")
+	}
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.en.srt")
+	if err := os.WriteFile(secret, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"read", "remove", "write"} {
+		t.Run(op, func(t *testing.T) {
+			l := newLib(t)
+			dir := l.in("d")
+			p := filepath.Join(dir, "secret.en.srt")
+			if op != "write" {
+				l.put(p, "inside")
+			} else if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			l.h.afterConfine = func() {
+				_ = os.RemoveAll(dir)
+				symlink(t, outside, dir)
+			}
+			args := map[string]any{"op": op, "path": p}
+			if op == "write" {
+				args["path"] = filepath.Join(dir, "new.en.srt")
+				args["content"] = b64("evil")
+			}
+			r := l.do(args)
+			if r.OK && op == "read" && r.Content == b64("SECRET") {
+				t.Fatal("read returned a file outside the library")
+			}
+			if b, err := os.ReadFile(secret); err != nil || string(b) != "SECRET" {
+				t.Errorf("the file outside the library was touched: %q, %v", b, err)
+			}
+			if _, err := os.Stat(filepath.Join(outside, "new.en.srt")); err == nil {
+				t.Error("write created a file outside the library")
+			}
+		})
+	}
 }

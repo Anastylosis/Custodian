@@ -30,7 +30,9 @@ everything it does not have to allow:
    an operation whose target is itself a symlink is refused, except that
    `readdir` and `exists` accept a link to a folder inside the library, which
    is how Stash reports videos in a linked folder. (A library path that is
-   itself a symlink is fine, as are links that stay inside.)
+   itself a symlink is fine, as are links that stay inside.) The file itself
+   is then opened through the library root (Go's `os.Root`), so a link
+   swapped in after these checks still cannot lead out.
 4. **Only subtitle sidecars.** `rename`, `remove`, `read` and `write` act only
    on regular files ending in `srt`, `ass`, `ssa`, `vtt`, `sub`, `idx` or
    `smi` (any case), plus custodian's own `<sidecar>.sj-partial` temporary.

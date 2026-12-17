@@ -13,11 +13,22 @@ import (
 // target is a path that has passed confinement.
 type target struct {
 	// real is the path with every symlink in its existing ancestors resolved.
-	// Operations act on this rather than on what was sent, so what was checked
-	// and what is touched are the same location.
 	real string
 	// info is the Lstat of the path, or nil when nothing exists there yet.
 	info os.FileInfo
+	// rootDir is the resolved library root real lies under, and rel real
+	// relative to it. Operations go through os.OpenRoot(rootDir) with rel,
+	// so a link swapped in after these checks still cannot lead out.
+	rootDir, rel string
+}
+
+// open opens the target's library root; the caller closes it.
+func (t target) open() (*os.Root, error) {
+	r, err := os.OpenRoot(t.rootDir)
+	if err != nil {
+		return nil, ioFail(err, "open library root %q", t.rootDir)
+	}
+	return r, nil
 }
 
 // checkShape enforces the first rule: an absolute, already-clean path.
@@ -179,7 +190,14 @@ func (h *Handler) confine(ctx context.Context, p string, linkedDir bool) (target
 	}
 	for _, rr := range realRoots {
 		if under(rr, real) {
-			return target{real: real, info: info}, nil
+			rel, err := filepath.Rel(rr, real)
+			if err != nil {
+				return target{}, ioFail(err, "resolve %q", p)
+			}
+			if h.afterConfine != nil {
+				h.afterConfine()
+			}
+			return target{real: real, info: info, rootDir: rr, rel: rel}, nil
 		}
 	}
 	return target{}, fail(CodeForbidden, "path %q resolves to %q, outside Stash's library roots", p, real)
