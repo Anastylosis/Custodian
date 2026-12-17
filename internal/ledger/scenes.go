@@ -397,8 +397,10 @@ func (l *Ledger) OtherLiveFileAt(ctx context.Context, p, fileID string) (bool, e
 // PendingSidecar is a subtitle `file` has yet to settle beside its video.
 type PendingSidecar struct {
 	FileID, Src, Suffix, Note string
-	// Path is the file's current ledger path, where the subtitle belongs.
+	// Path and Size are the file's as the ledger has them; the subtitle
+	// belongs beside Path.
 	Path string
+	Size int64
 }
 
 // AddPendingSidecar records a subtitle move before it is attempted.
@@ -429,7 +431,7 @@ func (l *Ledger) DeletePendingSidecar(ctx context.Context, fileID, src string) e
 // PendingSidecars lists the pending subtitles of live files, with each
 // file's current path.
 func (l *Ledger) PendingSidecars(ctx context.Context) ([]PendingSidecar, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT p.file_id, p.src, p.suffix, p.note, f.path
+	rows, err := l.db.QueryContext(ctx, `SELECT p.file_id, p.src, p.suffix, p.note, f.path, f.size
 		FROM pending_sidecar p JOIN file f ON f.id = p.file_id AND f.gone_run IS NULL ORDER BY p.file_id, p.src`)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: listing pending subtitles: %w", err)
@@ -438,7 +440,27 @@ func (l *Ledger) PendingSidecars(ctx context.Context) ([]PendingSidecar, error) 
 	var out []PendingSidecar
 	for rows.Next() {
 		var p PendingSidecar
-		if err := rows.Scan(&p.FileID, &p.Src, &p.Suffix, &p.Note, &p.Path); err != nil {
+		if err := rows.Scan(&p.FileID, &p.Src, &p.Suffix, &p.Note, &p.Path, &p.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PendingSidecarsOfGoneFiles lists pending subtitles whose file has left the
+// library: nothing will bring them anywhere, so they are reported and dropped.
+func (l *Ledger) PendingSidecarsOfGoneFiles(ctx context.Context) ([]PendingSidecar, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT p.file_id, p.src, p.suffix, p.note FROM pending_sidecar p
+		WHERE NOT EXISTS (SELECT 1 FROM file f WHERE f.id = p.file_id AND f.gone_run IS NULL) ORDER BY p.file_id, p.src`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: listing pending subtitles of gone files: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PendingSidecar
+	for rows.Next() {
+		var p PendingSidecar
+		if err := rows.Scan(&p.FileID, &p.Src, &p.Suffix, &p.Note); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

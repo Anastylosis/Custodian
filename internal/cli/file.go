@@ -113,7 +113,22 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	if total == 0 {
-		return retryPending(ctx, out, l, mover, 0)
+		if len(pending) == 0 || mover == nil {
+			return nil
+		}
+		ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{
+			Action: "move subtitles left behind", GroupCount: len(pending), SceneCount: len(pending),
+		}, flagFileYes)
+		if err != nil || !ok {
+			return err
+		}
+		runID, err := l.BeginRun(ctx, "file", "")
+		if err != nil {
+			return err
+		}
+		err = retryPending(ctx, out, l, mover, runID)
+		_ = l.FinishRun(ctx, runID, ledger.RunSummary{Notes: "subtitles left behind"})
+		return err
 	}
 
 	ok, err := confirm.PromptYES(os.Stdin, out, confirm.Summary{

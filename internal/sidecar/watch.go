@@ -59,7 +59,7 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 		w.notVisible++
 		if w.notVisible >= MaxNotVisibleInARow && w.stopped == nil {
 			w.stopped = fmt.Errorf(
-				"%d videos in a row are not visible, so the library is not reachable and no more videos are touched — check the mount, sidecars.path_map and `custodian doctor`: %w",
+				"%d videos in a row are not visible, so the library is not reachable and no more videos are touched — check the mount, sidecars.path_map and `custodian doctor`; if files were moved outside custodian, `custodian sync --full`: %w",
 				w.notVisible, planErr)
 		}
 		return true

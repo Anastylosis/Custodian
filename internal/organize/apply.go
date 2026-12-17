@@ -63,8 +63,13 @@ func PreviewSidecars(ctx context.Context, plan *ApplyPlan, mover *sidecar.Mover,
 			notes = append(notes, fmt.Sprintf("%s: another file of that name is at %s", e.CurrentPath, e.TargetPath))
 			continue
 		} else if st == sidecar.FilePresent {
+			left, lerr := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+			if lerr != nil {
+				notes = append(notes, fmt.Sprintf("%s: %v", e.CurrentPath, lerr))
+				watch.Observe(lerr)
+				continue
+			}
 			watch.Observe(nil)
-			left, _ := mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
 			total += len(left)
 			continue
 		}
@@ -238,13 +243,19 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 	}
 	if st == sidecar.FilePresent {
 		// Moved before this run, outside custodian or by an older build.
+		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
+		if err == nil {
+			err = a.pend(ctx, e, left)
+		}
+		if err != nil {
+			// Recording now would lose track of what is beside the old path.
+			a.watch.Observe(err)
+			report.Failed++
+			report.Failures = append(report.Failures, fmt.Sprintf("file %s: left as the ledger has it — the folder it was in could not be looked at: %v", e.FileID, err))
+			return
+		}
 		a.watch.Observe(nil)
 		report.AlreadyThere++
-		left, err := a.mover.PlanLeftBehind(ctx, e.CurrentPath, e.TargetPath)
-		if err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: could not look for subtitles left behind: %v", e.CurrentPath, err))
-		}
-		a.pend(ctx, e, left, report)
 		a.recordPath(ctx, e, report)
 		a.moveSidecars(ctx, e, left, report)
 		return
@@ -265,14 +276,19 @@ func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
 
 	// Pending before the video moves: whatever stops this run after moveFiles,
 	// the next one knows which subtitles are still to follow.
-	a.pend(ctx, e, sideMoves, report)
+	if err := a.pend(ctx, e, sideMoves); err != nil {
+		report.Failed++
+		report.Failures = append(report.Failures, fmt.Sprintf("file %s: left where it is — %v", e.FileID, err))
+		return
+	}
 	err := a.do(ctx, ledger.Mutation{
 		Kind: "move", Target: "file " + e.FileID, From: e.CurrentPath, To: e.TargetPath, Note: "moveFiles",
 	}, func() error {
 		return a.client.MoveFiles(ctx, []string{e.FileID}, stash.MoveTarget{Folder: targetDir, Basename: targetBase})
 	})
 	if err != nil {
-		a.unpend(ctx, e, sideMoves)
+		// Kept: Stash may have finished the move the client gave up on; a
+		// subtitle whose video stayed settles next run where it is.
 		report.Failed++
 		report.Failures = append(report.Failures, fmt.Sprintf("file %s → %s: %v", e.FileID, e.TargetPath, err))
 		return
@@ -293,28 +309,21 @@ func (a *applier) recordPath(ctx context.Context, e Entry, report *ApplyReport) 
 	}
 }
 
-// pend records each planned subtitle move as pending before it is tried.
-func (a *applier) pend(ctx context.Context, e Entry, moves []sidecar.PlannedMove, report *ApplyReport) {
+// pend records each planned subtitle move as pending before it is tried; an
+// error means the file must not move, since its subtitles would go untracked.
+func (a *applier) pend(ctx context.Context, e Entry, moves []sidecar.PlannedMove) error {
 	if !a.commit {
-		return
+		return nil
 	}
 	for _, m := range moves {
 		if m.Shared != "" {
 			continue
 		}
 		if err := a.l.AddPendingSidecar(context.WithoutCancel(ctx), ledger.PendingSidecar{FileID: e.FileID, Src: m.SrcStash, Suffix: m.Suffix}); err != nil {
-			report.SidecarNotes = append(report.SidecarNotes, err.Error())
+			return err
 		}
 	}
-}
-
-func (a *applier) unpend(ctx context.Context, e Entry, moves []sidecar.PlannedMove) {
-	if !a.commit {
-		return
-	}
-	for _, m := range moves {
-		_ = a.l.DeletePendingSidecar(context.WithoutCancel(ctx), e.FileID, m.SrcStash)
-	}
+	return nil
 }
 
 // moveSidecars moves the planned sidecars. Each one settled — moved, or
@@ -504,6 +513,20 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 		stem := strings.TrimSuffix(path.Base(p.Path), path.Ext(p.Path))
 		dst := path.Join(path.Dir(p.Path), stem+p.Suffix)
+		if dst == p.Src {
+			// A run stopped before its moveFiles: the subtitle is where it belongs.
+			if commit {
+				_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), p.FileID, p.Src)
+			}
+			continue
+		}
+		// Only beside a video that is there: a share not mounted, or a ledger
+		// path behind Stash (quarantined, moved outside custodian), keeps it pending.
+		if st, err := mover.Find(ctx, p.Path, p.Size); err != nil || st != sidecar.FilePresent {
+			report.SidecarsFailed++
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its video is not at %s (a share not mounted, or run `custodian sync`)", p.Src, p.Path))
+			continue
+		}
 		if !commit {
 			report.SidecarsMoved++
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("would bring %s → %s (left behind by an earlier run)", p.Src, dst))
@@ -514,7 +537,31 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: %v (kept pending)", p.Src, err))
 			continue
 		}
+		// "Vanished" from a folder that lists nothing is a share not mounted.
+		vanished := false
+		for _, s := range res.Skipped {
+			if strings.HasPrefix(s.Reason, "source vanished") {
+				if seen, _ := mover.FolderListed(ctx, s.Move.SrcStash); !seen {
+					vanished = true
+				}
+			}
+		}
+		if vanished {
+			report.SidecarsFailed++
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: kept pending — its folder lists nothing (a share not mounted?)", p.Src))
+			continue
+		}
 		a.settle(ctx, p.FileID, res, report)
+	}
+	gone, err := l.PendingSidecarsOfGoneFiles(ctx)
+	if err != nil {
+		return report, err
+	}
+	for _, g := range gone {
+		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: left where it is — its file is no longer in the library", g.Src))
+		if commit {
+			_ = l.DeletePendingSidecar(context.WithoutCancel(ctx), g.FileID, g.Src)
+		}
 	}
 	return report, nil
 }

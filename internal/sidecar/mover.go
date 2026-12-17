@@ -452,3 +452,20 @@ func (mv *Mover) MoveOne(ctx context.Context, src, dst string) (Result, error) {
 	}
 	return mv.Apply(ctx, []PlannedMove{{SrcStash: src, DstStash: dst, SrcLocal: srcLocal, DstLocal: dstLocal}}), nil
 }
+
+// FolderListed reports whether the folder p is in lists anything at all — an
+// unmounted share lists nothing.
+func (mv *Mover) FolderListed(ctx context.Context, p string) (bool, error) {
+	if mv == nil {
+		return false, nil
+	}
+	dirLocal, err := mv.mp.ToLocal(pathmap.Dir(p))
+	if err != nil {
+		return false, err
+	}
+	entries, err := mv.fs.ReadDir(ctx, dirLocal)
+	if err != nil {
+		return false, namingDir(err, dirLocal)
+	}
+	return len(entries) > 0, nil
+}
