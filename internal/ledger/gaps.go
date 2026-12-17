@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"sort"
@@ -213,22 +214,44 @@ func (l *Ledger) QuarantineGap(ctx context.Context, dir string) (QuarantineGap, 
 
 // heldInQuarantine is the file ids live quarantined groups moved there.
 func (l *Ledger) heldInQuarantine(ctx context.Context) (map[string]bool, error) {
-	rows, err := l.db.QueryContext(ctx,
-		`SELECT af.file_id FROM applied_file af JOIN candidate_group cg ON cg.signature = af.signature
-		 WHERE cg.gone_run IS NULL AND cg.verdict = ?`, VerdictQuarantined)
-	if err != nil {
-		return nil, fmt.Errorf("ledger: querying quarantined files: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
 	out := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("ledger: scanning quarantined file row: %w", err)
+	add := func(what, q string, args ...any) error {
+		rows, err := l.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return fmt.Errorf("ledger: querying %s: %w", what, err)
 		}
-		out[id] = true
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var target string
+			if err := rows.Scan(&target); err != nil {
+				return fmt.Errorf("ledger: scanning %s: %w", what, err)
+			}
+			for _, id := range strings.Split(strings.TrimPrefix(target, "file "), ", ") {
+				out[id] = true
+			}
+		}
+		return rows.Err()
 	}
-	return out, rows.Err()
+	if err := add("quarantined files",
+		`SELECT af.file_id FROM applied_file af JOIN candidate_group cg ON cg.signature = af.signature
+		 WHERE cg.gone_run IS NULL AND cg.verdict = ?`, VerdictQuarantined); err != nil {
+		return nil, err
+	}
+	// Groups an older build quarantined have no applied_file rows.
+	if err := add("older quarantined files",
+		`SELECT f.id FROM file f JOIN candidate_scene cs ON cs.scene_id = f.scene_id
+		 JOIN candidate_group cg ON cg.signature = cs.signature
+		 WHERE f.gone_run IS NULL AND cg.gone_run IS NULL AND cg.verdict = ?
+		   AND NOT EXISTS (SELECT 1 FROM applied_file af WHERE af.signature = cg.signature)`, VerdictQuarantined); err != nil {
+		return nil, err
+	}
+	// Moved back or deleted since the last sync: the ledger has not seen it yet.
+	if err := add("files acted on since the last sync",
+		`SELECT target FROM mutation_log WHERE ok = 1 AND kind IN ('undo:move', 'delete')
+		   AND run_id > COALESCE((SELECT MAX(id) FROM run WHERE kind IN ('full', 'incremental') AND finished_at IS NOT NULL), 0)`); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // QuarantineDirs is every folder an apply run moved a file into that still
@@ -237,28 +260,41 @@ func (l *Ledger) heldInQuarantine(ctx context.Context) (map[string]bool, error) 
 // one quarantine_dir no longer names stays quarantine while it holds files.
 // Paths are in Stash's notation.
 func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
+	// Per file, the latest word wins: an apply move not refused claims its
+	// destination, an undo that went through ends the claim.
 	rows, err := l.db.QueryContext(ctx,
-		`SELECT m.target, m.to_value FROM mutation_log m JOIN run r ON r.id = m.run_id
-		 WHERE m.kind = 'move' AND r.kind = 'apply' AND m.to_value != '' ORDER BY m.id`)
+		`SELECT m.kind, m.target, m.to_value, m.ok FROM mutation_log m JOIN run r ON r.id = m.run_id
+		 WHERE (m.kind = 'move' AND r.kind = 'apply' AND m.to_value != '') OR m.kind = 'undo:move'
+		 ORDER BY m.id`)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: querying quarantine dirs: %w", err)
 	}
-	type move struct{ fileID, to string }
-	var moves []move
+	claims := map[string]string{}
+	var order []string
 	for rows.Next() {
-		var target, to string
-		if err := rows.Scan(&target, &to); err != nil {
+		var kind, target, to string
+		var ok sql.NullBool
+		if err := rows.Scan(&kind, &target, &to, &ok); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("ledger: scanning quarantine dir row: %w", err)
 		}
-		moves = append(moves, move{strings.TrimPrefix(target, "file "), to})
+		id := strings.TrimPrefix(target, "file ")
+		switch {
+		case kind == "move" && (!ok.Valid || ok.Bool):
+			if _, seen := claims[id]; !seen {
+				order = append(order, id)
+			}
+			claims[id] = to
+		case kind == "undo:move" && ok.Valid && ok.Bool:
+			delete(claims, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
 		return nil, err
 	}
 	_ = rows.Close()
-	if len(moves) == 0 {
+	if len(claims) == 0 {
 		return nil, nil
 	}
 	live, err := l.LiveFilePaths(ctx)
@@ -271,13 +307,17 @@ func (l *Ledger) QuarantineDirs(ctx context.Context) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, m := range moves {
-		d := pathmap.Dir(m.to)
+	for _, id := range order {
+		to, ok := claims[id]
+		if !ok {
+			continue
+		}
+		d := pathmap.Dir(to)
 		if seen[d] {
 			continue
 		}
-		_, there := live[m.to]
-		if p, ok := pathOf[m.fileID]; there || (ok && inDir(p, d)) {
+		_, there := live[to]
+		if p, ok := pathOf[id]; there || (ok && inDir(p, d)) {
 			seen[d] = true
 			out = append(out, d)
 		}
