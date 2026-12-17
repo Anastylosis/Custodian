@@ -272,16 +272,27 @@ func TestRule2_NoRootsMeansNothingIsPermitted(t *testing.T) {
 	p := l.put(l.in("clip.en.srt"), "body")
 	l.h = NewHandler(StaticRoots{})
 	for op, args := range l.everyOp(p) {
-		t.Run(op, func(t *testing.T) { wantCode(t, l.do(args), CodeForbidden) })
+		t.Run(op, func(t *testing.T) { wantCode(t, l.do(args), CodeRoots) })
 	}
 }
 
-func TestRule2_RootLookupFailureIsAnIOError(t *testing.T) {
+func TestRootsOpAnswersWhatTheProbeNeeds(t *testing.T) {
+	l := newLib(t)
+	if r := l.do(map[string]any{"op": "roots"}); !r.OK || r.Size != 1 {
+		t.Errorf("roots = %+v, want ok with one root", r)
+	}
+	l.h = NewHandler(failingRoots{})
+	wantCode(t, l.do(map[string]any{"op": "roots"}), CodeRoots)
+	l.h = NewHandler(StaticRoots{})
+	wantCode(t, l.do(map[string]any{"op": "roots"}), CodeRoots)
+}
+
+func TestRule2_RootLookupFailureIsARootsError(t *testing.T) {
 	l := newLib(t)
 	p := l.put(l.in("clip.en.srt"), "body")
 	l.h = NewHandler(failingRoots{})
 	r := l.do(map[string]any{"op": "remove", "path": p})
-	wantCode(t, r, CodeIO)
+	wantCode(t, r, CodeRoots)
 	if !strings.Contains(r.Message, "stash unreachable") {
 		t.Errorf("message should carry the cause, got %q", r.Message)
 	}

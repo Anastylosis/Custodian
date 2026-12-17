@@ -13,6 +13,10 @@ import (
 // being reachable, and every video after them would go the same way.
 const MaxNotVisibleInARow = 3
 
+// MaxFailedInARow bounds ordinary Plan errors in a row: one unreadable folder
+// is noted, but a mount answering EIO to every folder is a backend gone.
+const MaxFailedInARow = 3
+
 // Watch reads Plan's errors across one run and decides what they mean for the
 // videos, which the callers cannot do one error at a time.
 //
@@ -28,6 +32,7 @@ const MaxNotVisibleInARow = 3
 // that hold one are sequential.
 type Watch struct {
 	notVisible int
+	failed     int
 	stopped    error
 }
 
@@ -38,7 +43,7 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 	switch {
 	case planErr == nil:
 		if w != nil {
-			w.notVisible = 0
+			w.notVisible, w.failed = 0, 0
 		}
 		return false
 	case errors.Is(planErr, vfs.ErrBackendDown):
@@ -58,8 +63,17 @@ func (w *Watch) Observe(planErr error) (leaveVideoAlone bool) {
 		}
 		return true
 	default:
-		// Says nothing about visibility either way, so the streak stands.
-		return false
+		// Says nothing about visibility either way, so that streak stands.
+		if w == nil {
+			return false
+		}
+		w.failed++
+		if w.failed >= MaxFailedInARow && w.stopped == nil {
+			w.stopped = fmt.Errorf(
+				"sidecars could not be inspected for %d videos in a row, so no more videos are touched — check `custodian doctor`: %w",
+				w.failed, planErr)
+		}
+		return w.stopped != nil
 	}
 }
 

@@ -119,12 +119,9 @@ func (h *Handler) confine(ctx context.Context, p string) (target, error) {
 	if err := checkShape(p); err != nil {
 		return target{}, err
 	}
-	roots, err := h.libraryRoots(ctx)
+	roots, err := h.usableRoots(ctx)
 	if err != nil {
-		return target{}, ioFail(err, "reading library roots from Stash")
-	}
-	if len(roots) == 0 {
-		return target{}, fail(CodeForbidden, "Stash has no library roots configured; nothing is permitted")
+		return target{}, err
 	}
 
 	isRoot := false
@@ -179,6 +176,19 @@ func (h *Handler) confine(ctx context.Context, p string) (target, error) {
 		}
 	}
 	return target{}, fail(CodeForbidden, "path %q resolves to %q, outside Stash's library roots", p, real)
+}
+
+// usableRoots is libraryRoots with no roots, or no answer, as a CodeRoots
+// failure: no operation can succeed then, which the client treats as down.
+func (h *Handler) usableRoots(ctx context.Context) ([]string, error) {
+	roots, err := h.libraryRoots(ctx)
+	if err != nil {
+		return nil, fail(CodeRoots, "reading library roots from Stash: %v", err)
+	}
+	if len(roots) == 0 {
+		return nil, fail(CodeRoots, "Stash has no library roots configured; nothing is permitted")
+	}
+	return roots, nil
 }
 
 // libraryRoots asks the provider once per Handler. A rename confines two

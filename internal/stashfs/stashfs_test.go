@@ -369,3 +369,70 @@ func TestProbe(t *testing.T) {
 		t.Errorf("Probe = %v, want ErrPluginIncompatible", err)
 	}
 }
+
+// dyingRunner answers the probe, then stops answering the way it is told.
+type dyingRunner struct {
+	after string // "null", "transport" or "roots"
+	calls int
+}
+
+func (d *dyingRunner) RunPluginOperation(_ context.Context, _ string, args map[string]any) (json.RawMessage, error) {
+	d.calls++
+	switch args["op"] {
+	case "version":
+		return json.RawMessage(`{"ok":true,"version":"0.1.0","protocol":1}`), nil
+	case "roots":
+		return json.RawMessage(`{"ok":true,"size":1}`), nil
+	}
+	switch d.after {
+	case "transport":
+		return nil, errors.New("plugin custodian-fs is disabled")
+	case "roots":
+		return json.RawMessage(`{"ok":false,"code":"roots","message":"reading library roots from Stash: x509"}`), nil
+	default:
+		return json.RawMessage(`null`), nil
+	}
+}
+
+// A plugin that stops answering after the probe is a backend gone, and stays
+// gone: later calls fail the same way without reaching Stash.
+func TestAPluginThatDiesMidRunIsDownForGood(t *testing.T) {
+	for _, after := range []string{"null", "transport", "roots"} {
+		t.Run(after, func(t *testing.T) {
+			r := &dyingRunner{after: after}
+			fs := New(r, "")
+			ctx := context.Background()
+			if _, err := fs.Probe(ctx); err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			_, err := fs.ReadDir(ctx, "/data/a")
+			if !errors.Is(err, vfs.ErrBackendDown) {
+				t.Fatalf("ReadDir error = %v, want ErrBackendDown", err)
+			}
+			calls := r.calls
+			if _, err := fs.Exists(ctx, "/data/a/clip.en.srt"); !errors.Is(err, vfs.ErrBackendDown) {
+				t.Errorf("Exists error = %v, want ErrBackendDown", err)
+			}
+			if r.calls != calls {
+				t.Errorf("a call reached Stash after the plugin went down")
+			}
+		})
+	}
+}
+
+func TestProbeReportsAPluginThatCannotReadTheRoots(t *testing.T) {
+	r := &scriptedRunner{reply: `{"ok":false,"code":"roots","message":"no server_connection"}`}
+	fs := New(&probeThenScripted{r}, "")
+	if _, err := fs.Probe(context.Background()); !errors.Is(err, vfs.ErrBackendDown) {
+		t.Fatalf("Probe error = %v, want ErrBackendDown", err)
+	}
+}
+
+type probeThenScripted struct{ rest *scriptedRunner }
+
+func (p *probeThenScripted) RunPluginOperation(ctx context.Context, id string, args map[string]any) (json.RawMessage, error) {
+	if args["op"] == "version" {
+		return json.RawMessage(`{"ok":true,"version":"0.1.0","protocol":1}`), nil
+	}
+	return p.rest.RunPluginOperation(ctx, id, args)
+}

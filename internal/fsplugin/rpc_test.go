@@ -189,7 +189,7 @@ func TestRunner_NoConnectionRefusesEverythingElse(t *testing.T) {
 	if err := (&Runner{Log: &log}).Run(PluginInput{Args: map[string]any{"op": "exists", "path": p}}, &out); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, out.Output.(Response), CodeIO)
+	wantCode(t, out.Output.(Response), CodeRoots)
 	// A failed read-only operation is still worth a line.
 	if !strings.Contains(log.String(), "refused exists") {
 		t.Errorf("log = %q", log.String())

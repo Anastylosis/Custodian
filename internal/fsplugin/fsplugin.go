@@ -82,7 +82,8 @@ const (
 	CodeForbidden  = "forbidden"   // a confinement rule refused the path
 	CodeTooLarge   = "too_large"   // content exceeds MaxContentBytes
 	CodeBadRequest = "bad_request" // unknown op, missing or malformed argument
-	CodeIO         = "io"          // the filesystem, or the root lookup, failed
+	CodeIO         = "io"          // the filesystem failed
+	CodeRoots      = "roots"       // the library roots could not be had from Stash
 )
 
 // Entry is one directory entry in a readdir response.
@@ -180,6 +181,12 @@ func (h *Handler) dispatch(ctx context.Context, args map[string]any) (Response, 
 		// plugin cannot reach Stash — that failure is then reported by the
 		// first real operation, with its own message.
 		return Response{Version: Version, Protocol: Protocol}, nil
+	case "roots":
+		roots, err := h.usableRoots(ctx)
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Size: int64(len(roots))}, nil
 	case "readdir":
 		return h.readDir(ctx, argPath(args, "path"))
 	case "exists":

@@ -1377,6 +1377,9 @@ it, versus upgrade whichever of the plugin or Custodian is older), so
 `doctor` names them separately rather than folding both into one "cannot be
 opened" failure, and stops there without running the sample-path check that
 follows for `local` and `ssh` — it would only fail again for the same reason.
+A plugin that answers but cannot read Stash's library roots (its callback to
+Stash fails: TLS, a bound interface, no roots configured) is reported at the
+same point, before any run starts.
 
 Once the plugin answers, the same sample-path check `local` and `ssh` get
 runs through it, and the same mid-run behaviour applies
@@ -1418,9 +1421,10 @@ and what they do about a failure depends on what it says:
 | What the look reports | What happens to that video | What happens to the run |
 |---|---|---|
 | One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
+| Three videos **in a row** cannot be looked beside | the third is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there |
 | The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
 | Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |
-| The **backend is gone** (the SSH connection dropped) | left as it was | **stops** before the next video |
+| The **backend is gone** (the SSH connection dropped, the Stash plugin stopped answering) | left as it was | **stops** before the next video |
 
 A stopped run exits with an error naming the reason. Everything it did before
 stopping is in the mutation log and the changes JSON as usual, so `undo` and
@@ -1482,8 +1486,8 @@ for and through which backend. On `local`: the share is not mounted, or
 SFTP login sees it, and a login rooted at a share sees `/Videos`, not
 `/share/main/Videos` — see [When the library isn't mounted](#when-the-library-isnt-mounted).
 
-**A run stopped with "the library backend went away" or "videos in a row are
-not visible".** Custodian lost sight of the library partway through and
+**A run stopped with "the library backend went away", "videos in a row are
+not visible" or "could not be inspected for 3 videos in a row".** Custodian lost sight of the library partway through and
 refused to move or delete videos whose subtitles it could no longer find —
 see [When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run).
 Nothing after the stop was touched; fix access and re-run.

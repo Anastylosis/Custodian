@@ -24,7 +24,10 @@ func TestWatch(t *testing.T) {
 	}{
 		{"a clean run never stops", []step{{nil, false, false}, {nil, false, false}}},
 		{"an ordinary error is noted, not acted on", []step{
-			{ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false}, {ordinary, false, false},
+			{ordinary, false, false}, {ordinary, false, false}, {nil, false, false}, {ordinary, false, false},
+		}},
+		{"three ordinary errors in a row are a backend gone", []step{
+			{ordinary, false, false}, {ordinary, false, false}, {ordinary, true, true},
 		}},
 		{"a dead backend stops the run at once", []step{{nil, false, false}, {down, true, true}}},
 		{"one stale path skips that video only", []step{{notVisible, true, false}, {nil, false, false}}},

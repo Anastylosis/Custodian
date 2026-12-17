@@ -91,10 +91,10 @@ sidecars:
 (the seven types above): a narrower or wider one would only be half-honoured
 by the plugin, so `custodian config validate` refuses the combination rather
 than moving some sidecars and silently leaving others. `custodian doctor`
-asks the plugin for its version before anything else this mode needs, and
-tells a plugin that never answers (not installed, disabled, wrong
-architecture) apart from one that answered an incompatible protocol
-generation. See MANUAL.md, "Stash-plugin access", for the full picture.
+asks the plugin for its version and then for Stash's library roots before
+anything else this mode needs, and tells a plugin that never answers (not
+installed, disabled, wrong architecture) apart from one that answered an
+incompatible protocol generation or cannot reach Stash's configuration. See MANUAL.md, "Stash-plugin access", for the full picture.
 
 ## Wire format
 
@@ -103,6 +103,7 @@ One call is one operation, chosen by the `op` argument:
 | `op` | arguments | answers |
 |---|---|---|
 | `version` | — | `version`, `protocol` |
+| `roots` | — | `size`: how many library roots Stash reported |
 | `readdir` | `path` | `entries`: `[{name, is_dir, size}]` (a missing directory is an empty list) |
 | `exists` | `path` | `exists` |
 | `mkdirall` | `path` | — |
@@ -112,6 +113,7 @@ One call is one operation, chosen by the `op` argument:
 | `write` | `path`, `content` (base64) | `size` |
 
 Every answer is an object with `ok`. When `ok` is false it carries a stable
-`code` — `exists`, `not_exist`, `forbidden`, `too_large`, `bad_request`, `io` —
+`code` — `exists`, `not_exist`, `forbidden`, `too_large`, `bad_request`, `io`,
+`roots` (the library roots could not be had, so nothing can succeed) —
 and a human-readable `message`. Refusals are answers, never plugin errors, so
 the code survives the trip through GraphQL.

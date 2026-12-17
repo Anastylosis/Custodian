@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/Anastylosis/Custodian/internal/vfs"
 )
@@ -57,6 +58,7 @@ const (
 	codeExists   = "exists"
 	codeNotExist = "not_exist"
 	codeTooLarge = "too_large"
+	codeRoots    = "roots"
 )
 
 // ErrTooLarge is returned when a file exceeds MaxContentBytes. Content crosses
@@ -86,6 +88,9 @@ type Runner interface {
 type FS struct {
 	runner   Runner
 	pluginID string
+
+	mu   sync.Mutex
+	down error // sticky, like vfs.SSH: once the plugin stops answering, every call fails
 }
 
 // New returns an FS that calls pluginID through r. An empty pluginID means
@@ -124,9 +129,28 @@ func (f *FS) call(ctx context.Context, args map[string]any) (response, error) {
 	}
 	if !resp.OK {
 		op, _ := args["op"].(string)
-		return response{}, refusal(op, resp)
+		err := refusal(op, resp)
+		if resp.Code == codeRoots {
+			err = f.markDown(err)
+		}
+		return response{}, err
 	}
 	return resp, nil
+}
+
+func (f *FS) markDown(err error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down == nil {
+		f.down = err
+	}
+	return f.down
+}
+
+func (f *FS) isDown() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.down
 }
 
 // invoke runs one operation and returns the plugin's answer, refusal or not.
@@ -141,14 +165,21 @@ func (f *FS) invoke(ctx context.Context, args map[string]any) (response, error) 
 	if err := ctx.Err(); err != nil {
 		return response{}, err
 	}
+	if err := f.isDown(); err != nil {
+		return response{}, err
+	}
 	op, _ := args["op"].(string)
 	raw, err := f.runner.RunPluginOperation(ctx, f.pluginID, args)
 	if err != nil {
-		return response{}, fmt.Errorf("stashfs: %s via plugin %q: %w", op, f.pluginID, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return response{}, fmt.Errorf("stashfs: %s via plugin %q: %w", op, f.pluginID, err)
+		}
+		return response{}, f.markDown(fmt.Errorf("%w: stashfs: %s via plugin %q: %w", vfs.ErrBackendDown, op, f.pluginID, err))
 	}
 	// Stash answers null for a plugin that produced no output.
 	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return response{}, fmt.Errorf("%w: %s via plugin %q returned nothing", ErrPluginUnavailable, op, f.pluginID)
+		return response{}, f.markDown(fmt.Errorf("%w: %w: %s via plugin %q returned nothing",
+			vfs.ErrBackendDown, ErrPluginUnavailable, op, f.pluginID))
 	}
 	var resp response
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -171,6 +202,8 @@ func refusal(op string, resp response) error {
 		return fmt.Errorf("%w: %s", vfs.ErrNotExist, msg)
 	case codeTooLarge:
 		return fmt.Errorf("%w: %s", ErrTooLarge, msg)
+	case codeRoots:
+		return fmt.Errorf("%w: stashfs: the plugin cannot read Stash's library roots: %s", vfs.ErrBackendDown, msg)
 	case "":
 		return fmt.Errorf("stashfs: %s refused by the plugin: %s", op, msg)
 	default:
@@ -312,7 +345,8 @@ type Info struct {
 // missing or disabled (ErrPluginUnavailable) from one that is installed but
 // too old or too new for this custodian (ErrPluginIncompatible) — two
 // situations with different fixes that otherwise both surface as the first
-// sidecar move failing.
+// sidecar move failing. It then asks for the library roots, so a plugin that
+// cannot call back into Stash is reported before a run starts.
 func (f *FS) Probe(ctx context.Context) (Info, error) {
 	resp, err := f.invoke(ctx, map[string]any{"op": "version"})
 	if err != nil {
@@ -330,6 +364,9 @@ func (f *FS) Probe(ctx context.Context) (Info, error) {
 	if resp.Protocol != Protocol {
 		return info, fmt.Errorf("%w: plugin %s speaks protocol %d, this custodian speaks %d; upgrade whichever is older",
 			ErrPluginIncompatible, resp.Version, resp.Protocol, Protocol)
+	}
+	if _, err := f.call(ctx, map[string]any{"op": "roots"}); err != nil {
+		return info, err
 	}
 	return info, nil
 }
