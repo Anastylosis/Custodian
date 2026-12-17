@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/confirm"
+	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
 	"github.com/spf13/cobra"
@@ -93,6 +94,10 @@ func runApply(cmd *cobra.Command, _ []string) error {
 
 	runCtx, release := interruptible(cmd)
 	defer release()
+	// The keeper check reads the cut marks; bring them up to the runtimes on file.
+	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
+		return err
+	}
 	report, err := reclaim.Apply(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err
@@ -225,6 +230,9 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 
 	runCtx, release := interruptible(cmd)
 	defer release()
+	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
+		return err
+	}
 	report, err := reclaim.Prune(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err

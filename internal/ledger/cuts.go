@@ -25,17 +25,16 @@ type CutMark struct {
 }
 
 // MarkCut records that sceneID's primary file fell short of the given answer.
-// A stricter answer replaces a laxer one; the operator's word that the file
-// is complete (MarkComplete) stops marking altogether.
+// Each source and endpoint keeps its own row; the operator's word that the
+// file is complete (MarkComplete) stops marking altogether.
 func (l *Ledger) MarkCut(ctx context.Context, sceneID string, m CutMark, runID int64) error {
 	if ok, err := l.markedComplete(ctx, sceneID); err != nil || ok {
 		return err
 	}
 	_, err := l.db.ExecContext(ctx, `INSERT INTO cut_suspect(file_key, scene_id, source, origin, canon, detail, run_id)
 		VALUES(`+primaryKeySQL+`, ?1, ?2, ?3, ?4, ?5, ?6)
-		ON CONFLICT(file_key, scene_id) DO UPDATE SET source = excluded.source, origin = excluded.origin,
-		  canon = excluded.canon, detail = excluded.detail, run_id = excluded.run_id
-		WHERE excluded.canon >= cut_suspect.canon`,
+		ON CONFLICT(file_key, scene_id, source, origin) DO UPDATE SET
+		  canon = excluded.canon, detail = excluded.detail, run_id = excluded.run_id`,
 		sceneID, m.Source, m.Origin, m.Canon, m.Detail, nullableRun(runID))
 	if err != nil {
 		return fmt.Errorf("ledger: marking scene %s a cut: %w", sceneID, err)
@@ -57,7 +56,17 @@ func (l *Ledger) CutMarkOf(ctx context.Context, sceneID string) (CutMark, bool, 
 	return m, true, nil
 }
 
-// ClearCut lifts the mark on sceneID's file for that scene only.
+// ClearCutFrom lifts the row one answer put on sceneID's file, and a row
+// seeded without an endpoint for the same source.
+func (l *Ledger) ClearCutFrom(ctx context.Context, sceneID, source, origin string) error {
+	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL+` AND source = ?2 AND origin IN (?3, '')`,
+		sceneID, source, origin); err != nil {
+		return fmt.Errorf("ledger: clearing the cut mark on scene %s: %w", sceneID, err)
+	}
+	return nil
+}
+
+// ClearCut lifts every mark on sceneID's file for that scene.
 func (l *Ledger) ClearCut(ctx context.Context, sceneID string) error {
 	if _, err := l.db.ExecContext(ctx, `DELETE FROM cut_suspect WHERE `+cutKeysSQL, sceneID); err != nil {
 		return fmt.Errorf("ledger: clearing the cut mark on scene %s: %w", sceneID, err)
@@ -86,6 +95,10 @@ func (l *Ledger) MarkComplete(ctx context.Context, sceneID, reason, decidedAt st
 	key, err := l.completeKey(ctx, sceneID)
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(key, "complete:scene:") {
+		// Without an oshash the word would cover whatever file the scene gets next.
+		return fmt.Errorf("scene %s's file has no oshash yet — let Stash compute it (scan or generate), sync, then try again", sceneID)
 	}
 	if err := l.PutDecision(ctx, Decision{Key: key, Kind: "complete", DecidedAt: decidedAt, Notes: reason}); err != nil {
 		return err
@@ -168,4 +181,23 @@ func (l *Ledger) seedCuts(ctx context.Context) error {
 		return fmt.Errorf("ledger: carrying older holds forward: %w", err)
 	}
 	return nil
+}
+
+// LiveGroupScenes lists every scene in a live group, whatever its verdict.
+func (l *Ledger) LiveGroupScenes(ctx context.Context) ([]string, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT DISTINCT cs.scene_id FROM candidate_scene cs
+		JOIN candidate_group g ON g.signature = cs.signature AND g.gone_run IS NULL ORDER BY cs.scene_id`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: listing scenes in live groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

@@ -312,13 +312,16 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if byPair {
 			vetoed[groups[i].Signature] = true
 		}
-		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], heldFor[groups[i].Signature], awaiting, runID); err != nil {
+		if err := p.judgeCanonical(ctx, l, &groups[i], stored[groups[i].Signature], heldFor[groups[i].Signature], awaiting); err != nil {
 			return Summary{}, err
 		}
 	}
 
 	if err := l.ReplaceGroups(ctx, runID, groups); err != nil {
 		return Summary{}, fmt.Errorf("evidence: replacing groups: %w", err)
+	}
+	if err := MarkScenes(ctx, l, runID); err != nil {
+		return Summary{}, err
 	}
 
 	summary := summarize(groups)
@@ -369,7 +372,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 //
 // Without usable canonicals the duration-only verdict can be `certain` for a
 // cut, so a stored partial/mistag, or a group awaiting a refetch, goes to review.
-func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool, runID int64) error {
+func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool) error {
 	switch g.Verdict {
 	case Certain, Conflicted, Rejected:
 	default:
@@ -385,11 +388,7 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 	}
 	switch j.State {
 	case canonJudged:
-		decide := canonicalMayDecide(g, confirmed)
-		if err := recordCuts(ctx, l, j, decide, awaiting, runID); err != nil {
-			return err
-		}
-		if !decide {
+		if !canonicalMayDecide(g, confirmed) {
 			return nil
 		}
 	case canonMissing, canonUnresolved, canonSingleScene:

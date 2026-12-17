@@ -108,18 +108,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 
 	for _, g := range groups {
 		if g.Verdict == ledger.VerdictQuarantined {
-			// Applied already, so its verdict is not rejudge's; but a keeper
-			// found shorter since must be marked before prune deletes for it.
-			j, err := judgeAgainstCanonicals(ctx, l, g, false, trimmed)
-			if err != nil {
-				return RejudgeSummary{}, err
-			}
-			if j.State == canonJudged {
-				if err := recordCuts(ctx, l, j, false, awaiting, 0); err != nil {
-					return RejudgeSummary{}, err
-				}
-			}
-			continue
+			continue // applied: not rejudge's to move; markScenes covers its files
 		}
 		base, err := scanVerdict(ctx, l, g)
 		if err != nil {
@@ -137,9 +126,6 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		newVerdict, reason := confirmedVerdict(j, confirmed)
 		evs := j.Evidence
 		if j.State == canonJudged {
-			if err := recordCuts(ctx, l, j, canonicalMayDecide(&g, confirmed), awaiting, 0); err != nil {
-				return RejudgeSummary{}, err
-			}
 			var hold []Evidence
 			newVerdict, reason, hold = awaitingCap(newVerdict, reason, g.SceneIDs, awaiting)
 			evs = append(evs, hold...)
@@ -205,6 +191,9 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		}
 	}
 
+	if err := MarkScenes(ctx, l, 0); err != nil {
+		return RejudgeSummary{}, err
+	}
 	sum.Duration = time.Since(start)
 	return sum, nil
 }
@@ -801,39 +790,42 @@ func CompleteSceneIDs(g ledger.Group) []string {
 	return out
 }
 
-// recordCuts keeps the one thing a canonical judgement must never lose: which
-// files it found shorter. The mark is per file, so no later verdict, group or
-// evidence rewrite drops it, and plan never keeps a marked file. Only a
-// judgement that may decide, on rows none of which await a refetch, clears it.
-func recordCuts(ctx context.Context, l *ledger.Ledger, j canonicalJudgement, decide bool, awaiting map[string]bool, runID int64) error {
-	for _, s := range j.Judgements {
-		var err error
-		switch {
-		case s.Class == classShorter:
-			err = l.MarkCut(ctx, s.SceneID, ledger.CutMark{Source: s.Source, Origin: s.Origin, Canon: s.Canon,
-				Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", s.Actual, s.Canon, orUnknown(s.Source))}, runID)
-		case s.Class == classMatch && decide && !awaiting[s.SceneID]:
-			err = clearIfAnswered(ctx, l, s, j.Canons[s.SceneID])
-		}
-		if err != nil {
-			return fmt.Errorf("evidence: %w", err)
-		}
+// MarkScenes measures every scene in a live group, whatever its group's
+// verdict or how far its group could be judged, against each answer on file
+// for it, at the default trimmed line whatever the command line says. A file
+// shorter than an answer is marked for that answer; a file matching an answer
+// lifts that answer's mark and no other. plan never keeps a marked file, so
+// this alone decides whether a cut can be kept.
+func MarkScenes(ctx context.Context, l *ledger.Ledger, runID int64) error {
+	ids, err := l.LiveGroupScenes(ctx)
+	if err != nil {
+		return fmt.Errorf("evidence: %w", err)
 	}
-	return nil
-}
-
-// clearIfAnswered lifts a mark only on the word of the source that set it: a
-// row from that source (and endpoint, where the mark knows it) on which the
-// file matches at the default trimmed line. The stricter answer going away,
-// or a looser threshold on the command line, is no such word.
-func clearIfAnswered(ctx context.Context, l *ledger.Ledger, s sceneJudgement, rows []ledger.Canonical) error {
-	m, ok, err := l.CutMarkOf(ctx, s.SceneID)
-	if err != nil || !ok {
-		return err
+	canons, err := l.Canonicals(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("evidence: %w", err)
 	}
-	for _, c := range rows {
-		if c.Source == m.Source && (m.Origin == "" || c.Origin == m.Origin) && classify(s.Actual, c.Duration, DefaultTrimmed) == classMatch {
-			return l.ClearCut(ctx, s.SceneID)
+	canons = usableCanonicals(canons)
+	files, err := l.PrimaryFiles(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("evidence: %w", err)
+	}
+	for _, id := range ids {
+		f, ok := files[id]
+		if !ok || f.Duration <= 0 {
+			continue
+		}
+		for _, c := range canons[id] {
+			switch classify(f.Duration, c.Duration, DefaultTrimmed) {
+			case classShorter:
+				err = l.MarkCut(ctx, id, ledger.CutMark{Source: c.Source, Origin: c.Origin, Canon: c.Duration,
+					Detail: fmt.Sprintf("%.0fs vs %.0fs canonical (%s)", f.Duration, c.Duration, orUnknown(c.Source))}, runID)
+			case classMatch:
+				err = l.ClearCutFrom(ctx, id, c.Source, c.Origin)
+			}
+			if err != nil {
+				return fmt.Errorf("evidence: %w", err)
+			}
 		}
 	}
 	return nil

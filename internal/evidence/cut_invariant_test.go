@@ -17,7 +17,7 @@ import (
 // chooses, while no answer ever shows it complete. Scene 2 is the cut: 105 s
 // short of 6000 s, and the larger file, so quality alone would keep it.
 func TestACutIsNeverKept(t *testing.T) {
-	ops := []string{"scan", "rejudge", "stale", "drop", "refetch", "confirm", "dismiss", "restore", "third", "lenient", "zero"}
+	ops := []string{"scan", "rejudge", "stale", "drop", "refetch", "confirm", "dismiss", "restore", "third", "lenient", "zero", "disagree", "dropone"}
 	for seed := uint64(1); seed <= 300; seed++ {
 		r := rand.New(rand.NewPCG(seed, seed*7))
 		ctx := context.Background()
@@ -53,6 +53,12 @@ func TestACutIsNeverKept(t *testing.T) {
 				for _, id := range scenes {
 					putCanonical(t, l, id, "fss", "", 5960)
 				}
+			case "disagree":
+				for _, id := range scenes {
+					putCanonical(t, l, id, "fss", "", 5600)
+				}
+			case "dropone":
+				mustExec(t, l, `DELETE FROM canonical WHERE scene_id = '1'`)
 			case "zero":
 				mustExec(t, l, `UPDATE canonical SET duration = 0 WHERE source = 'stash-box'`)
 			case "confirm", "dismiss":

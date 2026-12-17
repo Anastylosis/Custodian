@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	stash "github.com/Anastylosis/stash-go"
 )
 
 // Upgrading to v10 marks every scene a stored judgement found shorter, and
@@ -52,6 +54,11 @@ func TestUpgradeSeedsCutsAndCarriesOldHolds(t *testing.T) {
 func TestMarkCompleteKeepsAFileUnmarked(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLedger(t)
+	runID, _ := l.BeginRun(ctx, "full", "")
+	if err := l.UpsertScenes(ctx, runID, []stash.Scene{{ID: "7", Files: []stash.File{{ID: "f7", Path: "/d/x.mp4",
+		Fingerprints: []stash.Fingerprint{{Type: "oshash", Value: "abc123"}}}}}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.MarkCut(ctx, "7", CutMark{Source: "stash-box", Canon: 6000, Detail: "short"}, 0); err != nil {
 		t.Fatal(err)
 	}

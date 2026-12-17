@@ -234,12 +234,11 @@ CREATE TABLE IF NOT EXISTS canonical (
 
 CREATE INDEX IF NOT EXISTS idx_canonical_scene ON canonical(scene_id);
 
--- A file a canonical judgement found shorter than a scene's runtime, per
--- (file, scene): the same bytes can be a cut of one scene and complete for
--- another. file_key is the file's oshash, or scene:<id> without one. source,
--- origin and canon are the answer it fell short of — only an answer from that
--- same source showing it complete clears the mark. plan never keeps a marked
--- file.
+-- A file found shorter than one answer for its scene, per (file, scene,
+-- source, origin): the same bytes can be a cut of one scene and complete for
+-- another, and each answer accuses and acquits only for itself. file_key is
+-- the file's oshash, or scene:<id> without one. plan never keeps a file with
+-- any row here.
 CREATE TABLE IF NOT EXISTS cut_suspect (
   file_key TEXT NOT NULL,
   scene_id TEXT NOT NULL,
@@ -248,5 +247,5 @@ CREATE TABLE IF NOT EXISTS cut_suspect (
   canon    REAL NOT NULL DEFAULT 0,
   detail   TEXT NOT NULL DEFAULT '',
   run_id   INTEGER,
-  PRIMARY KEY (file_key, scene_id)
+  PRIMARY KEY (file_key, scene_id, source, origin)
 );
