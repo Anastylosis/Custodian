@@ -301,7 +301,7 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 // speaks — two different fixes, and both would otherwise show up only as
 // "library: cannot be opened" once the sample-path check below got to them.
 func doctorStashPlugin(ctx context.Context, out io.Writer, client *stash.Client) int {
-	fs := stashfs.New(stashfs.NewExecuteRunner(client), stashfs.DefaultPluginID)
+	fs := stashfs.New(client, stashfs.DefaultPluginID)
 	info, err := fs.Probe(ctx)
 	switch {
 	case err == nil:

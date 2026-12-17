@@ -37,9 +37,10 @@ func graphqlStub(t *testing.T, reply string) (*stash.Client, *struct {
 	return stash.NewClient(srv.URL, stash.WithAPIKey("placeholder-key")), got
 }
 
-func TestExecuteRunner(t *testing.T) {
+// *stash.Client is the Runner: the call it sends is the one the plugin answers.
+func TestClientAsRunner(t *testing.T) {
 	client, got := graphqlStub(t, `{"data":{"runPluginOperation":{"ok":true,"exists":true}}}`)
-	fs := New(NewExecuteRunner(client), "")
+	fs := New(client, "")
 
 	ok, err := fs.Exists(context.Background(), "/data/lib/Some Performer/clip.en.srt")
 	if err != nil || !ok {
@@ -60,25 +61,18 @@ func TestExecuteRunner(t *testing.T) {
 	}
 }
 
-func TestExecuteRunner_Failures(t *testing.T) {
+func TestClientAsRunner_Failures(t *testing.T) {
 	ctx := context.Background()
 
 	// What Stash says for a plugin id it does not know.
 	client, _ := graphqlStub(t, `{"data":null,"errors":[{"message":"plugin with id custodian-fs not found"}]}`)
-	_, err := New(NewExecuteRunner(client), "").Probe(ctx)
+	_, err := New(client, "").Probe(ctx)
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("Probe = %v", err)
 	}
 
 	client, _ = graphqlStub(t, `{"data":[]}`)
-	if _, err := NewExecuteRunner(client).RunPluginOperation(ctx, "custodian-fs", nil); err == nil {
+	if _, err := New(client, "").Exists(ctx, "/data/x.en.srt"); err == nil {
 		t.Error("an undecodable data object must be an error")
-	}
-
-	if _, err := NewExecuteRunner(nil).RunPluginOperation(ctx, "custodian-fs", nil); err == nil {
-		t.Error("a nil client must be an error, not a panic")
-	}
-	if _, err := NewExecuteRunner(client).RunPluginOperation(ctx, "", nil); err == nil {
-		t.Error("an empty plugin id must be an error")
 	}
 }

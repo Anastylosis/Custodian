@@ -80,10 +80,8 @@ var ErrPluginIncompatible = errors.New("stashfs: the custodian-fs plugin is an i
 
 // Runner is the one Stash call this backend needs.
 //
-// It is an interface for two reasons: tests drive the real plugin logic
-// through it without a Stash, and stash-go's own RunPluginOperation — which
-// has this exact signature — can replace NewExecuteRunner the day it is
-// released, by passing the *stash.Client itself.
+// *stash.Client satisfies it; it is an interface so tests can drive the real
+// plugin logic through it without a Stash.
 type Runner interface {
 	RunPluginOperation(ctx context.Context, pluginID string, args map[string]any) (json.RawMessage, error)
 }

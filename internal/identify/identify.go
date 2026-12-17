@@ -18,7 +18,6 @@ package identify
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -378,33 +377,18 @@ func performerNamesOf(s *stash.ScrapedScene) []string {
 	return names
 }
 
-// scrapedSceneURLFields mirrors stash-go's unexported scrapedSceneFields
-// selection (scrape.go) field for field, so the two decode into the same
-// [stash.ScrapedScene] shape. Duplicated here because scrapeSceneURL is not
-// wrapped yet — logged in REBUILD.md §6, "reached through Execute".
-const scrapedSceneURLFields = `
-	title code date details director urls image duration remote_site_id
-	studio { name stored_id remote_site_id url }
-	performers { name gender remote_site_id stored_id images country birthdate }
-	tags { name stored_id }`
-
 // scrapeSceneURL asks Stash's URL scraper about one URL, read-only. A nil
 // result with no error means the scraper had nothing for this URL, which is
 // the ordinary answer for a page it doesn't recognise, not a failure.
 func scrapeSceneURL(ctx context.Context, client *stash.Client, url string) (*stash.ScrapedScene, error) {
-	data, err := client.Execute(ctx,
-		`query($url: String!) { scrapeSceneURL(url: $url) {`+scrapedSceneURLFields+`} }`,
-		map[string]any{"url": url})
+	scraped, found, err := client.ScrapeSceneURL(ctx, url)
 	if err != nil {
-		return nil, fmt.Errorf("identify: scraping url %q: %w", url, err)
+		return nil, fmt.Errorf("identify: %w", err)
 	}
-	var result struct {
-		ScrapeSceneURL *stash.ScrapedScene `json:"scrapeSceneURL"`
+	if !found {
+		return nil, nil
 	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("identify: decoding scraped url %q: %w", url, err)
-	}
-	return result.ScrapeSceneURL, nil
+	return &scraped, nil
 }
 
 // runIdentifyJob hands sceneIDs to Stash's MetadataIdentify, restricted to

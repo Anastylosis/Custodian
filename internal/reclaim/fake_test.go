@@ -198,7 +198,8 @@ func (f *fakeStash) answer(op string, vars map[string]any) string {
 			return `{"data":{"findTags":{"tags":[]}}}`
 		}
 		f.nameTag(vars["v"])
-		return fmt.Sprintf(`{"data":{"findTags":{"tags":[{"id":%q,"name":"t"}]}}}`, f.tagID)
+		name, _ := vars["v"].(string) // stash-go checks the name it gets back
+		return fmt.Sprintf(`{"data":{"findTags":{"tags":[{"id":%q,"name":%q}]}}}`, f.tagID, name)
 	case "findTagsByAlias":
 		return `{"data":{"findTags":{"tags":[]}}}`
 	case "tagCreate":

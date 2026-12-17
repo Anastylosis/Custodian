@@ -68,7 +68,7 @@ var dialSSH = func(ctx context.Context, c vfs.SSHConfig) (vfs.FS, error) {
 // dialSSH, it is a variable so tests can hand the dispatcher a fake Runner —
 // one backed by a real fsplugin.Handler over a temp directory, or a scripted
 // one — without a Stash connection to dial through.
-var newExecuteRunner = stashfs.NewExecuteRunner
+var newExecuteRunner = func(c *stash.Client) stashfs.Runner { return c }
 
 // OpenFS resolves sidecars.access to a library backend. Every command that
 // touches the library's files goes through it, so a spelling means the same
