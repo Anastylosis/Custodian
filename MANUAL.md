@@ -264,9 +264,13 @@ that was withdrawn, or a link you deleted, should not leave its runtime
 behind. `--refresh` extends the question to scenes whose answers still look
 fine, which is how a runtime the stash-box has since corrected gets noticed.
 Another source's answer is never touched while it still describes the scene.
-One that no longer does, filed under an endpoint or catalogue path you have
-since removed from the config, is retired (`retired N` in the report) by a
-plain `canon` that ran every configured source, unchanged by flags.
+One that no longer does and that none of this run's sources gave again —
+filed under an endpoint or catalogue path you have since removed, or under a
+stash-box `canon` is not set to ask — is retired (`retired N` in the report)
+by a plain `canon` that ran every configured source, unchanged by flags. A
+server with no stash-box configured, or several and none chosen, counts as
+having none for this; one Custodian could not reach does not, and then
+nothing is retired.
 
 Answers stored by a custodian from before this rule carry no such record.
 They are treated as unknown, not trusted. After upgrading, `scan` and

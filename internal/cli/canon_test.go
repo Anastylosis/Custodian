@@ -152,13 +152,23 @@ func TestBuildCanonSourcesIsCompleteOnlyForTheConfiguredSet(t *testing.T) {
 		})
 	}
 
+	// A server with no stash-box, none configured: that is the whole set.
 	resetCanonFlags()
 	_, complete, err := buildCanonSources(context.Background(), &config.Config{}, stashBoxesServer(t))
 	if err != nil {
 		t.Fatalf("buildCanonSources: %v", err)
 	}
-	if complete {
-		t.Error("complete = true with no stash-box reachable, want false")
+	if !complete {
+		t.Error("complete = false with no stash-box configured anywhere, want true")
+	}
+
+	// A Stash that cannot be asked may have one: not complete.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	if _, complete, _ = buildCanonSources(context.Background(), &config.Config{}, stash.NewClient(srv.URL)); complete {
+		t.Error("complete = true with Stash unreachable, want false")
 	}
 }
 

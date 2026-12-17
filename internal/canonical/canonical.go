@@ -97,7 +97,7 @@ func (r Report) String() string {
 			s.Source+":", s.LookedUp, s.Matched, s.Unmatched, s.Ambiguous, s.Removed)
 	}
 	if r.Retired > 0 {
-		fmt.Fprintf(&b, "  retired %d answer(s) filed under a source no longer configured\n", r.Retired)
+		fmt.Fprintf(&b, "  retired %d answer(s) no configured source vouches for any more\n", r.Retired)
 	}
 	return b.String()
 }

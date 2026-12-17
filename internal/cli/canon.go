@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -39,7 +40,9 @@ again. A scene holding an answer that no longer counts, including one stored
 before custodian recorded this, is asked about whatever its group's verdict.
 When a source has no match for a scene it is asked about, its earlier answer
 for that scene is removed; when every configured source has answered, an
-answer filed under a source no longer configured is retired.
+answer that no longer counts and that none of them gave is retired: one
+filed under a source no longer configured, or under a stash-box canon is not
+set to ask.
 
 Rejected groups are looked up because a rejection for a stash_id conflict is
 the one verdict the endpoint itself can overturn: "custodian rejudge" reads
@@ -118,8 +121,8 @@ func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Cl
 		complete = flagCanonEndpoint == "" && flagCanonFSSDB == "" && flagCanonFSSJSON == ""
 		if src, err := stashBoxSource(ctx, cfg, client); err == nil {
 			sources = append(sources, src)
-		} else {
-			complete = false
+		} else if !errors.Is(err, errNoDefaultBox) {
+			complete = false // Stash could not be asked, so a configured box may be missing
 		}
 		if fss := fssSource(cfg); fss.DBPath != "" || fss.JSONDir != "" {
 			sources = append(sources, fss)
@@ -133,6 +136,10 @@ func buildCanonSources(ctx context.Context, cfg *config.Config, client *stash.Cl
 // stashBoxSource resolves the endpoint to scrape: --endpoint, then
 // sources.stash_box_endpoint, then the server's only configured stash-box
 // if it has exactly one.
+// errNoDefaultBox: no endpoint is configured and the server has none or
+// several, so no stash-box is part of the configured set.
+var errNoDefaultBox = errors.New("no default stash-box")
+
 func stashBoxSource(ctx context.Context, cfg *config.Config, client *stash.Client) (canonical.StashBoxSource, error) {
 	endpoint := pick(flagCanonEndpoint, cfg.Sources.StashBoxEndpoint)
 	if endpoint == "" {
@@ -142,7 +149,7 @@ func stashBoxSource(ctx context.Context, cfg *config.Config, client *stash.Clien
 		}
 		if len(boxes) != 1 {
 			return canonical.StashBoxSource{}, fmt.Errorf(
-				"canon: no --endpoint given and the server has %d stash-boxes configured (want exactly 1 to default to)", len(boxes))
+				"canon: no --endpoint given and the server has %d stash-boxes configured (want exactly 1 to default to): %w", len(boxes), errNoDefaultBox)
 		}
 		endpoint = boxes[0].Endpoint
 	}
