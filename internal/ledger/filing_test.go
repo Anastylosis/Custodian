@@ -172,8 +172,8 @@ func TestLiveFilePathsCoversEveryFileNotJustPrimary(t *testing.T) {
 		"/lib/b.mp4":     "2",
 	}
 	for path, sceneID := range want {
-		if paths[path] != sceneID {
-			t.Errorf("paths[%q] = %q, want %q", path, paths[path], sceneID)
+		if paths[path].SceneID != sceneID {
+			t.Errorf("paths[%q] = %q, want %q", path, paths[path].SceneID, sceneID)
 		}
 	}
 	if len(paths) != len(want) {

@@ -102,6 +102,10 @@ func hasPathPrefix(p, prefix string) bool {
 	if !strings.HasPrefix(p, prefix) {
 		return false
 	}
+	// A prefix that is itself a root ("/", `C:\`) covers everything under it.
+	if strings.HasSuffix(prefix, "/") || strings.HasSuffix(prefix, `\`) {
+		return true
+	}
 	rest := p[len(prefix):]
 	return strings.HasPrefix(rest, "/") || strings.HasPrefix(rest, `\`)
 }
@@ -154,7 +158,7 @@ func (m *Mapper) ToStash(localPath string) (string, error) {
 	if rest == "" {
 		return r.StashPrefix, nil
 	}
-	return r.StashPrefix + "/" + rest, nil
+	return strings.TrimSuffix(r.StashPrefix, "/") + "/" + rest, nil
 }
 
 // hasLocalPrefix is hasPathPrefix with case-insensitivity for Windows-style

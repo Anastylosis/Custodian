@@ -68,7 +68,8 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 
 	ctx := context.Background()
 	endpoint := flagIdentifyEndpoint
-	if flagIdentifyVia == "stash-box" {
+	// Stash's identify needs a source even for URL-scraped scenes.
+	if flagIdentifyVia == "stash-box" || (flagIdentifyCommit && endpoint == "") {
 		endpoint, err = resolveIdentifyEndpoint(ctx, cfg, client)
 		if err != nil {
 			return err

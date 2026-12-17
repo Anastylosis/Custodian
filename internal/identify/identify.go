@@ -414,6 +414,9 @@ func runIdentifyJob(ctx context.Context, client *stash.Client, l *ledger.Ledger,
 			return err
 		}
 		rep.JobStatus = string(job.Status)
+		if job.Status != stash.JobFinished {
+			return fmt.Errorf("identify: job %s ended %s, not finished", jobID, job.Status)
+		}
 		return nil
 	})
 	if err != nil {

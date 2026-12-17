@@ -4,6 +4,7 @@ package organize
 
 import (
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -173,19 +174,22 @@ func renderTemplate(tmpl string, vars map[string]string, cfg *config.OrganizeCon
 // to replace spaces within each value. Each value is sanitized first
 // (slashes removed, control chars stripped) to prevent path injection.
 func substituteVars(s string, vars map[string]string, spaceChar string) string {
-	for key, val := range vars {
-		placeholder := "{" + key + "}"
-		if !strings.Contains(s, placeholder) {
-			continue
+	// One pass over the template: a value is never scanned for placeholders,
+	// so a title holding "{performer}" renders the same on every run.
+	return placeholderRe.ReplaceAllStringFunc(s, func(ph string) string {
+		val, ok := vars[ph[1:len(ph)-1]]
+		if !ok {
+			return ph
 		}
 		rendered := sanitizeValue(val)
 		if spaceChar != " " && spaceChar != "" {
 			rendered = strings.ReplaceAll(rendered, " ", spaceChar)
 		}
-		s = strings.ReplaceAll(s, placeholder, rendered)
-	}
-	return s
+		return rendered
+	})
 }
+
+var placeholderRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
 
 // illegalCharsReplacer removes or replaces the punctuation Windows and SMB
 // shares disallow in a path component. It is package-level so

@@ -33,7 +33,8 @@ func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, 
 	buckets := map[string][]ledger.SceneSignals{}
 	var keys []string
 	for _, sc := range scenes {
-		if sc.Title == "" || sc.Date == "" {
+		// A title that folds to nothing (non-Latin, or only "4K") is no title.
+		if textmatch.Key(sc.Title) == "" || sc.Date == "" {
 			continue
 		}
 		key := textmatch.Key(sc.Title) + "|" + sc.Date
@@ -61,7 +62,13 @@ func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, 
 			if already {
 				continue
 			}
-			groups = append(groups, titleDateGroup(comp))
+			g := titleDateGroup(comp)
+			conflicts, err := stashIDConflictEvidence(ctx, l, "title_date", g.SceneIDs)
+			if err != nil {
+				return nil, err
+			}
+			g.Evidence = append(g.Evidence, conflicts...)
+			groups = append(groups, g)
 		}
 	}
 	return groups, nil

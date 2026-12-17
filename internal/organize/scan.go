@@ -133,9 +133,14 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 // claimTarget resolves target-path collisions, converting e (and, if it was
 // the first claimant, the entry that got there first) to "conflict" and
 // correcting the move/rename counts it had already been added to.
-func claimTarget(e *Entry, target, sceneID string, existing map[string]string, targetSeen map[string]*Entry, res *ScanResult) {
-	if occupant, occupied := existing[target]; occupied && occupant != sceneID {
-		conflict(e, res, fmt.Sprintf("target path already occupied by scene %s", occupant))
+func claimTarget(e *Entry, target, sceneID string, existing map[string]ledger.FileAt, targetSeen map[string]*Entry, res *ScanResult) {
+	// Any other file there is in the way, the same scene's other file too.
+	if occupant, occupied := existing[target]; occupied && occupant.FileID != e.FileID {
+		what := "scene " + occupant.SceneID
+		if occupant.SceneID == sceneID {
+			what = "this scene's other file " + occupant.FileID
+		}
+		conflict(e, res, fmt.Sprintf("target path already occupied by %s", what))
 		return
 	}
 	if first, ok := targetSeen[target]; ok {

@@ -162,6 +162,12 @@ all of them, and a policy reads the whole picture.
 | `filename` | structured filenames agree after normalisation |
 | `title_date` | title, date and studio agree; duration corroborates but never decides alone |
 
+Titles are compared by their Latin letters and digits only, so a title with
+none (Japanese, Cyrillic, or just "4K") counts as no title: `filename`,
+`title_date` and the FSS runtime lookup never match on it. Every generator
+records a disagreeing stash-box id (two different ids on one endpoint), so a
+group found by any of them can come out `rejected`.
+
 Verdicts:
 
 | Verdict | Meaning |
@@ -308,7 +314,10 @@ sets `stash_ids` itself. `--via` is required.
   are asked, through Stash's own URL scraper, what that page says. Empty
   `title`/`code`/`date`/`details`/`director` fields are filled from the
   answer (never overwritten); a stash-box id in the answer is handed to
-  Stash's own `metadataIdentify`, restricted to that one scene.
+  Stash's own `metadataIdentify`, restricted to that one scene. That needs a
+  stash-box to name as its source: `--endpoint`, `sources.stash_box_endpoint`,
+  or the server's only one — `--commit` refuses up front without one. A job
+  Stash ends other than finished is reported as failed.
 - **`--via stash-box`** — scenes with no `stash_id` are pre-screened with
   `scrapeMultiScenes`: only a scene with exactly one candidate whose
   duration matches within the trimmed tolerance (5%/90s) is handed to

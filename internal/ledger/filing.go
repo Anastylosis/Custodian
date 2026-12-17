@@ -107,20 +107,26 @@ func (l *Ledger) DuplicateLoserSceneIDs(ctx context.Context) (map[string]bool, e
 // LiveFilePaths maps every live file's path to its owning scene id — `file`
 // (organize)'s on-disk collision check: a target path already claimed by a
 // different scene's file is a conflict, not a move.
-func (l *Ledger) LiveFilePaths(ctx context.Context) (map[string]string, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT path, scene_id FROM file WHERE gone_run IS NULL`)
+func (l *Ledger) LiveFilePaths(ctx context.Context) (map[string]FileAt, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT path, scene_id, id FROM file WHERE gone_run IS NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: querying live file paths: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := map[string]string{}
+	out := map[string]FileAt{}
 	for rows.Next() {
-		var path, sceneID string
-		if err := rows.Scan(&path, &sceneID); err != nil {
+		var path string
+		var f FileAt
+		if err := rows.Scan(&path, &f.SceneID, &f.FileID); err != nil {
 			return nil, fmt.Errorf("ledger: scanning live file path row: %w", err)
 		}
-		out[path] = sceneID
+		out[path] = f
 	}
 	return out, rows.Err()
+}
+
+// FileAt is the live file at a path, and its scene.
+type FileAt struct {
+	SceneID, FileID string
 }

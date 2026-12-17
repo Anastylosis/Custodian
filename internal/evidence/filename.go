@@ -35,6 +35,9 @@ func (FilenameGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, e
 		if !ok {
 			continue
 		}
+		if textmatch.Key(p.Title) == "" {
+			continue // a title that folds to nothing names no scene
+		}
 		parsed[sc.SceneID] = p
 		key := filenameKey(p)
 		buckets[key] = append(buckets[key], sc)

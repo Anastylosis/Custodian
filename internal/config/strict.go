@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"regexp"
 	"strings"
@@ -29,8 +30,21 @@ func decodeStrict(data []byte, cfg *Config) error {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
+	stripped := false
 	for k := range retired {
-		delete(doc, k)
+		if _, ok := doc[k]; ok {
+			delete(doc, k)
+			stripped = true
+		}
+	}
+	if !stripped {
+		// Nothing to strip: decode the file itself, so errors name its lines.
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+			return unknownKeyError(err)
+		}
+		return nil
 	}
 
 	// Re-marshal the filtered document and decode that, rather than the

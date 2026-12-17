@@ -23,7 +23,15 @@ func (StashIDGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, er
 
 	groups := make([]Group, 0, len(clusters))
 	for _, c := range clusters {
-		groups = append(groups, stashIDGroup(c))
+		g := stashIDGroup(c)
+		// Sharing one endpoint's id does not outweigh another endpoint giving
+		// the scenes different ids: that is a rejection's doubt.
+		conflicts, err := stashIDConflictEvidence(ctx, l, "stash_id", g.SceneIDs)
+		if err != nil {
+			return nil, err
+		}
+		g.Evidence = append(g.Evidence, conflicts...)
+		groups = append(groups, g)
 	}
 	return groups, nil
 }

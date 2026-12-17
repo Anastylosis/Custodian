@@ -223,6 +223,9 @@ func indexByTitle(rows []fssRow) map[string][]fssRow {
 	idx := make(map[string][]fssRow, len(rows))
 	for _, r := range rows {
 		k := textmatch.Key(r.Title)
+		if k == "" {
+			continue // folds to nothing: it would match every such title
+		}
 		idx[k] = append(idx[k], r)
 	}
 	return idx
@@ -234,7 +237,11 @@ func indexByTitle(rows []fssRow) map[string][]fssRow {
 // Exact key equality only: Equivalent's plural/truncation classes need a
 // linear scan per miss, which a 128k-row catalogue turns into minutes.
 func candidatesByTitle(title string, index map[string][]fssRow) []fssRow {
-	return index[textmatch.Key(title)]
+	k := textmatch.Key(title)
+	if k == "" {
+		return nil
+	}
+	return index[k]
 }
 
 // filterByDate keeps the rows whose date agrees with sceneDate: equal (by

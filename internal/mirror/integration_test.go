@@ -126,8 +126,8 @@ func TestIntegrationSyncDecodesVideoFields(t *testing.T) {
 	}
 
 	sceneIDs := make([]string, 0, len(paths))
-	for _, id := range paths {
-		sceneIDs = append(sceneIDs, id)
+	for _, f := range paths {
+		sceneIDs = append(sceneIDs, f.SceneID)
 	}
 	primaries, err := l.PrimaryFiles(ctx, sceneIDs)
 	if err != nil {
