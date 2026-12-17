@@ -7,9 +7,11 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	stash "github.com/Anastylosis/stash-go"
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxPathLen is the maximum total path length we'll produce. Paths longer
@@ -22,6 +24,12 @@ const maxPathLen = 240 // leave room for the _{id}.ext suffix
 // to nothing.
 func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfig) (string, string) {
 	vars := extractVars(scene, file, cfg)
+	if cfg.UnicodeNames {
+		// One name in two normalisations must file to one folder.
+		for k, v := range vars {
+			vars[k] = norm.NFC.String(v)
+		}
+	}
 
 	// Required fields are checked twice: first that Stash gave us something
 	// at all, then that the something survives sanitising. Checking only the
@@ -34,7 +42,7 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.Organiz
 		if v == "" {
 			return "", "missing required field: " + field
 		}
-		if sanitizedFieldEmpty(v) {
+		if sanitizedFieldEmpty(v, cfg.UnicodeNames) {
 			return "", "not fileable: " + field + " is empty after sanitising"
 		}
 	}
@@ -154,7 +162,7 @@ func renderTemplate(tmpl string, vars map[string]string, cfg *config.OrganizeCon
 
 	// Clean up any double separators or trailing slashes.
 	result := path.Join(dir, base)
-	return sanitizePath(result)
+	return sanitizePath(result, cfg.UnicodeNames)
 }
 
 // substituteVars replaces {key} placeholders with values, using spaceChar
@@ -189,30 +197,29 @@ var illegalCharsReplacer = strings.NewReplacer(
 	"|", "",
 )
 
-// keepRune reports whether sanitizePath keeps r. Everything printable-ASCII
-// is kept, as before (illegalCharsReplacer has already dealt with the bytes
-// that are not welcome there); outside that range a letter or digit is kept
-// too — REBUILD.md records no ASCII-only decision, and blanket-stripping
-// every non-ASCII byte silently deleted a non-Latin performer or studio name
-// instead of just, say, a diacritic. Anything else — emoji, other symbols,
-// control characters — is still removed: those are what actually cause
-// trouble on NFS/SMB/Windows, not a person's own alphabet.
-func keepRune(r rune) bool {
+// keepRune reports whether sanitizePath keeps r. Printable ASCII always
+// (illegalCharsReplacer has already dealt with the bytes not welcome there).
+// With organize.unicode_names, letters, digits and the combining marks many
+// scripts spell with are kept too; off by default, because turning it on
+// re-spells every filed path with a non-ASCII letter. Emoji, other symbols
+// and control characters go either way.
+func keepRune(r rune, unicodeNames bool) bool {
 	if r >= 0x20 && r <= 0x7E {
 		return true
 	}
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
+	if !unicodeNames {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.In(r, unicode.Mn, unicode.Mc)
 }
 
 // sanitizePath cleans up characters that are problematic in filenames.
-func sanitizePath(p string) string {
+func sanitizePath(p string, unicodeNames bool) string {
 	// Replace characters that cause trouble on common filesystems.
 	p = illegalCharsReplacer.Replace(p)
 
-	// Strip emoji, symbols and control characters; keep letters and digits
-	// in any script.
 	p = strings.Map(func(r rune) rune {
-		if keepRune(r) {
+		if keepRune(r, unicodeNames) {
 			return r
 		}
 		return -1
@@ -268,11 +275,11 @@ func sanitizeValue(v string) string {
 // component gets (mirroring sanitizePath's own TrimFunc below). A field
 // present in the metadata but empty by the end of that is not fileable, and
 // must say so rather than let path.Clean quietly drop the component.
-func sanitizedFieldEmpty(v string) bool {
+func sanitizedFieldEmpty(v string, unicodeNames bool) bool {
 	v = sanitizeValue(v)
 	v = illegalCharsReplacer.Replace(v)
 	v = strings.Map(func(r rune) rune {
-		if keepRune(r) {
+		if keepRune(r, unicodeNames) {
 			return r
 		}
 		return -1
@@ -302,6 +309,10 @@ func truncatePath(fullPath string, sceneID string) string {
 
 	base := strings.TrimSuffix(path.Base(fullPath), ext)
 	if len(base) > available {
+		// Cut on a rune boundary: a split rune is an invalid name.
+		for available > 0 && !utf8.RuneStart(base[available]) {
+			available--
+		}
 		base = base[:available]
 	}
 	// Trim trailing dots/spaces from the truncated base.

@@ -87,3 +87,23 @@ func TestSchemaStructsByNameFindsKnownTypes(t *testing.T) {
 		}
 	}
 }
+
+// MANUAL.md's reference config must load under strict keys.
+func TestManualsConfigExampleLoads(t *testing.T) {
+	doc, err := os.ReadFile("../../MANUAL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(doc), "The shape:\n\n```yaml\n")
+	if !ok {
+		t.Fatal("MANUAL.md has no config example after \"The shape:\"")
+	}
+	example, _, _ := strings.Cut(rest, "```")
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(example), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err != nil {
+		t.Errorf("MANUAL.md's config example does not load: %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	stash "github.com/Anastylosis/stash-go"
@@ -262,18 +263,21 @@ func TestComputeTargetPathBackslashInPerformer(t *testing.T) {
 	}
 }
 
-// A performer or studio name entirely outside Latin script is not an error:
-// REBUILD.md records no ASCII-only decision. Before this fix, sanitizePath's
-// blanket non-ASCII strip deleted a name like this down to nothing, and
-// path.Clean silently dropped the now-empty folder component — filing the
-// scene into base_dir instead of under the performer.
+func unicodeCfg() *config.OrganizeConfig {
+	cfg := defaultCfg()
+	cfg.UnicodeNames = true
+	return cfg
+}
+
+// With unicode_names, a name entirely outside Latin script files under its
+// own folder.
 func TestComputeTargetPathNonLatinPerformerFilesUnderItsOwnFolder(t *testing.T) {
 	scene := &stash.Scene{
 		ID: "42", Title: "Title", Date: "2024-01-01",
 		Performers: []stash.Performer{{Name: "田中さくら"}},
 	}
 	file := &stash.File{Basename: "x.mp4", Height: 1080}
-	target, reason := ComputeTargetPath(scene, file, defaultCfg())
+	target, reason := ComputeTargetPath(scene, file, unicodeCfg())
 	if reason != "" {
 		t.Fatalf("reason = %q, want the scene to file", reason)
 	}
@@ -297,7 +301,7 @@ func TestComputeTargetPathPartiallyNonLatinPerformerIsNotMangled(t *testing.T) {
 		Performers: []stash.Performer{{Name: "José García"}},
 	}
 	file := &stash.File{Basename: "x.mp4", Height: 1080}
-	target, reason := ComputeTargetPath(scene, file, defaultCfg())
+	target, reason := ComputeTargetPath(scene, file, unicodeCfg())
 	if reason != "" {
 		t.Fatalf("reason = %q, want the scene to file", reason)
 	}
@@ -364,4 +368,51 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// Off by default: an already-filed library keeps its ASCII spelling, and a
+// name with no ASCII left is refused rather than filed under base_dir.
+func TestComputeTargetPathStaysASCIIByDefault(t *testing.T) {
+	file := &stash.File{Basename: "x.mp4", Height: 1080}
+	target, reason := ComputeTargetPath(&stash.Scene{ID: "42", Title: "Café", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "Zoë Bloom"}}}, file, defaultCfg())
+	if reason != "" || target != "/data/Zo Bloom/2024-01-01_Zo.Bloom-Caf_1080p.mp4" {
+		t.Errorf("target = %q (%s), want the ASCII spelling", target, reason)
+	}
+	if _, reason := ComputeTargetPath(&stash.Scene{ID: "42", Title: "T", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "田中さくら"}}}, file, defaultCfg()); reason == "" {
+		t.Error("a name with nothing ASCII filed, want it refused")
+	}
+}
+
+// One name in two normalisations files to one folder, and the vowel signs
+// many scripts spell with survive.
+func TestComputeTargetPathKeepsMarksAndNormalises(t *testing.T) {
+	file := &stash.File{Basename: "x.mp4", Height: 1080}
+	nfc, _ := ComputeTargetPath(&stash.Scene{ID: "1", Title: "T", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "Zo\u00eb"}}}, file, unicodeCfg())
+	nfd, _ := ComputeTargetPath(&stash.Scene{ID: "1", Title: "T", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "Zoe\u0308"}}}, file, unicodeCfg())
+	if nfc != nfd {
+		t.Errorf("NFC %q and NFD %q file apart", nfc, nfd)
+	}
+	hindi, _ := ComputeTargetPath(&stash.Scene{ID: "1", Title: "नमस्ते", Date: "2024-01-01",
+		Performers: []stash.Performer{{Name: "P"}}}, file, unicodeCfg())
+	if !strings.Contains(hindi, "नमस्ते") {
+		t.Errorf("target = %q, want the title's vowel signs kept", hindi)
+	}
+}
+
+// A long non-ASCII title is cut on a rune boundary, whatever base_dir's length.
+func TestTruncatePathKeepsValidUTF8(t *testing.T) {
+	title := strings.Repeat("花子さくら", 20)
+	for _, base := range []string{"/data", "/data1", "/data12", "/d"} {
+		cfg := unicodeCfg()
+		cfg.BaseDir = base
+		target, reason := ComputeTargetPath(&stash.Scene{ID: "4242", Title: title, Date: "2024-01-01",
+			Performers: []stash.Performer{{Name: "Some Performer"}}}, &stash.File{Basename: "x.mp4", Height: 1080}, cfg)
+		if reason != "" || !utf8.ValidString(target) || len(target) > maxPathLen {
+			t.Errorf("base %s: target %q (%d bytes, valid %v, %s)", base, target, len(target), utf8.ValidString(target), reason)
+		}
+	}
 }

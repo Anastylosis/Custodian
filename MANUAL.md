@@ -1005,13 +1005,14 @@ organize:
   max_performers_in_filename: 3
   required_fields: [performer, date]
   rename_in_place: true
+  unicode_names: false           # true keeps Zoë, 花子; re-spells filed paths
 
 sidecars:
   enabled: true
   extensions: [srt, ass, ssa, vtt, sub, idx, smi]
   access: auto                   # auto | local | ssh | stash | off
   path_map: []
-  ssh: {host: "", port: 22, user: "", key_file: "", …}
+  ssh: {host: "", port: 22, user: "", key_file: "", known_hosts_file: ""}
 
 quarantine:
   dir: /data/_quarantine
@@ -1064,6 +1065,13 @@ to filename components, `folder_space_char` to folder names, so
 `Some Performer` can stay a readable folder while becoming
 `Some.Performer` in the filename. Paths are truncated with an `_{id}` suffix
 before they exceed filesystem limits.
+
+Names keep printable ASCII only by default: `Zoë Bloom` files as `Zo Bloom`,
+and a required field with no ASCII left (`田中さくら`) is refused, not filed
+under `base_dir`. `unicode_names: true` keeps letters, digits and combining
+marks in any script, normalised so one name always spells one way. Turning it
+on changes the target of every filed scene whose metadata has such a letter,
+so the next `custodian file` moves them: read its dry run first.
 
 Two studio-first alternatives, for a Whisparr-compatible layout:
 

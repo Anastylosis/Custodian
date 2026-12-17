@@ -93,6 +93,11 @@ organize:
   # the wrong filename.
   rename_in_place: true
 
+  # Keep non-ASCII letters (Zoë, Ковалёва, 花子) in filed names instead of
+  # stripping them. Turning it on re-spells every already-filed path that
+  # has one, so the next `custodian file` moves those files: read its dry run.
+  unicode_names: false
+
 # ---------------------------------------------------------------------------
 # Sidecar files (subtitles and other companions)
 # ---------------------------------------------------------------------------

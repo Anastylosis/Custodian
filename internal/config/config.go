@@ -136,6 +136,9 @@ type OrganizeConfig struct {
 	MaxPerformersInFilename int      `yaml:"max_performers_in_filename"`
 	RequiredFields          []string `yaml:"required_fields"`
 	RenameInPlace           bool     `yaml:"rename_in_place"`
+	// UnicodeNames keeps non-ASCII letters in filed names instead of
+	// stripping them. Off by default: on, it re-spells already-filed paths.
+	UnicodeNames bool `yaml:"unicode_names"`
 }
 
 type Stash struct {
