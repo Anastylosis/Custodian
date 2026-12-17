@@ -355,12 +355,19 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 	default:
 		return nil
 	}
+	confirmed, err := confirmedDuplicate(ctx, l, g)
+	if err != nil {
+		return err
+	}
 	j, err := judgeAgainstCanonicals(ctx, l, *g, g.Verdict == Rejected, p.trimmed())
 	if err != nil {
 		return err
 	}
 	switch j.State {
 	case canonJudged:
+		if !canonicalMayDecide(g, confirmed) {
+			return nil
+		}
 	case canonMissing, canonUnresolved, canonSingleScene:
 		if derivedVerdict(storedVerdict) {
 			g.Verdict, g.Reason, _ = revert(storedVerdict, *g, g.Verdict)
@@ -374,10 +381,39 @@ func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, 
 	default:
 		return nil
 	}
-	g.Reason = standingReason(*g, j.Verdict, j.Reason)
-	g.Verdict = j.Verdict
+	verdict := overConfirmation(j.Verdict, confirmed)
+	g.Reason = standingReason(*g, verdict, j.Reason)
+	g.Verdict = verdict
 	g.Evidence = append(g.Evidence, j.Evidence...)
 	return nil
+}
+
+// confirmedDuplicate reports whether the operator confirmed g with `groups
+// confirm`, read the way applyDecision reads it.
+func confirmedDuplicate(ctx context.Context, l *ledger.Ledger, g *Group) (bool, error) {
+	d, ok, err := l.GetDecision(ctx, g.Signature)
+	if err != nil {
+		return false, fmt.Errorf("evidence: reading decision for %s: %w", g.Signature, err)
+	}
+	return ok && d.Kind == "duplicate" && !hasEvidenceKind(g, "multifile_mismatch"), nil
+}
+
+// canonicalMayDecide: a canonical judgement moves a group only when something
+// besides a title, a filename or a picture ties its scenes together. FSS
+// matches by title, so a title or filename group gets the same row on every
+// scene by construction, and would otherwise be made `certain` or `partial`
+// on weaker evidence than leaves an agreeing pair `probable`.
+func canonicalMayDecide(g *Group, confirmed bool) bool {
+	return confirmed || hasEvidenceKind(g, "shared_stash_id") || hasEvidenceKind(g, "stash_id_conflict")
+}
+
+// overConfirmation keeps a confirmed group a duplicate: its canonicals may
+// still find a cut (`partial`), but not overrule the operator with `mistag`.
+func overConfirmation(verdict string, confirmed bool) string {
+	if confirmed && verdict == ledger.VerdictMistag {
+		return Certain
+	}
+	return verdict
 }
 
 func anyScene(ids []string, set map[string]bool) bool {

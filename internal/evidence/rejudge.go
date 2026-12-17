@@ -110,9 +110,22 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		if err != nil {
 			return RejudgeSummary{}, err
 		}
+		confirmed, err := confirmedDuplicate(ctx, l, &g)
+		if err != nil {
+			return RejudgeSummary{}, err
+		}
 
-		newVerdict, reason, evs := j.Verdict, j.Reason, j.Evidence
+		newVerdict, reason, evs := overConfirmation(j.Verdict, confirmed), j.Reason, j.Evidence
 		switch j.State {
+		case canonJudged:
+			if canonicalMayDecide(&g, confirmed) {
+				break
+			}
+			if !derivedVerdict(g.Verdict) {
+				continue
+			}
+			newVerdict, reason, evs = Conflicted, "no shared stash_id or confirmation ties these scenes together — was "+g.Verdict+"; run `custodian scan`", nil
+			sum.Reverted++
 		case canonUnmeasured:
 			sum.Unjudged++
 			continue
@@ -516,7 +529,7 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 		})
 	}
 
-	if a, b, disagree := canonicalsDisagree(judgements); disagree {
+	if a, b, disagree := canonicalsDisagree(judgements, canons, t); disagree {
 		return ledger.VerdictMistag,
 			fmt.Sprintf("authorities give these scenes different runtimes: scene %s %.0fs (%s) vs scene %s %.0fs (%s)",
 				a.SceneID, a.Canon, orUnknown(a.Source), b.SceneID, b.Canon, orUnknown(b.Source)),
@@ -565,7 +578,10 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 // canonical it came out `partial`, with that scene named the clip.
 //
 // The line is durationsAgree under DefaultTolerance, min(2%, 120s) — the
-// rule resolveConflict holds two stash-box entries to, not Trimmed. REBUILD.md
+// rule resolveConflict holds two stash-box entries to, not Trimmed — between
+// rows of one source and origin. Two scenes are held to a source they share;
+// only with none in common are different sources compared, and then at
+// Trimmed, the line sceneCanonical draws between sources on one scene. REBUILD.md
 // §0 defines the trimmed threshold for a *copy* against its canonical: a
 // file can lose an intro, an authority's runtime cannot, so a real gap
 // between two authorities is a different cut or a different scene. Sharing
@@ -577,11 +593,11 @@ func judgeGroup(g ledger.Group, files map[string]ledger.PrimaryFile, canons map[
 // The verdict is `mistag` — ledger.VerdictMistag's own words, "the group's
 // canonicals disagree with each other": the fix is looking at the metadata,
 // and `apply` deletes nothing for it.
-func canonicalsDisagree(js []sceneJudgement) (a, b sceneJudgement, disagree bool) {
+func canonicalsDisagree(js []sceneJudgement, canons map[string][]ledger.Canonical, t Trimmed) (a, b sceneJudgement, disagree bool) {
 	worst := -1.0
 	for i := 0; i < len(js); i++ {
 		for k := i + 1; k < len(js); k++ {
-			if durationsAgree(js[i].Canon, js[k].Canon, DefaultTolerance) {
+			if scenesAgree(canons[js[i].SceneID], canons[js[k].SceneID], t) {
 				continue
 			}
 			if gap := math.Abs(js[i].Canon - js[k].Canon); gap > worst {
@@ -590,6 +606,34 @@ func canonicalsDisagree(js []sceneJudgement) (a, b sceneJudgement, disagree bool
 		}
 	}
 	return a, b, disagree
+}
+
+// scenesAgree reports whether two scenes' canonical rows can describe one
+// scene: on a source and origin both have, by DefaultTolerance; with none in
+// common, any pair of rows within Trimmed.
+func scenesAgree(ra, rb []ledger.Canonical, t Trimmed) bool {
+	shared := false
+	for _, x := range ra {
+		for _, y := range rb {
+			if x.Source == y.Source && x.Origin == y.Origin {
+				shared = true
+				if durationsAgree(x.Duration, y.Duration, DefaultTolerance) {
+					return true
+				}
+			}
+		}
+	}
+	if shared {
+		return false
+	}
+	for _, x := range ra {
+		for _, y := range rb {
+			if math.Abs(x.Duration-y.Duration) <= math.Min(t.Percent*math.Max(x.Duration, y.Duration), t.Seconds) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func allMatch(js []sceneJudgement) bool {

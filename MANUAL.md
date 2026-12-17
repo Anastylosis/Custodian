@@ -326,7 +326,11 @@ ledger and reports how many scenes gained a `stash_id`.
 
 Re-classifies every live `conflicted`, `certain` and `rejected` group — and
 every `partial` and `mistag` an earlier judgement left — whose scenes all have
-a canonical runtime:
+a canonical runtime and that something besides a title, a filename or a
+picture ties together: a shared `stash_id`, a `stash_id` conflict the endpoint
+settles, or your `groups confirm`. FSS matches by title, so a title or
+filename group gets the same answer on every scene and stays where `scan` put
+it. Otherwise:
 
 - every scene matches canonical → `certain`
 - one matches and the rest are materially shorter → `partial`
@@ -339,10 +343,15 @@ stash-box endpoint has its own entry, a filename group shares no `stash_id` at
 all. A 600 s scene matching a 600 s entry beside a 1,200 s scene matching a
 1,200 s entry is two scenes, each catalogued correctly, not a `certain` pair;
 and one of them falling short of its own unrelated runtime does not make it
-the other's clip. Two canonicals count as one runtime told twice within
-`min(2%, 120s)` — the rule for two stash-box entries, not the trimmed
-threshold: a file can lose an intro, an authority's runtime cannot. The reason
-names both scenes and both runtimes.
+the other's clip. Two scenes with an answer from the same source and endpoint
+are compared on it, as one runtime told twice within `min(2%, 120s)` — the
+rule for two stash-box entries, not the trimmed threshold: a file can lose an
+intro, an authority's runtime cannot. Two scenes with no source in common are
+compared across sources at the trimmed threshold, the line two sources may
+differ by on one scene. The reason names both scenes and both runtimes.
+
+A group you confirmed stays a duplicate: its canonicals can still find a cut
+(`partial`), but never call it `mistag`.
 
 A copy within the *trimmed* threshold of canonical — a cut intro or outro —
 counts as the same scene and competes on quality. Beyond it, completeness wins

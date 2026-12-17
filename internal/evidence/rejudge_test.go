@@ -11,8 +11,13 @@ import (
 )
 
 // seedGroup writes the given scenes and one candidate_group holding them
-// under verdict, in a single run.
+// under verdict, in a single run, found by a shared stash_id.
 func seedGroup(t *testing.T, l *ledger.Ledger, signature, verdict string, scenes ...stash.Scene) {
+	t.Helper()
+	seedGroupWith(t, l, signature, verdict, []Evidence{{Generator: "stash_id", Kind: "shared_stash_id", Detail: "seed"}}, scenes...)
+}
+
+func seedGroupWith(t *testing.T, l *ledger.Ledger, signature, verdict string, evs []Evidence, scenes ...stash.Scene) {
 	t.Helper()
 	ctx := context.Background()
 	runID, err := l.BeginRun(ctx, "scan", "")
@@ -27,7 +32,7 @@ func seedGroup(t *testing.T, l *ledger.Ledger, signature, verdict string, scenes
 		ids[i] = sc.ID
 	}
 	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
-		{Signature: signature, SceneIDs: ids, Verdict: verdict, Reason: "seed"},
+		{Signature: signature, SceneIDs: ids, Verdict: verdict, Reason: "seed", Evidence: evs},
 	}); err != nil {
 		t.Fatalf("ReplaceGroups: %v", err)
 	}
