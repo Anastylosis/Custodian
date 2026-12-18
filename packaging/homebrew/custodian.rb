@@ -11,7 +11,7 @@
 # fails loudly on a leftover placeholder rather than shipping a formula that
 # cannot compute a checksum.
 class Custodian < Formula
-  desc "Finds and resolves duplicate video scenes in a Stash library"
+  desc "Finds and resolves duplicate video scenes in a Stash or Cove library"
   homepage "https://github.com/Anastylosis/Custodian"
   # Explicit on purpose. Homebrew's URL scan reads
   # custodian-v0.4.1-darwin-arm64.tar.gz as version "64" on macOS (it takes

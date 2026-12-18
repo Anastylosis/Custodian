@@ -2,7 +2,7 @@
 pkgname=custodian
 pkgver=VERSION
 pkgrel=1
-pkgdesc='Finds and resolves duplicate video scenes in a Stash library'
+pkgdesc='Finds and resolves duplicate video scenes in a Stash or Cove library'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Anastylosis/Custodian'
 license=('GPL-3.0-only')

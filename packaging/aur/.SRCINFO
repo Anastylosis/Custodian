@@ -1,5 +1,5 @@
 pkgbase = custodian
-	pkgdesc = Finds and resolves duplicate video scenes in a Stash library
+	pkgdesc = Finds and resolves duplicate video scenes in a Stash or Cove library
 	pkgver = VERSION
 	pkgrel = 1
 	url = https://github.com/Anastylosis/Custodian

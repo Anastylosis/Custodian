@@ -6,13 +6,13 @@
 
 *(formerly StashJanitor)*
 
-Custodian removes bloat from a [Stash](https://github.com/stashapp/stash)
-library: every scene exists once, as the best copy you have, and nothing on
+Custodian removes bloat from a [Stash](https://github.com/stashapp/stash) or
+[Cove](https://yourcove.net) library: every scene exists once, as the best copy you have, and nothing on
 disk is there twice or larger than it needs to be. For every duplicate it
 finds, the higher-quality copy survives and the losers' metadata is merged
 into it first, so richness never has to win a quality fight.
 
-It works off a local ledger — a mirror of Stash's scenes and files — so every
+It works off a local ledger — a mirror of the server's scenes and files — so every
 step after `sync` is fast and repeatable. Nothing is deleted on the way: a
 loser is moved to a quarantine directory inside the library and tagged, and
 only `prune` removes it, weeks later, after a verified database backup.
@@ -75,7 +75,7 @@ useful, but not what the tool is for.
 ## Requirements
 
 - Go 1.25 or newer, if you build from source
-- A reachable Stash instance running v0.31.x
+- A reachable Stash (v0.31 or newer) or Cove (1.8.0) server
 - Disk for the ledger, proportional to library size — at 61k scenes it is
   about 65 MB
 
@@ -139,10 +139,11 @@ The binary is fully self-contained (pure-Go SQLite, no cgo, no runtime deps).
 ## Quick start
 
 ```sh
-# 1. Write a config file and point it at your Stash.
+# 1. Write a config file and point it at your Stash (or Cove).
 custodian config init
-$EDITOR ~/.config/custodian/config.yaml   # set stash.url
+$EDITOR ~/.config/custodian/config.yaml   # set stash.url (or cove.url + cove.username)
 export STASH_API_KEY=...                  # only if your Stash has one
+export COVE_PASSWORD=...                  # on Cove
 
 # 2. Check that everything is reachable.
 custodian doctor

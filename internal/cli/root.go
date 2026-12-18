@@ -49,13 +49,13 @@ var chain = []struct{ name, what string }{
 func NewRootCmd(version, commit, date string) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "custodian",
-		Short:   "Custodian — keep one best copy of every scene in a Stash library",
+		Short:   "Custodian — keep one best copy of every scene in a Stash or Cove library",
 		Version: version,
-		Long: `custodian removes bloat from a library managed by Stash: every scene exists
+		Long: `custodian removes bloat from a library managed by Stash or Cove: every scene exists
 once, as the best copy you have, and nothing on disk is there twice or larger
 than it needs to be.
 
-It works off a local ledger — a mirror of Stash's scenes and files — so every
+It works off a local ledger — a mirror of the server's scenes and files — so every
 step after ` + "`sync`" + ` is fast and repeatable. Nothing is deleted on the way: a
 loser is quarantined inside the library and only ` + "`prune`" + ` removes it, days
 later, after a verified database backup. Every write is dry-run by default and
