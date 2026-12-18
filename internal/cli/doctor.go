@@ -264,6 +264,9 @@ func doctorSidecars(ctx context.Context, cmd *cobra.Command, cfg *config.Config,
 
 	if !cfg.Sidecars.Enabled {
 		fmt.Fprintln(out, "sidecars:  disabled — subtitles will NOT follow videos that `file` moves")
+		if !cfg.UsesCove() {
+			fmt.Fprintln(out, "           and `prune --commit` refuses: with no view of the library it cannot confirm a keeper is on disk")
+		}
 		return 0
 	}
 

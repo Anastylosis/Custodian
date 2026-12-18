@@ -699,6 +699,13 @@ so a keeper found shorter since `apply` is refused; run `canon` first to fetch
 runtimes that have appeared since. A keeper whose file in Stash is no longer
 the one the group was judged on is refused too: run `sync` and `scan`.
 
+`prune --commit` also needs to see the library: before deleting a group's
+losers it confirms the keeper's file is on disk, because Stash keeps listing
+a file deleted behind its back until a Clean, and those losers would then be
+the only copies left. On Stash that means `sidecars.access` set to `local`,
+`ssh` or `stash` (the custodian-fs plugin); without it the commit run refuses
+before it starts, and a dry run says so. Cove checks its own disk.
+
 For every group `apply` quarantined more than `--age` ago, whose losers still
 carry the quarantine tag:
 

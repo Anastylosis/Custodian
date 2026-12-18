@@ -55,7 +55,10 @@ func (o PruneOptions) withDefaults() PruneOptions {
 
 // PruneReport is what one Prune run did, or would have done.
 type PruneReport struct {
-	DryRun        bool
+	DryRun bool
+	// DiskUnchecked is a dry run that could not see the library: --commit
+	// refuses (ErrNoDiskCheck).
+	DiskUnchecked bool
 	RunID         int64
 	Age           time.Duration
 	QuarantineDir string
@@ -147,6 +150,9 @@ func (r PruneReport) String() string {
 	fmt.Fprintf(&b, "quarantine: %s\n", r.QuarantineDir)
 	fmt.Fprintf(&b, "tag:        %s\n", r.Tag)
 	writeBackup(&b, r.Backup, r.DryRun)
+	if r.DiskUnchecked {
+		fmt.Fprintf(&b, "disk:       not checked — %v\n", ErrNoDiskCheck)
+	}
 	b.WriteString("\n")
 
 	for _, g := range r.Groups {
@@ -240,6 +246,18 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 // group older than Age whose losers still carry the tag, merge them into the
 // keeper — which carries their play history across — and delete their files.
 // A loser someone un-tagged has been rescued, and its group is left alone.
+// ErrNoDiskCheck refuses a prune that cannot see the library: a server keeps
+// listing a file deleted behind its back, and a keeper gone from disk would
+// leave its losers, about to be deleted, as the only copies.
+var ErrNoDiskCheck = errors.New("prune --commit needs to see the library to confirm each keeper's file is on disk: set sidecars.access to local, ssh or stash (the custodian-fs plugin), or run prune on Cove")
+
+// CanCheckDisk reports whether prune can confirm a keeper's file on disk:
+// the server checks its own (Cove), or custodian sees the library.
+func CanCheckDisk(client server.Server, sidecars *sidecar.Mover) bool {
+	_, ok := client.(server.DiskCheck)
+	return ok || sidecars != nil
+}
+
 func Prune(ctx context.Context, client server.Server, l *ledger.Ledger, opts PruneOptions) (PruneReport, error) {
 	if client == nil || l == nil {
 		return PruneReport{}, errors.New("reclaim: a Stash client and a ledger are both required")
@@ -247,6 +265,7 @@ func Prune(ctx context.Context, client server.Server, l *ledger.Ledger, opts Pru
 	opts = opts.withDefaults()
 
 	rep := PruneReport{DryRun: !opts.Commit, Age: opts.Age, QuarantineDir: opts.QuarantineDir, Tag: opts.Tag}
+	rep.DiskUnchecked = !CanCheckDisk(client, opts.Sidecars) && !opts.Commit
 	rep.Backup.Dir = opts.BackupDir
 	_, rep.Backup.OnServer = client.(server.ServerBackup)
 

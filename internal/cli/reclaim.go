@@ -227,6 +227,9 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 	}
 	defer moverCleanup()
 	opts.Sidecars = mover
+	if flagPruneCommit && !reclaim.CanCheckDisk(client, mover) {
+		return reclaim.ErrNoDiskCheck
+	}
 
 	if flagPruneCommit {
 		ok, err := confirmPrune(ctx, cmd, l, opts)
