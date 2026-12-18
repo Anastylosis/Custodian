@@ -132,6 +132,26 @@ happily against an *empty* Stash, which is a CI job that cannot go red. The
 acceptance test for that is to point the tests at an empty Stash with the flag
 set and watch them fail.
 
+### Cove integration
+
+The Cove tests (`cove_*integration_test.go` in `internal/cli`) run against a
+throwaway Cove 1.8.0 that `dev/cove` boots in Docker, the way CI's
+`Cove integration` job does:
+
+```sh
+dev/cove/run-tests.sh                  # all four, each from a fresh reset
+dev/cove/run-tests.sh seeded commands  # or pick: seeded, reclaim, commands, fuzz
+COVE_PORT=5090 FUZZ_SEEDS=3 dev/cove/run-tests.sh fuzz
+```
+
+It needs Docker and python3. `reset.sh` wipes `dev/cove/_cove-data` and
+`dev/cove/media` and stages the fixture library; the clips are encoded once
+into `dev/cove/clips`. The rig listens on `127.0.0.1:5081` (`COVE_PORT`), and
+`commands` also starts a fake stash-box and a scrape page on the Docker
+network's gateway. Take it down with
+`docker compose -f dev/cove/docker-compose.yml down`; the data is root-owned,
+so `reset.sh` is what empties it.
+
 ### SSH / SFTP
 
 The sidecar file operations have their own live suite, gated the same way:

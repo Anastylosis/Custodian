@@ -1,0 +1,18 @@
+# Throwaway Cove for Custodian's Cove integration tests (dev/cove/run-tests.sh).
+# Pinned: Cove's API is unversioned, so each Custodian release is tested
+# against one Cove release. Bump deliberately.
+name: custodian-ci-cove
+services:
+  cove:
+    image: ghcr.io/yourcove/cove:1.8.0
+    restart: "no"
+    ports:
+      - "127.0.0.1:${COVE_PORT:-5081}:5073"
+    volumes:
+      - ./_cove-data/pgdata:/var/lib/postgresql/cove-data
+      - ./_cove-data/data:/data
+      - ./_cove-data/config:/config
+      - ./_cove-data/generated:/generated
+      - ./_cove-data/backups:/backups
+      # Writable: the tests move and delete files.
+      - ./media:/media

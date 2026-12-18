@@ -1,0 +1,17 @@
+name: Test Site
+sceneByURL:
+  - action: scrapeXPath
+    url:
+      - __HOST__/
+    scraper: sceneScraper
+xPathScrapers:
+  sceneScraper:
+    scene:
+      Title: //h1[@class="title"]
+      Date: //span[@class="date"]
+      Code: //div[@class="code"]
+      Details: //div[@class="details"]
+      Studio:
+        Name: //a[@class="studio"]
+      Performers:
+        Name: //a[@class="perf"]
