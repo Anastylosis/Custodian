@@ -6,7 +6,7 @@ require (
 	github.com/Anastylosis/cove-go v0.2.0
 	github.com/Anastylosis/stash-go v0.11.0
 	github.com/Anastylosis/subtitlematch v0.2.0
-	github.com/pkg/sftp v1.13.12
+	github.com/pkg/sftp v1.13.13
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
