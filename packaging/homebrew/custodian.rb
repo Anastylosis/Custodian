@@ -58,6 +58,6 @@ class Custodian < Formula
     assert_match version.to_s, shell_output("#{bin}/custodian --version")
 
     system bin/"custodian", "config", "init", "--config", testpath/"config.yaml"
-    assert_predicate testpath/"config.yaml", :exist?
+    assert_path_exists testpath/"config.yaml"
   end
 end
