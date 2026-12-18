@@ -1,7 +1,5 @@
 // Command custodian is the Custodian CLI: a tool for finding and resolving
-// duplicate video scenes in a Stash library.
-//
-// See PLAN.md at the repository root for design and roadmap.
+// duplicate video scenes in a Stash or Cove library. See MANUAL.md.
 package main
 
 import (

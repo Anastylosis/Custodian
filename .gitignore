@@ -42,3 +42,7 @@ coverage.txt
 /dev/cove/clips/
 /dev/cove/media/
 /dev/cove/credentials.env
+
+# Internal working notes, kept out of the repository.
+/NEXT-steps.md
+/PLAN.md

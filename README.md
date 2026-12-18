@@ -4,80 +4,62 @@
 [![codecov](https://codecov.io/gh/Anastylosis/Custodian/branch/master/graph/badge.svg)](https://codecov.io/gh/Anastylosis/Custodian)
 [![Go Report Card](https://goreportcard.com/badge/github.com/Anastylosis/Custodian)](https://goreportcard.com/report/github.com/Anastylosis/Custodian)
 
-*(formerly StashJanitor)*
+Custodian finds duplicate videos in a [Stash](https://github.com/stashapp/stash)
+or [Cove](https://yourcove.net) library and keeps one copy of each: the best
+one you have. Before a duplicate goes, its tags, performers, links and other
+metadata are merged into the copy that stays, so nothing you curated is lost.
 
-Custodian removes bloat from a [Stash](https://github.com/stashapp/stash) or
-[Cove](https://yourcove.net) library: every scene exists once, as the best copy you have, and nothing on
-disk is there twice or larger than it needs to be. For every duplicate it
-finds, the higher-quality copy survives and the losers' metadata is merged
-into it first, so richness never has to win a quality fight.
+It is built to be safe on a large library. Nothing is deleted when a
+duplicate is found: it is moved aside and tagged, you can look at it in your
+media server for as long as you like, and it is only removed when you run the
+one command that removes things.
 
-It works off a local ledger — a mirror of the server's scenes and files — so every
-step after `sync` is fast and repeatable. Nothing is deleted on the way: a
-loser is moved to a quarantine directory inside the library and tagged, and
-only `prune` removes it, weeks later, after a verified database backup.
+## Features
 
-## Status
+- **Finds duplicates several ways**: shared stash-box ids, perceptual hashes,
+  identical files on one scene, file names, and title plus date.
+- **Picks the best copy** by completeness first, then resolution, bitrate and
+  codec, and explains every choice.
+- **Never keeps a cut**: copies are measured against the scene's real runtime
+  (from a stash-box or an [FSS](https://github.com/Anastylosis/FSS)
+  catalogue), so a trimmed copy never beats the full one.
+- **Quarantine before delete**: duplicates are moved into a quarantine folder
+  and tagged; `undo` puts them back; `prune` removes them only after a
+  database backup.
+- **Subtitles follow their videos** when files are moved.
+- **Organizes files** into folders and names from a template, if you want it
+  to.
+- **Works on Stash and Cove**, from one local ledger that keeps every step
+  fast and every write on record.
 
-```
-scenes:            61217 (0 gone)
-files:             61217
-scenes >1 file:    0
-with stash_id:     28946
-without stash_id:  32271
-files no phash:    1401
-bytes on disk:     67.13 TiB
-duplicate groups:  1309 (certain 656, conflicted 611, dismissed 0, partial 0, mistag 0, probable 25, rejected 17)
-partial:           0 (0 B)
-mistag:            0
-probable:          25 (19.56 GiB) — review only
-rejected:          17 (33.65 GiB)
-multifile:         0 scenes
-reclaimable:       1.31 TiB
-quarantined:       0 groups (0 B)
-reclaimed:         0 groups (0 B)
-last sync:         2026-08-28T08:50:29Z (incremental), 0 changed
-last scan:         2026-08-28T10:44:58Z, certain 656, conflicted 611, dismissed 0, probable 25, rejected 17
-```
+## How it works
 
-That is `custodian status` against a real 61,217-scene library, and it is the
-point of the tool: one number per line for where the library stands, what is
-safe to reclaim, and what is waiting on you.
-
-## The chain
+Custodian keeps a local ledger, a mirror of your server's scenes and files,
+and works through a short chain of commands:
 
 ```
-sync → scan → canon → rejudge → plan → apply → prune
+sync → scan → plan → apply → (wait) → prune
 ```
 
-| Command | What it does |
-|---|---|
-| `sync` | mirror Stash's scenes and files into the local ledger |
-| `scan` | find duplicate-candidate groups from the ledger's signals |
-| `canon` | fetch canonical runtimes from a stash-box or an FSS catalogue |
-| `rejudge` | re-classify groups against those runtimes |
-| `plan` | choose the keeper in every group |
-| `apply` | union metadata onto the keeper, quarantine the losers |
-| `prune` | delete quarantined losers once they are old enough |
-| `undo` | reverse an apply from the mutation log |
-| `file` | move and rename files to match the organize template |
-| `captions` | match loose subtitles to scenes and move them into place |
-| `groups` | list duplicate-candidate groups |
-| `log` | print the mutation log |
-| `status` | print where the library stands |
-| `config` | write, locate, print and check the config file |
-| `doctor` | check Stash, the ledger and access to the library |
+1. `sync` mirrors the library into the ledger.
+2. `scan` finds groups of duplicates.
+3. `plan` chooses the copy to keep in each group and says why.
+4. `apply` merges the losers' metadata into the keeper, tags the losers and
+   moves their files into the quarantine folder.
+5. You check the quarantine in your media server. Anything you want back,
+   `custodian undo` restores, or you remove the tag.
+6. `prune`, weeks later, merges the losers into their keepers and deletes
+   their files.
 
-`canon` and `rejudge` are optional; they exist to settle groups whose copies
-disagree on runtime. `file` and `captions` are hygiene that rides along —
-useful, but not what the tool is for.
+Every command that changes anything is a dry run unless you pass `--commit`,
+and `--commit` asks you to type `YES` first.
 
-## Requirements
+## Supported servers
 
-- Go 1.25 or newer, if you build from source
-- A reachable Stash (v0.31 or newer) or Cove (1.8.0) server
-- Disk for the ledger, proportional to library size — at 61k scenes it is
-  about 65 MB
+| Server | Versions | Notes |
+|---|---|---|
+| Stash | v0.31 or newer | Subtitles move through local or SSH access to the library, or the `custodian-fs` plugin |
+| Cove | 1.8.0 | Every command works; Cove cannot rename files or create folders, so a few moves are skipped (see the manual) |
 
 ## Install
 
@@ -87,135 +69,108 @@ useful, but not what the tool is for.
 brew install anastylosis/tap/custodian
 ```
 
-**Linux packages**
+**Arch Linux** (AUR)
 
 ```sh
-# Arch Linux (AUR)
 yay -S custodian
-
-# Debian / Ubuntu
-sudo dpkg -i custodian_*_amd64.deb
-
-# Fedora / RHEL
-sudo rpm -i custodian_*_amd64.rpm
 ```
 
-`.deb`/`.rpm` are attached to each
-[release](https://github.com/Anastylosis/Custodian/releases).
-
-**Release binary** (no Go required)
-
-Download the archive for your platform from
-[Releases](https://github.com/Anastylosis/Custodian/releases) and extract:
+**Debian, Ubuntu, Fedora**: download the `.deb` or `.rpm` for your machine
+from [Releases](https://github.com/Anastylosis/Custodian/releases), then
 
 ```sh
-# Linux (amd64)
-tar xzf custodian-v*-linux-amd64.tar.gz
-chmod +x custodian
-
-# macOS (Apple Silicon)
-tar xzf custodian-v*-darwin-arm64.tar.gz
-chmod +x custodian
-
-# Windows — extract the .zip, you get custodian.exe
+sudo dpkg -i custodian_*_amd64.deb      # Debian / Ubuntu
+sudo rpm -i custodian-*.x86_64.rpm      # Fedora / RHEL
 ```
 
-**From source**
+**Other systems**: download the archive for your platform from
+[Releases](https://github.com/Anastylosis/Custodian/releases) (Linux, macOS
+and Windows, amd64 and arm64) and extract the `custodian` binary.
 
-```sh
-git clone https://github.com/Anastylosis/Custodian.git
-cd Custodian
-go build -o custodian ./cmd/custodian
-```
-
-**`go install`**
+**With Go** (1.25 or newer)
 
 ```sh
 go install github.com/Anastylosis/Custodian/cmd/custodian@latest
 ```
 
-The binary is fully self-contained (pure-Go SQLite, no cgo, no runtime deps).
+The binary is self-contained: no cgo, no runtime dependencies.
 
 ## Quick start
 
+Write a config file and point it at your server:
+
 ```sh
-# 1. Write a config file and point it at your Stash (or Cove).
 custodian config init
-$EDITOR ~/.config/custodian/config.yaml   # set stash.url (or cove.url + cove.username)
-export STASH_API_KEY=...                  # only if your Stash has one
-export COVE_PASSWORD=...                  # on Cove
-
-# 2. Check that everything is reachable.
-custodian doctor
-
-# 3. Mirror the library. Minutes the first time, sub-second after that.
-custodian sync
-
-# 4. Find the duplicates and see where you stand.
-custodian scan
-custodian status
-
-# 5. Choose a keeper in every certain group and read the reasons.
-custodian plan | less
-
-# 6. Quarantine the losers. Dry run first — this is the default.
-custodian apply
-custodian apply --commit
-
-# 7. Weeks later, once you are satisfied nothing was wrongly quarantined.
-custodian prune --commit
+$EDITOR ~/.config/custodian/config.yaml
 ```
 
-### What "dry run" means here
+For Stash, set `stash.url` (and export `STASH_API_KEY` if your Stash uses
+one). For Cove, set `cove.url` and `cove.username`, and export
+`COVE_PASSWORD`.
 
-Every command that writes anything is a dry run unless you pass `--commit`.
-A dry run computes the whole plan — including the exact mutations that would
-be sent — and writes nothing to Stash, nothing to disk, and nothing to the
-mutation log.
+Then:
 
-`--commit` then asks for an interactive `YES` before it proceeds. `--yes`
-skips that prompt for scripted use, but `--commit` is still required
-separately, so no single typo can start a destructive run.
+```sh
+custodian doctor            # check the server, the ledger and library access
+custodian sync              # mirror the library
+custodian scan              # find duplicates
+custodian status            # see where the library stands
+custodian plan | less       # read what would be kept, and why
+custodian apply             # dry run: see exactly what would happen
+custodian apply --commit    # quarantine the duplicates
+# ...review the quarantine in your media server...
+custodian prune --commit    # weeks later: delete them for good
+```
 
-### What quarantine means
+## Commands
 
-`apply` never deletes. For each duplicate group it:
+| Command | What it does |
+|---|---|
+| `sync` | mirror the server's scenes and files into the ledger |
+| `scan` | find groups of duplicates |
+| `canon` | fetch each scene's real runtime from a stash-box or an FSS catalogue |
+| `rejudge` | re-check groups against those runtimes |
+| `plan` | choose the copy to keep in every group |
+| `apply` | merge metadata into the keeper and quarantine the rest |
+| `undo` | reverse an apply |
+| `prune` | delete quarantined duplicates once they are old enough |
+| `file` | move and rename files to match your folder template |
+| `captions` | match loose subtitle files to their videos |
+| `identify` | link scenes to a stash-box, only when you ask |
+| `groups` | list, confirm or dismiss duplicate groups |
+| `status` | summarize the library and what can be reclaimed |
+| `log` | show every change Custodian has made |
+| `doctor` | check the setup |
+| `config` | create, show and check the config file |
 
-1. downloads and verifies a database backup, and refuses to continue without one;
-2. unions the losers' metadata onto the keeper, so the keeper is complete;
-3. tags each loser `_custodian_quarantine` and moves its file — with its
-   subtitles — into `/data/_quarantine` inside the library.
+`custodian <command> --help` lists each command's flags.
 
-The loser scene stays in Stash. You can find it by its tag, watch it, and
-rescue it from Stash's own UI by removing the tag; `prune` skips anything
-that was un-tagged. `prune`, run deliberately and only against quarantines
-older than `--age` (30 days by default), is the one irreversible step, and it
-runs on nothing that was not first logged. Before then, `custodian undo`
-reverses an apply from the mutation log: tag off, files back, keeper's fields
-restored.
+## Safety
 
-## Identification is opt-in
+- Nothing is deleted until you run `prune --commit`, and only for
+  duplicates that were quarantined longer ago than `--age` (30 days by
+  default).
+- Before `apply` or `prune` writes anything, it takes a database backup and
+  stops if it cannot.
+- A copy that is shorter than the scene's real runtime is never kept over a
+  complete one.
+- `prune` checks that every keeper's file is still on disk before deleting
+  its duplicates.
+- Custodian never links a scene to a stash-box on its own: a wrong link would
+  invent duplicates. Identification only happens when you run `identify`.
+- Every change is written to a log you can read with `custodian log`.
 
-A scene needs a `stash_id` because that is the signal that finds its twins,
-not because an unidentified scene is a failure. Custodian never writes one on
-its own: StashDB fingerprint matching has false positives, and a wrong
-`stash_id` manufactures a duplicate group out of two unrelated scenes. Stash's
-auto-tagger stays off unless you ask for it, per run and explicitly, and any
-identification shows up in the plan before it happens. An orphan with no twin
-is already done — half a real library has no stash-box entry to find, and
-phash still works on all of it.
+## Documentation
 
-## Where to find help
-
-- [MANUAL.md](MANUAL.md) — every command, the config reference, the safety
-  model, and the Stash behaviours that cost a bug to discover
-- [internal/config/default.yaml](internal/config/default.yaml) — every config
-  field documented inline
-- `custodian` with no arguments — the chain, in order
-- `custodian <command> --help` — flags for one command
+- [MANUAL.md](MANUAL.md): every command in detail, the configuration
+  reference, how the safety checks work, and what is different on Cove
+- [internal/config/default.yaml](internal/config/default.yaml): the default
+  config, with every setting explained
+- [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, and running the
+  integration tests against a real Stash or Cove
 
 ## License
 
 Copyright (C) 2026 Wasylq
 
-[GPL-3.0-only](LICENSE).
+Licensed under [GPL-3.0-only](LICENSE).
