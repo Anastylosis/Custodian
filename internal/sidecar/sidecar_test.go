@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestStemOf(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"movie.mp4", "movie"},
+		{"a.b.en.srt", "a.b.en"},
+		{"noext", "noext"},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := stemOf(tc.in); got != tc.want {
+			t.Errorf("stemOf(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestIsSidecarOf(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -131,5 +145,56 @@ func TestPlan_RealWorldOrphanCase(t *testing.T) {
 	)
 	if len(got) != 1 || got[0].Suffix != ".srt" {
 		t.Fatalf("Plan() = %+v, want one .srt move", got)
+	}
+}
+
+// video.mp4 and video.mkv are equally specific — neither stem is longer than
+// the other — so a caption suffix-matching both belongs to whichever of them
+// stays, not to whichever Plan happens to be computed for first.
+func TestPlan_SameStemDifferentExtensionIsShared(t *testing.T) {
+	siblings := []string{"video.mp4", "video.mkv", "video.en.srt"}
+	got := Plan("video.mp4", "video.mp4", siblings, nil)
+	want := []Move{
+		{SrcBasename: "video.en.srt", DstBasename: "video.en.srt", Suffix: ".en.srt", Shared: "video.mkv"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Plan() =\n %+v\nwant\n %+v", got, want)
+	}
+}
+
+// It has to work from the other side too: video.mkv sees video.mp4 as its
+// co-owner for the very same file.
+func TestPlan_SameStemDifferentExtensionIsSharedFromEitherSide(t *testing.T) {
+	siblings := []string{"video.mp4", "video.mkv", "video.en.srt"}
+	got := Plan("video.mkv", "video.mkv", siblings, nil)
+	if len(got) != 1 || got[0].Shared != "video.mp4" {
+		t.Fatalf("Plan() = %+v, want one move shared with video.mp4", got)
+	}
+}
+
+// A file that merely shares the stem — poster art, an .nfo — is not a video
+// and must not make an exclusively-owned caption look shared.
+func TestPlan_SameStemNonVideoDoesNotShare(t *testing.T) {
+	siblings := []string{"video.mp4", "video.nfo", "video.jpg", "video.en.srt"}
+	got := Plan("video.mp4", "video.mp4", siblings, nil)
+	want := []Move{{SrcBasename: "video.en.srt", DstBasename: "video.en.srt", Suffix: ".en.srt"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Plan() =\n %+v\nwant\n %+v (no Shared owner)", got, want)
+	}
+}
+
+// A same-stem co-owner never overrides a strictly more specific one: Show.mp4
+// still loses Show.part2's own captions to Show.part2.mp4, co-owner or not.
+func TestPlan_MoreSpecificRivalStillWinsOverACoOwner(t *testing.T) {
+	siblings := []string{
+		"Show.mp4", "Show.mkv", "Show.srt",
+		"Show.part2.mp4", "Show.part2.srt",
+	}
+	got := Plan("Show.mp4", "Show.mp4", siblings, nil)
+	want := []Move{
+		{SrcBasename: "Show.srt", DstBasename: "Show.srt", Suffix: ".srt", Shared: "Show.mkv"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Plan() =\n %+v\nwant\n %+v", got, want)
 	}
 }

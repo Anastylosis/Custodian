@@ -84,8 +84,8 @@ func TestInitPathsUseTheResolvedRoots(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 
-	if got, want := DefaultDBInitPath(), filepath.Join(home, "data", "custodian", "custodian.sqlite"); got != want {
-		t.Errorf("DefaultDBInitPath() = %q, want %q", got, want)
+	if got, want := DefaultLedgerPath(), filepath.Join(home, "data", "custodian", LedgerName); got != want {
+		t.Errorf("DefaultLedgerPath() = %q, want %q", got, want)
 	}
 	// Config init follows os.UserConfigDir, which honours XDG_CONFIG_HOME on
 	// freedesktop platforms and uses the platform-native root elsewhere.
@@ -101,7 +101,7 @@ func TestInitPathsUseTheResolvedRoots(t *testing.T) {
 func TestLocalFilesTakePrecedence(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, name := range []string{"config.yaml", "custodian.sqlite"} {
+	for _, name := range []string{"config.yaml", LedgerName} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
 			t.Fatalf("writing %s: %v", name, err)
 		}
@@ -109,52 +109,133 @@ func TestLocalFilesTakePrecedence(t *testing.T) {
 	if got := DefaultConfigPath(); got != "config.yaml" {
 		t.Errorf("DefaultConfigPath() = %q, want config.yaml", got)
 	}
-	if got := DefaultDBPath(); got != "custodian.sqlite" {
-		t.Errorf("DefaultDBPath() = %q, want custodian.sqlite", got)
+	if got := DefaultLedgerPath(); got != LedgerName {
+		t.Errorf("DefaultLedgerPath() = %q, want %s", got, LedgerName)
 	}
 }
 
-// A database written by an older build — which put it under the config root
-// when XDG_CONFIG_HOME was set — must still be found. Starting an empty one
-// beside it would strand scan history that cannot be reproduced.
-func TestDefaultDBPathAdoptsAMisplacedLegacyDatabase(t *testing.T) {
+// With no config.yaml in the working directory but one at the XDG location,
+// the XDG file wins.
+func TestDefaultConfigPathFindsXDGFile(t *testing.T) {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		t.Skip("the roots coincide here, so there is no legacy location")
+		t.Skip("XDG_CONFIG_HOME is only honoured on freedesktop platforms")
 	}
 	home := t.TempDir()
-	t.Chdir(t.TempDir()) // no ./custodian.sqlite in sight
+	t.Chdir(t.TempDir()) // no ./config.yaml here
 	t.Setenv("HOME", home)
+	xdgConfig := filepath.Join(home, "xdgcfg")
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+
+	want := filepath.Join(xdgConfig, "custodian", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := DefaultConfigPath(); got != want {
+		t.Errorf("DefaultConfigPath() = %q, want %q", got, want)
+	}
+}
+
+// With neither a local file nor an XDG one, DefaultConfigPath falls back to
+// the current directory so `config init` has somewhere to write.
+func TestDefaultConfigPathFallsBackWithNothingOnDisk(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "nowhere"))
+
+	if got := DefaultConfigPath(); got != "config.yaml" {
+		t.Errorf("DefaultConfigPath() = %q, want config.yaml", got)
+	}
+}
+
+// When dataHome() cannot resolve anything (no $HOME), DefaultLedgerPath
+// still returns a usable relative path rather than propagating the failure.
+func TestDefaultLedgerPathFallsBackWhenDataHomeIsUnknown(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("dataHome always resolves via UserConfigDir on this platform")
+	}
+	t.Chdir(t.TempDir()) // no ./custodian.ledger.sqlite here
+	t.Setenv("HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 
-	cfgRoot := filepath.Join(home, "cfg")
-	t.Setenv("XDG_CONFIG_HOME", cfgRoot)
-
-	legacy := filepath.Join(cfgRoot, "custodian", "custodian.sqlite")
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte("db"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := DefaultDBPath(); got != legacy {
-		t.Errorf("DefaultDBPath() = %q, want the legacy file at %q", got, legacy)
+	if got := DefaultLedgerPath(); got != LedgerName {
+		t.Errorf("DefaultLedgerPath() = %q, want %s", got, LedgerName)
 	}
 }
 
-// With nothing on disk anywhere, a fresh install must not be lured into the
-// legacy path — new databases belong under the data root.
-func TestDefaultDBInitPathIgnoresLegacyLocation(t *testing.T) {
+// When os.UserConfigDir() itself fails, DefaultConfigInitPath falls back to
+// the current directory rather than propagating the error.
+func TestDefaultConfigInitPathFallsBackWhenUserConfigDirFails(t *testing.T) {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		t.Skip("the roots coincide here")
+		t.Skip("UserConfigDir does not depend on $HOME on this platform")
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	if got := DefaultConfigInitPath(); got != "config.yaml" {
+		t.Errorf("DefaultConfigInitPath() = %q, want config.yaml", got)
+	}
+}
+
+// dataHome itself returns "" (rather than erroring) when $HOME is unset,
+// which is what lets the callers above fall back cleanly.
+func TestDataHomeEmptyWhenHomeIsUnset(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("freedesktop layout only")
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	if got := dataHome(); got != "" {
+		t.Errorf("dataHome() = %q, want empty", got)
+	}
+}
+
+func TestEnsureDirCreatesNestedDirectories(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "a", "b", "c", "file.txt")
+	if err := EnsureDir(target); err != nil {
+		t.Fatalf("EnsureDir: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "a", "b", "c"))
+	if err != nil {
+		t.Fatalf("expected parent directories to exist: %v", err)
+	}
+	if !info.IsDir() {
+		t.Error("expected a directory")
+	}
+}
+
+func TestEnsureDirIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "sub", "file.txt")
+	if err := EnsureDir(target); err != nil {
+		t.Fatalf("EnsureDir (first): %v", err)
+	}
+	if err := EnsureDir(target); err != nil {
+		t.Fatalf("EnsureDir (second, already exists): %v", err)
+	}
+}
+
+// With nothing in the working directory, the ledger belongs under the data
+// root — never beside the config, which is where an older build put it when
+// XDG_CONFIG_HOME was set.
+func TestDefaultLedgerPathFallsBackToTheDataRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("the roots coincide here, so there is nothing to keep apart")
 	}
 	home := t.TempDir()
+	t.Chdir(t.TempDir()) // no ./custodian.ledger.sqlite in sight
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
 
-	want := filepath.Join(home, ".local", "share", "custodian", "custodian.sqlite")
-	if got := DefaultDBInitPath(); got != want {
-		t.Errorf("DefaultDBInitPath() = %q, want %q", got, want)
+	want := filepath.Join(home, ".local", "share", "custodian", LedgerName)
+	if got := DefaultLedgerPath(); got != want {
+		t.Errorf("DefaultLedgerPath() = %q, want %q", got, want)
 	}
 }

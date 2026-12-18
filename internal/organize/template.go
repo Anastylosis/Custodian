@@ -3,14 +3,16 @@
 package organize
 
 import (
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Anastylosis/Custodian/internal/config"
-	"github.com/Anastylosis/Custodian/internal/stash"
+	stash "github.com/Anastylosis/stash-go"
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxPathLen is the maximum total path length we'll produce. Paths longer
@@ -19,14 +21,31 @@ const maxPathLen = 240 // leave room for the _{id}.ext suffix
 
 // ComputeTargetPath applies the path template to a scene's metadata and
 // returns the full target path (base_dir + rendered template). Returns ""
-// and a reason if the scene lacks required fields.
-func ComputeTargetPath(scene *stash.Scene, file *stash.VideoFile, cfg *config.OrganizeConfig) (string, string) {
+// and a reason if the scene lacks required fields, or if one sanitises away
+// to nothing.
+func ComputeTargetPath(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfig) (string, string) {
 	vars := extractVars(scene, file, cfg)
+	if cfg.UnicodeNames {
+		// One name in two normalisations must file to one folder.
+		for k, v := range vars {
+			vars[k] = norm.NFC.String(v)
+		}
+	}
 
-	// Check required fields.
+	// Required fields are checked twice: first that Stash gave us something
+	// at all, then that the something survives sanitising. Checking only the
+	// raw value here and letting sanitizePath clean the assembled path
+	// afterwards was the bug: a performer or studio name that sanitised to
+	// "" left an empty path component, which path.Clean then silently
+	// dropped, filing the scene one level up instead of refusing it.
 	for _, field := range cfg.RequiredFields {
-		if vars[field] == "" {
+		v := vars[field]
+		if v == "" {
 			return "", "missing required field: " + field
+		}
+		// Only a folder component can vanish and refile the scene a level up.
+		if strings.Contains(path.Dir(cfg.PathTemplate), "{"+field+"}") && sanitizedFieldEmpty(v, cfg.UnicodeNames) {
+			return "", "not fileable: " + field + " is empty after sanitising"
 		}
 	}
 
@@ -34,8 +53,13 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.VideoFile, cfg *config.Or
 	if rendered == "" {
 		return "", "template rendered to empty string"
 	}
+	if reason := lostComponent(cfg.PathTemplate, rendered, vars); reason != "" {
+		return "", reason
+	}
 
-	fullPath := filepath.Join(cfg.BaseDir, rendered)
+	// BaseDir and rendered are Stash paths, always forward-slash — join with
+	// "path", not "path/filepath", which would use "\" on Windows.
+	fullPath := path.Join(cfg.BaseDir, rendered)
 
 	// Enforce path length limit to avoid filesystem errors.
 	fullPath = truncatePath(fullPath, scene.ID)
@@ -44,10 +68,10 @@ func ComputeTargetPath(scene *stash.Scene, file *stash.VideoFile, cfg *config.Or
 }
 
 // extractVars builds the {variable} → value map from scene metadata.
-func extractVars(scene *stash.Scene, file *stash.VideoFile, cfg *config.OrganizeConfig) map[string]string {
+func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfig) map[string]string {
 	vars := map[string]string{
 		"id":         scene.ID,
-		"title":      scene.Title,
+		"title":      trimTitle(scene.Title),
 		"date":       scene.Date,
 		"year":       "",
 		"performer":  "",
@@ -70,14 +94,23 @@ func extractVars(scene *stash.Scene, file *stash.VideoFile, cfg *config.Organize
 
 	if file != nil {
 		vars["resolution"] = heightToToken(file.Height)
-		ext := strings.TrimPrefix(filepath.Ext(file.Basename), ".")
+		ext := strings.TrimPrefix(path.Ext(file.Basename), ".")
 		if ext == "" {
 			ext = "mp4"
 		}
 		vars["ext"] = ext
+		vars["stem"] = strings.TrimSuffix(file.Basename, path.Ext(file.Basename))
 	}
 
 	return vars
+}
+
+// trimTitle strips separator characters from a title's edges. Stash-box
+// titles sometimes keep a dangling " -" where a site suffix was cut, which
+// would otherwise render as "Title.-_540p" — a dash the filename grammar
+// reads as part of the title.
+func trimTitle(t string) string {
+	return strings.Trim(t, " -_.")
 }
 
 // pickPerformer selects the "primary" performer from the scene's list.
@@ -122,8 +155,10 @@ func joinPerformers(performers []stash.Performer, cfg *config.OrganizeConfig) st
 // renderTemplate substitutes {variables} in the template string. The
 // folder part and filename part get different space-char treatment.
 func renderTemplate(tmpl string, vars map[string]string, cfg *config.OrganizeConfig) string {
-	// Split into directory and filename at the last separator.
-	dir, base := filepath.Split(tmpl)
+	// Split into directory and filename at the last separator. tmpl is a
+	// config-authored template, always "/"-separated (like every other Stash
+	// path), so "path" — never "path/filepath" — does the splitting.
+	dir, base := path.Split(tmpl)
 
 	// Render the filename part (spaces → space_char, typically ".").
 	base = substituteVars(base, vars, cfg.SpaceChar)
@@ -132,48 +167,76 @@ func renderTemplate(tmpl string, vars map[string]string, cfg *config.OrganizeCon
 	dir = substituteVars(dir, vars, cfg.FolderSpaceChar)
 
 	// Clean up any double separators or trailing slashes.
-	result := filepath.Join(dir, base)
-	return sanitizePath(result)
+	result := path.Join(dir, base)
+	return sanitizePath(result, cfg.UnicodeNames)
 }
 
 // substituteVars replaces {key} placeholders with values, using spaceChar
 // to replace spaces within each value. Each value is sanitized first
 // (slashes removed, control chars stripped) to prevent path injection.
 func substituteVars(s string, vars map[string]string, spaceChar string) string {
-	for key, val := range vars {
-		placeholder := "{" + key + "}"
-		if !strings.Contains(s, placeholder) {
-			continue
+	// One pass over the template: a value is never scanned for placeholders,
+	// so a title holding "{performer}" renders the same on every run.
+	return placeholderRe.ReplaceAllStringFunc(s, func(ph string) string {
+		val, ok := vars[ph[1:len(ph)-1]]
+		if !ok {
+			return ph
 		}
 		rendered := sanitizeValue(val)
 		if spaceChar != " " && spaceChar != "" {
 			rendered = strings.ReplaceAll(rendered, " ", spaceChar)
 		}
-		s = strings.ReplaceAll(s, placeholder, rendered)
-	}
-	return s
+		return rendered
+	})
 }
 
-// emojiAndNonASCIIRegex matches emoji and other non-ASCII characters that
-// can cause trouble on NFS/SMB mounts and Windows filesystems.
-var emojiAndNonASCIIRegex = regexp.MustCompile(`[^\x20-\x7E]`)
+var placeholderRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
+
+// illegalCharsReplacer removes or replaces the punctuation Windows and SMB
+// shares disallow in a path component. It is package-level so
+// sanitizedFieldEmpty can ask the same question sanitizePath does further
+// down the line: would this value survive at all?
+var illegalCharsReplacer = strings.NewReplacer(
+	":", "-",
+	"?", "",
+	"*", "",
+	"\"", "",
+	"<", "",
+	">", "",
+	"|", "",
+)
+
+// keepRune reports whether sanitizePath keeps r. Printable ASCII always
+// (illegalCharsReplacer has already dealt with the bytes not welcome there).
+// With organize.unicode_names, letters, digits and the combining marks many
+// scripts spell with are kept too; off by default, because turning it on
+// re-spells every filed path with a non-ASCII letter. Emoji, other symbols
+// and control characters go either way.
+func keepRune(r rune, unicodeNames bool) bool {
+	if r >= 0x20 && r <= 0x7E {
+		return true
+	}
+	if !unicodeNames {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.In(r, unicode.Mn, unicode.Mc)
+}
 
 // sanitizePath cleans up characters that are problematic in filenames.
-func sanitizePath(p string) string {
+func sanitizePath(p string, unicodeNames bool) string {
 	// Replace characters that cause trouble on common filesystems.
-	replacer := strings.NewReplacer(
-		":", "-",
-		"?", "",
-		"*", "",
-		"\"", "",
-		"<", "",
-		">", "",
-		"|", "",
-	)
-	p = replacer.Replace(p)
+	p = illegalCharsReplacer.Replace(p)
 
-	// Strip emoji and non-ASCII (problematic on NFS/SMB/Windows).
-	p = emojiAndNonASCIIRegex.ReplaceAllString(p, "")
+	p = strings.Map(func(r rune) rune {
+		if keepRune(r, unicodeNames) {
+			return r
+		}
+		return -1
+	}, p)
+	if unicodeNames {
+		// A stripped character between a letter and its mark leaves them apart.
+		p = norm.NFC.String(p)
+	}
 
 	// Collapse multiple spaces/dots/underscores left by stripping.
 	for strings.Contains(p, "  ") {
@@ -187,16 +250,17 @@ func sanitizePath(p string) string {
 	}
 
 	// Strip leading/trailing dots and spaces from each path component
-	// (Windows rejects these).
-	parts := strings.Split(p, string(filepath.Separator))
+	// (Windows rejects these). p is a Stash path, always "/"-separated,
+	// regardless of the OS running this code.
+	parts := strings.Split(p, "/")
 	for i, part := range parts {
 		parts[i] = strings.TrimFunc(part, func(r rune) bool {
 			return r == '.' || r == ' '
 		})
 	}
-	p = strings.Join(parts, string(filepath.Separator))
+	p = strings.Join(parts, "/")
 
-	return filepath.Clean(p)
+	return path.Clean(p)
 }
 
 // sanitizeValue cleans a single template variable value before substitution.
@@ -217,6 +281,26 @@ func sanitizeValue(v string) string {
 	return v
 }
 
+// sanitizedFieldEmpty reports whether v — a required field's raw value —
+// would render as nothing once it goes through what its own path component
+// goes through: sanitizeValue's pass, the punctuation Windows/SMB disallow,
+// keepRune's filter, and the leading/trailing dot-and-space trim every path
+// component gets (mirroring sanitizePath's own TrimFunc below). A field
+// present in the metadata but empty by the end of that is not fileable, and
+// must say so rather than let path.Clean quietly drop the component.
+func sanitizedFieldEmpty(v string, unicodeNames bool) bool {
+	v = sanitizeValue(v)
+	v = illegalCharsReplacer.Replace(v)
+	v = strings.Map(func(r rune) rune {
+		if keepRune(r, unicodeNames) {
+			return r
+		}
+		return -1
+	}, v)
+	v = strings.TrimFunc(v, func(r rune) bool { return r == '.' || r == ' ' })
+	return v == ""
+}
+
 // truncatePath ensures the total path length stays under maxPathLen.
 // If it's too long, the filename (last component) gets truncated and
 // a _{sceneID} suffix is appended for uniqueness.
@@ -225,25 +309,29 @@ func truncatePath(fullPath string, sceneID string) string {
 		return fullPath
 	}
 
-	dir := filepath.Dir(fullPath)
-	ext := filepath.Ext(fullPath)
+	dir := capComponents(path.Dir(fullPath))
+	ext := path.Ext(fullPath)
 	suffix := "_" + sceneID + ext
 
 	// How much room do we have for the base name?
 	available := maxPathLen - len(dir) - 1 - len(suffix) // -1 for separator
 	if available < 10 {
 		// Dir itself is too long; just use scene ID as filename.
-		return filepath.Join(dir, sceneID+ext)
+		return path.Join(dir, sceneID+ext)
 	}
 
-	base := strings.TrimSuffix(filepath.Base(fullPath), ext)
+	base := strings.TrimSuffix(path.Base(fullPath), ext)
 	if len(base) > available {
+		// Cut on a rune boundary: a split rune is an invalid name.
+		for available > 0 && !utf8.RuneStart(base[available]) {
+			available--
+		}
 		base = base[:available]
 	}
 	// Trim trailing dots/spaces from the truncated base.
 	base = strings.TrimRight(base, ". ")
 
-	return filepath.Join(dir, base+suffix)
+	return path.Join(dir, base+suffix)
 }
 
 // heightToToken maps video height to a filename resolution token.
@@ -268,4 +356,50 @@ func heightToToken(h int) string {
 	default:
 		return "8k"
 	}
+}
+
+// maxComponentLen is the per-name limit of the filesystems a library sits on.
+const maxComponentLen = 255
+
+// capComponents shortens each folder name to maxComponentLen bytes, on a rune
+// boundary: a non-Latin studio or performer name can exceed it on its own.
+func capComponents(dir string) string {
+	parts := strings.Split(dir, "/")
+	for i, part := range parts {
+		if len(part) <= maxComponentLen {
+			continue
+		}
+		n := maxComponentLen
+		for n > 0 && !utf8.RuneStart(part[n]) {
+			n--
+		}
+		parts[i] = strings.TrimRight(part[:n], ". ")
+	}
+	return strings.Join(parts, "/")
+}
+
+// lostComponent catches what sanitising emptied whatever field it came from:
+// a folder that vanished, which would file the scene a level up, or a
+// filename left with no name before its extension.
+func lostComponent(tmpl, rendered string, vars map[string]string) string {
+	folders := func(p string) int {
+		d := path.Dir(p)
+		if d == "." || d == "/" {
+			return 0
+		}
+		return strings.Count(strings.Trim(d, "/"), "/") + 1
+	}
+	if folders(rendered) < folders(tmpl) {
+		for key, v := range vars {
+			if v == "" && strings.Contains(path.Dir(tmpl), "{"+key+"}") {
+				return "not fileable: {" + key + "} is missing, and it names a folder in path_template"
+			}
+		}
+		return "not fileable: a folder in path_template is empty after sanitising"
+	}
+	base := path.Base(rendered)
+	if strings.HasSuffix(tmpl, ".{ext}") && (path.Ext(base) == "" || strings.TrimSuffix(base, path.Ext(base)) == "") {
+		return "not fileable: the filename is empty after sanitising"
+	}
+	return ""
 }

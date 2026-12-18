@@ -29,11 +29,30 @@ var ErrNotExist = errors.New("vfs: file does not exist")
 // whereas leaving one behind is not.
 var ErrExist = errors.New("vfs: destination already exists")
 
+// ErrBackendDown is returned when the backend itself has gone away — a dropped
+// SSH connection — as opposed to one path failing on a healthy backend.
+//
+// The distinction is what a long run needs. Callers deliberately note a
+// per-file error and carry on, because one unreadable directory is not worth
+// stopping a reclaim for. A dead connection fails every call after it the same
+// way, so carrying on moves or deletes each remaining video with its subtitles
+// left behind. No backend reconnects: once down, it stays down, and a caller
+// that sees this must stop before it mutates another video.
+var ErrBackendDown = errors.New("vfs: backend is down")
+
+// NameKeeper is an FS whose Rename moves a file but cannot change its name
+// (Cove). A caller asks before a move that would.
+type NameKeeper interface {
+	KeepsNames() bool
+}
+
 // Entry is one directory entry.
 type Entry struct {
 	Name  string
 	IsDir bool
 	Size  int64
+	// Link: the entry is a symlink, so Size is the link's own, not its target's.
+	Link bool
 }
 
 // FS is the minimum filesystem surface needed to relocate sidecar files and

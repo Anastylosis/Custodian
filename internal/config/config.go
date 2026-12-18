@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,16 +33,47 @@ func DefaultYAML() []byte {
 
 // Config is the root configuration object.
 type Config struct {
-	Stash                Stash                `yaml:"stash"`
-	Scan                 Scan                 `yaml:"scan"`
-	Scoring              Scoring              `yaml:"scoring"`
-	ReviewPolicy         ReviewPolicy         `yaml:"review_policy"`
-	Apply                Apply                `yaml:"apply"`
-	Orphans              OrphansConfig        `yaml:"orphans"`
-	Organize             OrganizeConfig       `yaml:"organize"`
-	Sidecars             SidecarsConfig       `yaml:"sidecars"`
-	StashBoxFingerprints StashBoxFingerprints `yaml:"stash_box_fingerprints"`
-	Merge                Merge                `yaml:"merge"`
+	Stash      Stash          `yaml:"stash"`
+	Cove       Cove           `yaml:"cove"`
+	Scan       Scan           `yaml:"scan"`
+	Organize   OrganizeConfig `yaml:"organize"`
+	Sidecars   SidecarsConfig `yaml:"sidecars"`
+	Quarantine Quarantine     `yaml:"quarantine"`
+	Sources    Sources        `yaml:"sources"`
+}
+
+// Sources configures where `custodian canon` looks for canonical durations
+// outside the local library (REBUILD.md §4.2, internal/canonical).
+type Sources struct {
+	// StashBoxEndpoint defaults `custodian canon --source stash-box` to one
+	// configured stash-box, when the server has more than one and --endpoint
+	// wasn't given.
+	StashBoxEndpoint string `yaml:"stash_box_endpoint"`
+	FSS              FSSSrc `yaml:"fss"`
+}
+
+// FSSSrc points at an FSS catalogue: its sqlite db, its JSON export
+// directory, or both.
+type FSSSrc struct {
+	DB      string `yaml:"db"`
+	JSONDir string `yaml:"json_dir"`
+}
+
+// Quarantine configures the reversible apply path (REBUILD.md §4.4): where
+// losers' files are parked, what tag marks them, and where the verified
+// database backup that must precede any write is kept.
+type Quarantine struct {
+	// Dir is in the server's path notation and must sit inside a Stash
+	// library path, or moveFiles refuses to move anything there.
+	Dir string `yaml:"dir"`
+	Tag string `yaml:"tag"`
+	// MistagTag is put on every scene in a `mistag` group — REBUILD.md
+	// §4.2: the fix is metadata, not deletion, so apply tags rather than
+	// quarantines.
+	MistagTag string `yaml:"mistag_tag"`
+	// BackupDir is on the machine running custodian. Empty means
+	// ~/.local/share/custodian/backups.
+	BackupDir string `yaml:"backup_dir"`
 }
 
 // SidecarsConfig controls whether companion files (subtitles, and anything
@@ -56,13 +89,19 @@ type SidecarsConfig struct {
 	// Extensions are the companion file types that follow a video.
 	Extensions []string `yaml:"extensions"`
 
-	// Access selects the backend: auto, local, ssh or off.
-	// auto picks ssh when sidecars.ssh.host is set, otherwise local.
+	// Access selects the backend: auto, local, ssh, stash, cove or off.
+	// auto picks cove on Cove, else ssh when sidecars.ssh.host is set,
+	// otherwise local. cove moves subtitles Cove has scanned through Cove's
+	// API. stash
+	// reaches the files through the custodian-fs Stash plugin instead of a
+	// mount or an SSH account — see MANUAL.md, "Stash-plugin access".
 	Access string `yaml:"access"`
 
 	// PathMap translates the paths Stash reports into paths reachable from
 	// wherever custodian runs. Required whenever those differ — which is
-	// most Docker deployments, where Stash reports /data.
+	// most Docker deployments, where Stash reports /data. Must be empty when
+	// Access is stash: the plugin already sees Stash's own paths, and a map
+	// on top would mis-translate every one of them.
 	PathMap []PathMapRule `yaml:"path_map"`
 
 	SSH SidecarSSHConfig `yaml:"ssh"`
@@ -100,85 +139,35 @@ type OrganizeConfig struct {
 	MaxPerformersInFilename int      `yaml:"max_performers_in_filename"`
 	RequiredFields          []string `yaml:"required_fields"`
 	RenameInPlace           bool     `yaml:"rename_in_place"`
-}
-
-type OrphansConfig struct {
-	BatchSize            int    `yaml:"batch_size"`
-	BatchDelay           string `yaml:"batch_delay"`
-	WriteStashIDOnApply  bool   `yaml:"write_stash_id_on_apply"`
-	WriteMetadataOnApply bool   `yaml:"write_metadata_on_apply"`
+	// UnicodeNames keeps non-ASCII letters in filed names instead of
+	// stripping them. Off by default: on, it re-spells already-filed paths.
+	UnicodeNames bool `yaml:"unicode_names"`
 }
 
 type Stash struct {
 	URL       string `yaml:"url"`
 	APIKeyEnv string `yaml:"api_key_env"`
+	// Timeout bounds one HTTP call to Stash. The default is generous
+	// because `canon` asks Stash to scrape a stash-box on its behalf: that
+	// one call goes out to the internet and back for a chunk of scenes, and
+	// takes far longer than anything answered from Stash's own database.
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+// Cove is the server to use instead of Stash: a non-empty URL selects it.
+type Cove struct {
+	URL string `yaml:"url"`
+	// Username and PasswordEnv log in for a session: Cove answers a session
+	// in about a millisecond and an API token in about 220.
+	Username    string        `yaml:"username"`
+	PasswordEnv string        `yaml:"password_env"`
+	APITokenEnv string        `yaml:"api_token_env"`
+	Timeout     time.Duration `yaml:"timeout"`
 }
 
 type Scan struct {
 	PhashDistance       int     `yaml:"phash_distance"`
 	DurationDiffSeconds float64 `yaml:"duration_diff_seconds"`
-}
-
-type Scoring struct {
-	Scenes        ScoringScenes `yaml:"scenes"`
-	Files         ScoringFiles  `yaml:"files"`
-	CodecPriority []string      `yaml:"codec_priority"`
-	PathPriority  []string      `yaml:"path_priority"`
-}
-
-type ScoringScenes struct {
-	Rules []string `yaml:"rules"`
-}
-
-type ScoringFiles struct {
-	Rules           []string        `yaml:"rules"`
-	FilenameQuality FilenameQuality `yaml:"filename_quality"`
-}
-
-// FilenameQuality holds the regex pattern used to score files by filename.
-// The pattern is stored as a string here; the scoring engine compiles it
-// once at startup.
-type FilenameQuality struct {
-	Pattern string `yaml:"pattern"`
-}
-
-type ReviewPolicy struct {
-	FlagMetadataQualityConflict bool `yaml:"flag_metadata_quality_conflict"`
-}
-
-type Apply struct {
-	Scenes ApplyScenes `yaml:"scenes"`
-	Files  ApplyFiles  `yaml:"files"`
-}
-
-type ApplyScenes struct {
-	DefaultAction string `yaml:"default_action"`
-	LoserTag      string `yaml:"loser_tag"`
-	KeeperTag     string `yaml:"keeper_tag"`
-}
-
-type ApplyFiles struct {
-	DefaultAction string `yaml:"default_action"`
-}
-
-type StashBoxFingerprints struct {
-	Enabled bool `yaml:"enabled"`
-}
-
-type Merge struct {
-	SceneLevel           map[string]string    `yaml:"scene_level"`
-	History              MergeHistory         `yaml:"history"`
-	PostMergeFileCleanup PostMergeFileCleanup `yaml:"post_merge_file_cleanup"`
-}
-
-type MergeHistory struct {
-	PlayHistory bool `yaml:"play_history"`
-	OHistory    bool `yaml:"o_history"`
-}
-
-type PostMergeFileCleanup struct {
-	Enabled              bool `yaml:"enabled"`
-	RenameWinnerFilename bool `yaml:"rename_winner_filename"`
 }
 
 // Load reads the user's config file (if it exists) and merges it on top of
@@ -194,7 +183,7 @@ func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := yaml.Unmarshal(data, cfg); err != nil {
+		if err := decodeStrict(data, cfg); err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", path, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
@@ -213,8 +202,8 @@ func Load(path string) (*Config, error) {
 // run. It is intentionally permissive — most fields have defaults — but it
 // catches the cases where a typo would silently cause weird behavior.
 func (c *Config) Validate() error {
-	if c.Stash.URL == "" {
-		return errors.New("config: stash.url must not be empty")
+	if c.Stash.URL == "" && c.Cove.URL == "" {
+		return errors.New("config: stash.url (or cove.url) must not be empty")
 	}
 	if c.Scan.PhashDistance < 0 {
 		return fmt.Errorf("config: scan.phash_distance must be >= 0, got %d", c.Scan.PhashDistance)
@@ -222,15 +211,58 @@ func (c *Config) Validate() error {
 	if c.Scan.DurationDiffSeconds < 0 {
 		return fmt.Errorf("config: scan.duration_diff_seconds must be >= 0, got %v", c.Scan.DurationDiffSeconds)
 	}
-	switch c.Apply.Scenes.DefaultAction {
-	case "tag", "merge", "delete":
-	default:
-		return fmt.Errorf("config: apply.scenes.default_action must be tag|merge|delete, got %q", c.Apply.Scenes.DefaultAction)
+	for _, part := range strings.Split(c.Organize.PathTemplate, "/") {
+		if part == ".." {
+			return errors.New("config: organize.path_template must not contain \"..\" — it would file outside base_dir")
+		}
 	}
-	if c.Apply.Files.DefaultAction != "report" && c.Apply.Files.DefaultAction != "commit" {
-		return fmt.Errorf("config: apply.files.default_action must be report|commit, got %q", c.Apply.Files.DefaultAction)
+	if c.Quarantine.Dir == "" {
+		return errors.New("config: quarantine.dir must not be empty — apply moves losers there")
+	}
+	if c.Quarantine.Tag == "" {
+		return errors.New("config: quarantine.tag must not be empty — prune finds losers by it")
+	}
+	if strings.ToLower(strings.TrimSpace(c.Sidecars.Access)) == "cove" && len(c.Sidecars.PathMap) > 0 {
+		return errors.New("config: sidecars.access is cove but sidecars.path_map is set — Cove moves the files at its own paths; leave path_map empty")
+	}
+	if strings.ToLower(strings.TrimSpace(c.Sidecars.Access)) == "stash" {
+		if len(c.Sidecars.PathMap) > 0 {
+			return errors.New("config: sidecars.access is stash but sidecars.path_map is set — the plugin already sees Stash's own paths, so a map would mis-translate every one of them; leave path_map empty")
+		}
+		if len(c.Sidecars.Extensions) > 0 && !extensionsMatchDefault(c.Sidecars.Extensions) {
+			return fmt.Errorf("config: sidecars.access is stash but sidecars.extensions is customised — the custodian-fs plugin only reads and writes the default set (%s); use a different access mode or drop the override",
+				strings.Join(stashDefaultExtensions, ", "))
+		}
 	}
 	return nil
+}
+
+// stashDefaultExtensions is the sidecar extension list the custodian-fs
+// plugin actually accepts. It duplicates sidecar.DefaultExtensions rather
+// than importing it: package sidecar imports this package (for OpenFS's
+// Config parameter), so the reverse import would cycle. A test in this
+// package's external test file pins the two lists to each other, and a test
+// in internal/fsplugin pins a third copy the same way, so none of them can
+// drift unnoticed.
+var stashDefaultExtensions = []string{"srt", "ass", "ssa", "vtt", "sub", "idx", "smi"}
+
+// extensionsMatchDefault reports whether exts is the same set as
+// stashDefaultExtensions, ignoring case, a leading dot and order — the same
+// normalisation sidecar.extSet applies before comparing extensions.
+func extensionsMatchDefault(exts []string) bool {
+	if len(exts) != len(stashDefaultExtensions) {
+		return false
+	}
+	got := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		got[strings.ToLower(strings.TrimPrefix(e, "."))] = true
+	}
+	for _, e := range stashDefaultExtensions {
+		if !got[e] {
+			return false
+		}
+	}
+	return true
 }
 
 // StashAPIKey reads the API key from the env var named in stash.api_key_env.
@@ -239,6 +271,33 @@ func (c *Config) Validate() error {
 //
 // The key is intentionally NOT cached on the Config struct so it never gets
 // serialized or printed if a caller logs the config.
+// UsesCove reports whether custodian talks to Cove rather than Stash.
+func (c *Config) UsesCove() bool { return c.Cove.URL != "" }
+
+// Server is the kind and address of the server in use, as a ledger records it.
+func (c *Config) Server() (kind, url string) {
+	if c.UsesCove() {
+		return "cove", strings.TrimRight(c.Cove.URL, "/")
+	}
+	return "stash", strings.TrimRight(c.Stash.URL, "/")
+}
+
+// CovePassword reads the password from the environment variable cove.password_env names.
+func (c *Config) CovePassword() string {
+	if c.Cove.PasswordEnv == "" {
+		return ""
+	}
+	return os.Getenv(c.Cove.PasswordEnv)
+}
+
+// CoveAPIToken reads the token from the environment variable cove.api_token_env names.
+func (c *Config) CoveAPIToken() string {
+	if c.Cove.APITokenEnv == "" {
+		return ""
+	}
+	return os.Getenv(c.Cove.APITokenEnv)
+}
+
 func (c *Config) StashAPIKey() string {
 	if c.Stash.APIKeyEnv == "" {
 		return ""

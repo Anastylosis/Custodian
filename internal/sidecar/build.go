@@ -2,40 +2,37 @@ package sidecar
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/pathmap"
-	"github.com/Anastylosis/Custodian/internal/vfs"
 )
 
 // Build constructs a Mover from configuration.
 //
-// It returns (nil, noop, nil) when sidecar support is switched off, so callers
-// can use the result unconditionally — every Mover method tolerates a nil
-// receiver. The returned cleanup must always be called; it closes the SSH
-// connection when one was opened.
-func Build(ctx context.Context, cfg *config.Config) (*Mover, func(), error) {
+// It returns (nil, noop, nil) when sidecar support is switched off — by
+// sidecars.enabled or by sidecars.access — so callers can use the result
+// unconditionally: every Mover method tolerates a nil receiver. The returned
+// cleanup must always be called; it closes the SSH connection when one was
+// opened.
+//
+// The backend comes from OpenFS, which is where sidecars.access is given its
+// meaning. Build opens it at once unless Lazy is passed: a command that is
+// about to take a backup and ask for a YES should hear that the NAS is
+// unreachable before either.
+func Build(ctx context.Context, cfg *config.Config, opts ...Option) (*Mover, func(), error) {
 	noop := func() {}
 	if cfg == nil || !cfg.Sidecars.Enabled {
 		return nil, noop, nil
 	}
 
-	mode := strings.ToLower(strings.TrimSpace(cfg.Sidecars.Access))
-	if mode == "" {
-		mode = "auto"
-	}
-	if mode == "off" || mode == "none" {
+	fs, cleanup, err := OpenFS(ctx, cfg, opts...)
+	if errors.Is(err, ErrAccessOff) {
 		return nil, noop, nil
 	}
-	if mode == "auto" {
-		if cfg.Sidecars.SSH.Host != "" {
-			mode = "ssh"
-		} else {
-			mode = "local"
-		}
+	if err != nil {
+		return nil, noop, err
 	}
 
 	rules := make([]pathmap.Rule, 0, len(cfg.Sidecars.PathMap))
@@ -44,33 +41,8 @@ func Build(ctx context.Context, cfg *config.Config) (*Mover, func(), error) {
 	}
 	mp, err := pathmap.New(rules)
 	if err != nil {
+		cleanup()
 		return nil, noop, fmt.Errorf("sidecars.path_map: %w", err)
-	}
-
-	var fs vfs.FS
-	cleanup := noop
-	switch mode {
-	case "local":
-		fs = vfs.NewLocal()
-	case "ssh":
-		sc := cfg.Sidecars.SSH
-		conn, err := vfs.NewSSH(ctx, vfs.SSHConfig{
-			Host:             sc.Host,
-			Port:             sc.Port,
-			User:             sc.User,
-			KeyFile:          sc.KeyFile,
-			Passphrase:       envOrEmpty(sc.PassphraseEnv),
-			Password:         envOrEmpty(sc.PasswordEnv),
-			KnownHostsFile:   sc.KnownHostsFile,
-			AcceptNewHostKey: sc.AcceptNewHostKey,
-		})
-		if err != nil {
-			return nil, noop, fmt.Errorf("sidecars over ssh: %w", err)
-		}
-		fs = conn
-		cleanup = func() { _ = conn.Close() }
-	default:
-		return nil, noop, fmt.Errorf("sidecars.access: unknown mode %q (want auto, local, ssh or off)", cfg.Sidecars.Access)
 	}
 
 	mv, err := NewMover(fs, mp, cfg.Sidecars.Extensions)
@@ -78,15 +50,26 @@ func Build(ctx context.Context, cfg *config.Config) (*Mover, func(), error) {
 		cleanup()
 		return nil, noop, err
 	}
+
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if !o.lazy {
+		if err := mv.Connect(ctx); err != nil {
+			cleanup()
+			return nil, noop, fmt.Errorf("sidecars: %w", err)
+		}
+	}
 	return mv, cleanup, nil
 }
 
-// envOrEmpty reads a named environment variable, tolerating an empty name.
-// Secrets are kept in the environment rather than the config file, matching
-// how the Stash API key is handled.
-func envOrEmpty(name string) string {
-	if name == "" {
-		return ""
+// Connect opens the library backend now if it has not been opened yet. After
+// Build with Lazy, call it once the run knows it has sidecar work and before
+// it mutates anything. A nil Mover has nothing to connect.
+func (mv *Mover) Connect(ctx context.Context) error {
+	if mv == nil {
+		return nil
 	}
-	return os.Getenv(name)
+	return Connect(ctx, mv.fs)
 }

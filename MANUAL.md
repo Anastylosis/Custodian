@@ -1,425 +1,1538 @@
 # Custodian User Manual
 
+Custodian keeps one best copy of every scene in a Stash library. This manual
+covers every command, the config file, the safety model, and the Stash
+behaviours it is built around.
+
+If you only read one thing, read [Safety model](#safety-model).
+
+- [Install](#install)
+- [First-time setup](#first-time-setup)
+- [The chain](#the-chain)
+- [Commands](#commands)
+- [Configuration reference](#configuration-reference)
+- [Safety model](#safety-model)
+- [Reviewing in Stash](#reviewing-in-stash)
+- [Sidecar files (subtitles)](#sidecar-files-subtitles)
+- [Known Stash behaviours](#known-stash-behaviours)
+- [Troubleshooting](#troubleshooting)
+
 ## Install
 
-**Download a release binary** from the
-[Releases](https://github.com/Anastylosis/Custodian/releases) page — no
-Go toolchain required. Extract and you're ready.
-
-Or build from source:
 ```sh
-git clone https://github.com/Anastylosis/Custodian.git
-cd Custodian
-go build -o custodian ./cmd/custodian
+brew install anastylosis/tap/custodian     # macOS and Linux
+yay -S custodian                           # Arch (AUR)
+sudo dpkg -i custodian_*_amd64.deb         # Debian / Ubuntu
+sudo rpm -i custodian_*_amd64.rpm          # Fedora / RHEL
 ```
 
-Or via `go install`:
+Or download a binary from
+[Releases](https://github.com/Anastylosis/Custodian/releases), or build:
+
 ```sh
+go build -o custodian ./cmd/custodian
 go install github.com/Anastylosis/Custodian/cmd/custodian@latest
 ```
 
-The binary is fully self-contained (pure-Go SQLite, no cgo, no runtime deps).
-Put it wherever you like — a dedicated directory is handy because it also
-creates `config.yaml` and `custodian.sqlite` next to itself.
+The binary is self-contained: pure-Go SQLite, no cgo, no runtime dependencies.
 
 ## First-time setup
 
 ```sh
-# 1. Generate a config file in the current directory.
+# 1. Write a config file.
 custodian config init
+# wrote default config to ~/.config/custodian/config.yaml
+
+# 2. Point it at your Stash.
+$EDITOR ~/.config/custodian/config.yaml
+#   stash:
+#     url: http://your-nas:9999
+
+# 3. If your Stash has an API key, export it. It is never written to the
+#    config file — only the name of the env var is.
+export STASH_API_KEY=...
+
+# 4. Check that everything Custodian needs is reachable.
+custodian doctor
 ```
 
-This creates `config.yaml` with commented defaults. Open it and set
-your Stash URL:
+`custodian config path` prints which file is in use. Resolution order:
+`--config`, then `./config.yaml` if it exists, then
+`~/.config/custodian/config.yaml`.
 
-```yaml
-stash:
-  url: http://your-nas:9999     # ← change this to your Stash address
-  api_key_env: STASH_API_KEY    # reads the API key from this env var
+The ledger — the SQLite mirror of your library — lives at
+`./custodian.ledger.sqlite` if that file exists, otherwise
+`~/.local/share/custodian/custodian.ledger.sqlite`. Every command takes
+`--ledger` to override it. At 61k scenes the file is about 65 MB.
+
+## The chain
+
+```
+sync → scan → canon → rejudge → plan → apply → prune
 ```
 
-The default is `http://localhost:9999`. If your Stash has no API key
-configured, you can leave `STASH_API_KEY` unset.
+Each step reads what the last one wrote into the ledger. `canon` and `rejudge`
+are optional and only matter for groups whose copies disagree on runtime.
+`identify` is opt-in and off by default — it never runs unless you pass
+`--via` — and feeds newly-identified scenes back through the chain above on
+your next `sync`. `undo` reverses an `apply`. `file` and `captions` are
+hygiene that rides along with the library rather than steps in the chain.
+
+Running `custodian` with no arguments prints this list.
+
+## Commands
+
+### `custodian sync`
+
+Mirrors Stash's scenes and files into the ledger.
+
+Incremental by default: only scenes whose `updated_at` is newer than the
+high-water mark are fetched. A first full sync of 61k scenes takes under a
+minute; an incremental one that finds nothing takes milliseconds.
+
+The mark is the newest `updated_at` a sync observed, in Stash's own clock,
+and it belongs to the **last sync that completed** — it is stored on that
+run, not read off the scene rows. Pages arrive sorted by path and are saved
+one by one, so a sync that fails or is interrupted part-way keeps what it
+fetched but has not seen the whole library; it never moves the mark, and the
+next sync starts from the last one that did and says so (`previous:`). Each
+incremental sync also asks from a little *before* the mark — by one minute,
+plus however long the sync that set it took — so a scene edited while that
+sync was still paging is fetched again rather than skipped. Expect the newest
+few scenes to reappear in every incremental count.
+
+When no completed sync has a mark to offer, a plain `sync` is a full one and
+says why (`why full:`). That is the case for a new ledger, and once for a
+ledger written before the mark was recorded: the old mark could already have
+been pushed past scenes a failed sync never reached, so it is not trusted.
+
+Incremental sync cannot see a scene that was deleted from Stash outright —
+there is no `updated_at` event for "this row is gone". Run `--full`
+periodically, and after any bulk deletion in Stash, so what vanished gets
+tombstoned. Tombstoned rows are kept, never deleted, so the mutation log
+keeps its referent.
+
+Run `sync` — `--full` above all — while Stash is idle. Pages are fetched
+sorted by path, over minutes on a large library, and a scan, clean or
+generate task running meanwhile adds and removes rows under the paging: a
+row removed ahead of the cursor pulls the next scene back over a page
+boundary, where no later page returns it. So every sync adds its pages up
+against the total Stash reported. If the distinct scenes that arrived are not
+that total, or the total moved between pages, the sync keeps what it fetched
+but **tombstones nothing** — "not seen" is not "gone" — does not move the
+high-water mark, records why in the run's notes, and exits with an error
+asking to be re-run when Stash is idle. The check cannot catch everything
+(one scene removed and one added leave both numbers unchanged), which is the
+other reason to pick a quiet moment.
+
+A file that left a scene Stash still has — deleted, replaced, or reassigned
+to another scene — is different: the scene itself changed, so any sync that
+fetches it tombstones the files it no longer lists. `apply` skips a scene
+whose recorded primary file has been tombstoned this way until `scan` has
+looked at the library again.
+
+A ledger belongs to one server. The first command that writes it records the
+server's kind and address, and every later command refuses a config that
+points at another one: Stash and Cove number their scenes independently, and
+so do two Stash servers. If the same server has only moved to a new address,
+`custodian sync --rebind-server` records the new one.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--full` | off | resync everything and tombstone what is gone |
+| `--rebind-server` | off | the same server moved: record the address in the config |
+| `--per-page N` | 500 | scenes fetched per page, at most 2000 |
+| `--ledger PATH` | — | ledger file to use |
+
+```
+sync (incremental)
+  since:    2026-08-28T08:49:28Z
+  pages:    1
+  scenes:   0
+  files:    0
+  gone:     0
+  duration: 0s
+```
+
+### `custodian scan`
+
+Runs the evidence generators against the ledger and judges each group.
+
+Generators emit *evidence*, not verdicts. A group accumulates evidence from
+all of them, and a policy reads the whole picture.
+
+| Generator | Signal |
+|---|---|
+| `stash_id` | two scenes point at the same stash-box entry — near-proof of identity |
+| `phash` | Stash's own `findDuplicateScenes`: perceptual distance plus duration delta |
+| `multifile` | one scene holding several files whose fingerprints say they are the same bytes |
+| `filename` | structured filenames agree after normalisation |
+| `title_date` | title, date and studio agree; duration corroborates but never decides alone |
+
+Titles are compared by their Latin letters and digits only, so a title with
+none (Japanese, Cyrillic, or just "4K") counts as no title: `filename`,
+`title_date` and the FSS runtime lookup never match on it. Every generator
+records a disagreeing stash-box id (two different ids on one endpoint), so a
+group found by any of them can come out `rejected`.
+
+Verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| `certain` | shared `stash_id`, runtimes agree within tolerance — safe to auto-decide |
+| `conflicted` | shared `stash_id`, runtimes disagree — held for review, or for `canon` |
+| `probable` | phash and duration close, metadata corroborating — review only |
+| `partial` | one copy matches the canonical runtime, the other is materially shorter: a clip, a trailer, or one part of a split |
+| `mistag` | neither copy matches canonical, one is *longer* than canonical, or the copies' canonical runtimes disagree with each other. The fix is metadata, not deletion |
+| `rejected` | evidence contradicts — different `stash_id`s from the same endpoint. Kept visible: it is a candidate stash-box mis-tag |
+| `dismissed` | you marked it not-a-duplicate |
+
+Only `certain` and `partial` groups are planned and applied by default.
+
+A scene's files are only called duplicates of each other when they are
+provably the same bytes: the same md5 where Stash computed one
+(`calculateMD5`), otherwise the same oshash and size, with every fingerprint
+the two files share agreeing and at least one shared. Stash's own scan
+attaches a re-detected file by hash, and those pass. A `sceneMerge` — in
+Stash's UI, or `prune`'s when its delete failed afterwards — and
+`sceneAssignFile` put any file on any scene, and those usually do not: they
+are another encode, another cut, or another scene. Such a group is
+`conflicted`, its reason names the two files and the fingerprints that
+differ, `scan` counts it on its own line under `conflicted`, and nothing is
+chosen: no rule here ranks different files of one scene, so neither `plan`
+nor `apply` will touch it. Sort it out in Stash — split the scene, or delete
+the file you do not want — and `sync`.
+
+Among files that *are* the same bytes, the one kept is the filed one (by the
+same test `plan`'s location rule uses — the organize template's base, never
+a staging prefix, never `quarantine.dir`), then the one with a structured
+basename, then the lowest file id.
+
+`partial` and `mistag` come from a canonical runtime, and `scan` reaches them
+itself for every group whose scenes all have one on file: the generators'
+verdict is then held against the canonicals exactly as `rejudge` would, under
+the same trimmed threshold. The two commands share the judgement, so neither
+undoes the other. Two *runtimes on file* agree only within `min(2%, 90s)`,
+never wider than the trimmed line, or a copy matching one runtime would be a
+cut of the other and the group would keep nothing; `--tolerance-*` below are
+for comparing copies. `dismissed` and `probable` groups are never judged this way.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--generators LIST` | all five | comma-separated generators to run |
+| `--tolerance-pct F` | 2 | duration tolerance as a percent of the longer runtime |
+| `--tolerance-seconds F` | 120 | flat seconds cap on that tolerance |
+| `--trimmed-pct F` | 5 | trimmed tolerance against a canonical runtime, as in `rejudge` |
+| `--trimmed-seconds F` | 90 | flat seconds cap on that tolerance |
+| `--ledger PATH` | — | ledger file to use |
+
+"Durations agree" means within `min(pct, seconds)`. The default `min(2%, 120s)`
+is stash-catalog-sync's empirically tested threshold. Loosening it to 10%
+moves groups from `conflicted` to `certain` — on the reference library, 656
+certain at the default versus 843 at 10% — which is a decision about how much
+you trust a shared `stash_id` on its own.
+
+Every generator but `phash` reads only the ledger. `phash` calls Stash live
+(read-only); without stash.url it is skipped with a note, and when the
+server does not answer the scan stops with nothing changed — a scan replaces
+every group, so one run without phash would retire the groups it found.
+
+### `custodian canon`
+
+Fetches a scene's true runtime from an authority outside your library, so
+`rejudge` can tell a trimmed copy from a clip from a mis-tag.
+
+Two sources, both optional; configure whichever you have:
+
+- **stash-box** — `scrapeMultiScenes` against a configured endpoint. On a
+  30-scene sample against StashDB, 29 matched.
+- **FSS** — an [FSS](https://github.com/Anastylosis/FSS) catalogue, read from
+  its SQLite database and/or its JSON exports. Matching is exact-key on
+  normalised title plus date, so its hit rate is lower but its answers are
+  unambiguous. A title only one row carries still needs that row's date to
+  agree when both are dated. The FSS database is opened read-only, a scene
+  listed in both the database and an export counts once, and a database with
+  no scenes or a JSON directory with no `*.json` file (a share not mounted)
+  fails the run rather than reading as "no match".
+
+One scene Stash no longer has does not fail a stash-box lookup: that chunk is
+asked for scene by scene and the missing one left out, keeping whatever answer
+it had stored. A run that fails anyway
+keeps the answers it already had.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--source NAME` | all configured | `stash-box`, `fss`, or empty for every source |
+| `--endpoint URL` | `sources.stash_box_endpoint` | which stash-box to ask |
+| `--fss-db PATH` | `sources.fss.db` | FSS's SQLite database |
+| `--fss-json DIR` | `sources.fss.json_dir` | directory of FSS's `*.json` exports |
+| `--verdict NAME` | `conflicted,rejected,quarantined` | which groups' scenes need a runtime |
+| `--limit N` | 0 | cap how many scenes are looked up |
+| `--refresh` | off | ask again about scenes that already have a good answer |
+
+`canon` only fetches and stores. `rejudge` is what acts on the results.
+
+**An answer belongs to the id it was fetched for.** Every stored runtime
+records what it was looked up by: for a stash-box, the `stash_id` the scene
+carried on that endpoint at the time; for FSS, the scene's title and date.
+Custodian never judges a scene against an answer it cannot tie to the scene
+as it is *now*. Correct a `stash_id` in Stash (or retitle a scene FSS
+matched) and `sync`, and the old answer stops counting at once — `scan` and
+`rejudge` treat the scene as having no canonical and leave its group alone, or
+send it back to review if it was `partial` or `mistag` on the strength of that
+answer — and the next plain `canon` asks again, for the new id. No `--refresh`
+needed.
+
+When a source is asked about a scene and has no match, whatever that source
+said about the scene before is removed (`removed N` in the report): an entry
+that was withdrawn, or a link you deleted, should not leave its runtime
+behind. `--refresh` extends the question to scenes whose answers still look
+fine, which is how a runtime the stash-box has since corrected gets noticed.
+Another source's answer is never touched while it still describes the scene.
+One that no longer does and that none of this run's sources gave again —
+filed under an endpoint or catalogue path you have since removed — is retired
+(`retired N` in the report) by a plain `canon` that ran every configured
+source, unchanged by flags. Only answers of a kind this run asked are
+retired: with no stash-box configured, or several and none chosen in
+`sources.stash_box_endpoint`, stash-box answers are kept, and their scenes
+stay waiting for a refetch until a stash-box is asked.
+
+Answers stored by a custodian from before this rule carry no such record.
+They are treated as unknown, not trusted. After upgrading, `scan` and
+`rejudge` send every `partial` and `mistag` group back to review and clear its
+plan, and both hold a group that would be `certain` as `conflicted` while one
+of its scenes still has such an answer. A plain
+`canon` asks again for every scene holding one, whatever its group's verdict.
+The order is:
+
+```
+custodian canon
+custodian rejudge
+custodian plan
+```
+
+To see how many answers are waiting, on the ledger:
+`SELECT COUNT(*) FROM canonical WHERE lookup_key = ''`.
+
+```
+canon
+  stash-box:https://stash-box.example/graphql looked up 30, matched 29, unmatched 1, ambiguous 0, removed 0
+```
+
+### `custodian identify`
+
+**Not run by default, and never guesses which route you want** — REBUILD.md
+§0's decision: Custodian does not identify scenes unless asked, and it never
+sets `stash_ids` itself. `--via` is required.
+
+> Matches are not proof of identity — stash-box fingerprint matching in
+> particular has false positives. Nothing is written without `--commit`.
+
+- **`--via url`** — scenes carrying a URL (e.g. from FSS) and no `stash_id`
+  are asked, through Stash's own URL scraper, what that page says. Empty
+  `title`/`code`/`date`/`details`/`director` fields are filled from the
+  answer (never overwritten); a stash-box id in the answer is handed to
+  Stash's own `metadataIdentify`, restricted to that one scene. That needs a
+  stash-box to name as its source: `--endpoint`, `sources.stash_box_endpoint`,
+  or the server's only one — `--commit` refuses up front without one. A job
+  Stash ends other than finished is reported as failed.
+- **`--via stash-box`** — scenes with no `stash_id` are pre-screened with
+  `scrapeMultiScenes`: only a scene with exactly one candidate whose
+  duration matches within the trimmed tolerance (5%/90s) is handed to
+  `metadataIdentify`; everything else is held and listed as such.
+
+Neither route ever calls `sceneUpdate` with `stash_ids` — the identity
+decision stays Stash's own job. After a commit, `identify` re-syncs the
+ledger and reports how many scenes gained a `stash_id`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--via NAME` | — (required) | `url` or `stash-box` |
+| `--endpoint URL` | `sources.stash_box_endpoint` | stash-box to scrape (`--via stash-box`) |
+| `--limit N` | 0 | cap how many scenes are considered |
+| `--commit` | off | actually write to Stash |
+| `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
+| `--ledger PATH` | — | ledger file to use |
+
+### `custodian rejudge`
+
+Re-classifies every live `conflicted`, `certain` and `rejected` group — and
+every `partial` and `mistag` an earlier judgement left — whose scenes all have
+a canonical runtime and that something besides a title, a filename or a
+picture ties together: a shared `stash_id`, a `stash_id` conflict the endpoint
+settles, or your `groups confirm`. FSS matches by title, so a title or
+filename group gets the same answer on every scene and stays where `scan` put
+it — or, if an older custodian made it `certain`, `partial` or `mistag` on
+those answers, goes back to `conflicted` with its plan cleared. Otherwise:
+
+- every scene matches canonical → `certain`
+- one matches and the rest are materially shorter → `partial`
+- any scene is *longer* than canonical, or sources disagree → `mistag`
+- the scenes' canonical runtimes disagree *with each other* → `mistag`
+
+That last rule comes first. Each scene is measured against its own canonical,
+and different scenes can have different ones — FSS answers per title, each
+stash-box endpoint has its own entry, a filename group shares no `stash_id` at
+all. A 600 s scene matching a 600 s entry beside a 1,200 s scene matching a
+1,200 s entry is two scenes, each catalogued correctly, not a `certain` pair;
+and one of them falling short of its own unrelated runtime does not make it
+the other's clip. Two scenes with an answer from the same source and endpoint
+are compared on it, as one runtime told twice within `min(2%, 90s)` — the
+rule for two stash-box entries, not the trimmed threshold: a file can lose an
+intro, an authority's runtime cannot. Two scenes with no source in common are
+compared across sources at the trimmed threshold, the line two sources may
+differ by on one scene. The reason names both scenes and both runtimes.
+
+A group you confirmed stays a duplicate, but its canonicals still keep a cut
+from winning: a copy shorter than its canonical beside a complete one makes the
+group `partial`; a short copy with none complete, or beside a longer one, goes
+to `conflicted` for review. Disagreeing runtimes alone never make it `mistag`.
+
+Each scene is classified against every runtime on file for it, and the worst
+answer counts: two sources may differ by the trimmed line, and a file judged
+only against the more lenient one could be a cut of the other.
+
+A copy within the *trimmed* threshold of canonical — a cut intro or outro —
+counts as the same scene and competes on quality. Beyond it, completeness wins
+outright: a 1080p copy at half the runtime loses to a complete 720p one.
+
+A `rejected` group — two scenes under *different* `stash_id`s of one
+endpoint — is only judged at all when the stash-box's own answers show its
+two entries are one scene, which takes every one of:
+
+- both entries carry a runtime, and the runtimes agree within `min(2%, 90s)`;
+- the titles are not numbered as different scenes of one release — `Scene
+  #03` against `Scene #04`, `Pt. 2` against `Pt. 3`, `Part II` against `Part
+  III`, `S01E02` against `S01E03`, `Vol. 3` against `Vol. 4`, or a bare
+  `Some Title 2` against `Some Title 3`. A number on one side only says
+  nothing;
+- something positively ties the entries together: their titles are
+  equivalent (case, punctuation, apostrophes, a `Step-` prefix, a plural — a
+  provable class, never a fuzzy ratio; an empty title matches nothing), **or**
+  the endpoint gives both the same full release date and Stash files both
+  scenes under the same studio.
+
+Agreeing runtimes alone settle nothing: a phash group's files already run
+within `scan.duration_diff_seconds` of each other, so every such group would
+pass. When the scenes disagree on more than one endpoint, every endpoint has
+to settle this way or the rejection stands. A re-release under another title
+and another date therefore stays `rejected`; if you know the two are one
+scene, `groups confirm` says so. A settled group names, per endpoint, the
+entry that reads as the original — the earliest release date, or the richer
+entry when the dates tie — and what tied the two together.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--trimmed-pct F` | 5 | trimmed tolerance as a percent of canonical |
+| `--trimmed-seconds F` | 90 | flat seconds cap on that tolerance |
+
+A group is only judged when every scene in it has a live primary file with a
+duration. One whose file has left the ledger — deleted, or moved to another
+scene since the last `sync` — is left exactly as it was and counted on its own
+line: a missing file is not a short one, and must not make its scene the clip
+of a `partial`. Run `sync` and `scan` to bring the group up to date.
+
+`scan` makes this same judgement with whatever canonicals are on file when it
+runs. `rejudge` is how runtimes `canon` fetched since, or a different
+threshold, reach the groups without a rescan — including the ones already
+`partial` or `mistag`, which move again if the answer changed. A `partial`
+that stays `partial` with a different complete copy loses its keeper, like any
+changed verdict.
+
+A `partial` or `mistag` whose canonical runtimes no longer count — a
+`stash_id` corrected in Stash, an answer a source withdrew, a stash-box that
+no longer says two entries are one scene — has nothing left under it. It goes
+back to `conflicted` (or to `rejected`, when that is what `scan` had made of
+it) and is counted on its own line, rather than staying plannable. A `canon`
+that fetches every scene's answer again and a `rejudge` judge it again; so
+does `groups confirm`.
+
+Whatever a group's verdict, **a file any judgement found shorter than its
+canonical runtime is never the copy kept**. The mark is on the file itself,
+so it survives rescans, rejudges, answers going stale or withdrawn, a new
+copy joining the group, and every `groups` ruling: `plan` leaves the file out
+of the keeper choice (and chooses none if no other copy is left), and `apply`
+and `prune` refuse a stored keeper that has been marked since. `scan`,
+`rejudge`, `plan`, `apply` and `prune` all measure every file in a group
+against each runtime on file for its scene, however far the group itself
+could be judged, always at the default trimmed line — and, in a group `plan`
+can act on (`certain`, `partial`, quarantined), against every other copy's
+runtimes too, so a copy with no runtime of its own is still measured. Such a
+mark is only lifted by the copy whose runtime made it, never by the marked
+copy's own answer. Dry runs
+do this as well: it writes the marks to the ledger, nothing to Stash. Each answer marks for itself: a file short
+of a stash-box entry stays marked until that entry, answering again, shows it
+complete — never because the entry went away, because another source is more
+lenient, or because of a looser `--trimmed-*` on the command line. A marked file can still
+be quarantined as a loser. Marks carried over from before this rule name no
+endpoint and are never lifted automatically. `status` counts the marks, and
+those whose answer is no longer on file; if you have checked such a file and
+the runtime is what is wrong, `custodian groups complete <scene-id>` lifts the
+mark and keeps it off that file. It needs the file's oshash, so it cannot cover
+a later file; `--undo` withdraws it and puts back the marks it lifted. A file
+Stash never probed (no duration) is marked against any runtime on file, and
+is not kept while another copy has a duration; copies with no duration are
+never called alike, so such a group is `conflicted` at scan.
+
+One rule decides whether a copy can be kept, in `plan` and again in `apply`
+and `prune` against every copy as Stash has it now:
+
+- A copy within the trimmed line of every runtime on file is whole. It
+  competes on quality whatever the other copies run, so a 4K copy that
+  matches the runtime beats a longer 480p one.
+- With no runtime on file, or when `groups complete` lifted a copy's runtime
+  check, it must not be shorter than another copy at the trimmed line. That
+  includes the longest copy `prune` already merged into any of the group's
+  scenes, so a copy deleted in an earlier group still counts. Where runtimes
+  on file vouched for the keeper, that length is held at the longest
+  runtime: a copy's extra credits do not outweigh the keeper later.
+  `groups complete` does not lift this.
+- A keeper with no duration is never kept. While copies are being compared,
+  a copy with no duration holds the group until Stash probes it.
+
+A scene's byte-equal twin (a multifile group) and a group of scenes holding
+that scene are applied one at a time: `apply` holds either while the other
+is unsettled. A multifile group whose quarantined twin is gone, or whose
+scene another group merged away, is settled by `prune`, naming any twin
+still in quarantine.
+
+A scene can sit in two groups (it carries two endpoints' stash_ids). Groups
+sharing two or more scenes decide the same copies: `plan` lets the larger
+one choose and gives the other no keeper (rule `overlap`); a group already
+decided by another unsettled one — applied, or planned under another
+`--verdict` — waits for it the same way. `apply`
+quarantines a scene only when it is not the keeper of another unsettled
+group, so groups sharing one scene are applied one at a time. When `prune`
+finds every loser already gone (a delete Stash finished though the client
+gave up, or a merge done by hand) it settles the group, sending nothing — a
+loser gone while others remain is accounted for the same way before the rest
+are merged (the keeper stays held to the length of the primary file the
+group compared; one whose file lives on under another scene holds the group;
+`undo` then brings that file out of quarantine and releases it) —
+but only when every file `apply` quarantined for it is gone from Stash too; a
+loser file Stash re-homed under another scene is named and the group held. `plan` refuses
+`--verdict quarantined` and `reclaimed`, and leaves such groups alone under
+any other filter: their keepers are what `prune` and `undo` read.
+
+Read-only against Stash: `rejudge` only reads and writes the ledger.
+
+### `custodian plan`
+
+Chooses the keeper in every group and reports why.
+
+"Best copy" is decided pairwise, in this order, and a difference below a
+rule's threshold is a tie that falls through to the next rule:
+
+1. **completeness** — a `partial` copy never competes on quality at all
+2. **resolution tier** — 1080-tier beats 720-tier; 1920×1080 and 1920×1088 tie
+3. **bitrate**, above a significance threshold
+4. **codec preference** — `prores`, then `av1`, `hevc`, `h264`, `vp9`, `vp8`,
+   then the legacy ladder down to `mpeg1video` and `mjpeg`; an unlisted codec
+   ranks below every listed one. Because this rule only fires once tier and
+   bitrate have tied, it decides between two copies at the *same* bitrate,
+   where the legacy codec is the worse picture
+5. **file size**, above a threshold
+6. **filed location** — the file already under the organize template's base
+7. **older scene id** — the terminal tiebreak
+
+Metadata richness is deliberately not a rule: `apply` unions the losers'
+metadata onto the keeper first, so the richer copy loses nothing by losing.
+
+A copy whose file sits inside the quarantine directory is never the keeper,
+whatever its quality; a group with every copy there gets none. `apply` and
+`prune` refuse a stored keeper found there, and `apply` will not move a loser
+that is already there: move such a file into the library, sync, and run
+`plan` again — a plan made while it was in quarantine left it out.
+
+```
+group 002fb8ae959b… (certain)
+  keeper: 73419 · 4K · 25.6 Mbps · 6.44 GiB · 2025-09-11_Some.Performer-…_4k.mp4
+  loser:  77765 · 1080p · 12.3 Mbps · 3.10 GiB · 2025-09-11_Some.Performer-…_1080p.mp4
+  tier: 4K vs 1080p → 73419 wins
+  reclaimable: 3.10 GiB
+```
+
+The last line before `reclaimable` names the rule that actually decided it, in
+its own terms — not a rule name and a shrug. On the reference library's 656
+certain groups: tier decided 302, bitrate 228, codec 12, size 1, location 19,
+and the terminal scene-id tiebreak 94.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--verdict NAME` | `certain` | which verdict to plan: `certain`, `conflicted`, `dismissed`, `partial` |
+| `--limit N` | 0 | cap how many groups are planned |
+| `--json` | off | emit the planned groups as JSON |
+
+`plan` never calls Stash and never touches a file.
+
+A group with a scene that has no live primary file in the ledger gets no
+keeper at all — its one step reads `primary_file: scene N has no live primary
+file → no keeper` — and `apply` skips it with "no keeper stored". A copy nobody
+could look at is neither the best one nor a loser.
+
+A keeper belongs to the verdict it was chosen under. Whenever a group's verdict
+changes — `rejudge` moving it to `partial`, a `confirm` or `dismiss`, or a
+`scan` that judges it differently from last time — its keeper and steps are
+cleared, and `apply` skips it with "no keeper stored" until `plan` has run
+again. A `scan` that leaves the verdict where it was keeps the plan.
+
+`scan` judges against the canonical runtimes on file the same way `rejudge`
+does, so a group `rejudge` moved to `partial` is still `partial` after the
+next `scan`, with its plan, as long as the runtimes behind it have not
+changed. Run `rejudge` after `canon`; run `plan` after either.
+
+### `custodian apply`
+
+Acts on the plan. **Dry run by default.**
+
+1. Downloads a **verified** database backup and refuses to continue without
+   one. The manifest is kept beside it.
+2. Unions each loser's metadata onto the keeper via `sceneUpdate`. The keeper
+   is complete from this point.
+3. Tags every loser `_custodian_quarantine`, moves its file into the
+   quarantine directory with `moveFiles`, and moves its subtitles after it.
+
+Scenes in a `mistag` group are tagged `_custodian_mistag` instead, and nothing
+is moved: the fix there is metadata, not deletion.
+
+Nothing is deleted. The loser scene stays in Stash carrying its tag.
+
+The ledger can be hours old, so `apply` re-reads every scene of a group from
+Stash first and **skips the group, with the reason,** rather than act on
+something it did not judge:
+
+- a scene is gone, has no file, or its primary file is no longer at the path
+  the ledger recorded;
+- the primary files' oshashes are no longer the ones the group's signature
+  was built from — a file replaced in place keeps its path and is a
+  different video.
+- the stored keeper is not one of the group's scenes, or — in a `partial`
+  group — is not one of the copies whose runtime matches the canonical one.
+  Everything that is not the keeper is quarantined, so `apply` does not take
+  the keeper on trust: run `plan` again.
+- a loser's file is already inside the quarantine directory. `apply` never
+  moves a file a second time — the move it logs is where `undo` takes the
+  file back to — so run `custodian undo <signature>` first.
+- the keeper or a loser is a loser in another `quarantined` group. This goes
+  by the ledger, not the path, so a changed `quarantine_dir` cannot turn the
+  old quarantine into library: prune or undo that group first.
+- the copy to keep sits in the quarantine directory, or in an earlier one that
+  still holds a file an `apply` moved there (a scene Stash re-created there
+  after an outage). `plan` and `scan` rank those folders as quarantine too, so
+  a re-plan picks another copy; a folder emptied by `undo` or by hand is
+  released.
+- the keeper's scene also holds a longer file than its primary (a hand merge
+  in Stash): make that file the primary, or move it to a scene of its own.
+  `prune` refuses the same, rather than delete that file as a leftover.
+
+A skipped group says what to re-run (`sync`, then `scan`).
+
+**A group that stops part-way.** A group goes on record as `quarantined`,
+under the run that is working on it, with its **first** write rather than its
+last. If a later write fails — the second loser's `moveFiles` is refused,
+Stash goes away — the report marks the group failed and says so, and the group
+is still one `custodian undo <signature>` (or `undo --run N`) finds: it
+reverses as much as was done, after which `apply` takes the group again,
+whole. Until then `prune` leaves it alone and says that `apply` did not finish
+it. `<backup-name>.changes.json` lists such a group with `"incomplete": true`.
+
+**Ctrl-C** (or a `SIGTERM`) stops `apply`, `prune` and `undo` *between*
+writes: the write in flight finishes and is logged, a video that has moved
+still gets its subtitles, nothing is sent after that, and the report of what
+was done is printed as usual. An interrupted group is a group that stopped
+part-way, as above. A second Ctrl-C kills custodian outright; the write then
+in flight shows as `PENDING` in `custodian log`.
+
+```
+=== custodian apply (DRY RUN) ===
+quarantine: /data/_quarantine
+tag:        _custodian_quarantine
+backup:     would download a verified backup to ~/.local/share/custodian/backups first
+
+group 009feb303cf8… keeper 78859
+  union:   would sceneUpdate scene 78859: tag_ids
+  loser 50753 (174.55 MiB)
+    tag:     would add
+    move:    /data/Lisa Ann/2014-04-19_Lisa.Ann-Afternoon.Tease_480p.mp4 → /data/_quarantine/…
+  reclaimable: 174.55 MiB
+
+would quarantine: 3 groups, 3.85 GiB reclaimable once pruned
+skipped:    0 groups
+failed:     0 groups
+
+DRY RUN — nothing was sent to Stash, nothing moved on disk, and the
+mutation log is untouched. Re-run with --commit to act on this plan.
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--commit` | off | actually write to Stash and move files |
+| `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
+| `--quarantine-dir PATH` | `quarantine.dir` | where losers' files go, in the server's path notation |
+| `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
+| `--limit N` | 0 | cap how many groups are quarantined from, scene and multifile groups together; held groups do not count; mistag tagging is capped at N on its own |
+
+The quarantine directory is flat, so a loser keeps its own filename there only
+while no other file in it has the same name **without the extension**,
+compared without case: `clip.mkv` arriving beside `clip.mp4` becomes
+`clip_<scene id>.mkv` (`_<file id>` for a copy within one scene, and `_2`,
+`_3`… after that if needed). Subtitles are matched to a video by that stem,
+and two videos sharing one would each read the other's captions as their own.
+Names are checked against everything the mutation log ever moved into
+quarantine and every file the ledger shows there, not only this run. The
+original path is in the log, and `undo` restores it exactly.
+
+A commit run also writes `<backup-name>.changes.json` beside its backup: per
+group, the keeper's pre-union field values, each loser's original path, the
+sidecars moved, and the tag added.
+
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
+
+### `custodian prune`
+
+The only irreversible step, and it runs on nothing that was not first
+quarantined and logged. **Dry run by default.** Before it acts it measures
+every grouped file against the runtimes on file, quarantined groups included,
+so a keeper found shorter since `apply` is refused; run `canon` first to fetch
+runtimes that have appeared since. A keeper whose file in Stash is no longer
+the one the group was judged on is refused too: run `sync` and `scan`.
+
+`prune --commit` also needs to see the library: before deleting a group's
+losers it confirms the keeper's file is on disk, because Stash keeps listing
+a file deleted behind its back until a Clean, and those losers would then be
+the only copies left. On Stash that means `sidecars.access` set to `local`,
+`ssh` or `stash` (the custodian-fs plugin); without it the commit run refuses
+before it starts, and a dry run says so. Cove checks its own disk.
+
+For every group `apply` quarantined more than `--age` ago, whose losers still
+carry the quarantine tag:
+
+1. take a verified database backup;
+2. `sceneMerge` the losers into the keeper, which carries their play history;
+3. `deleteFiles` their videos from disk;
+4. settle their subtitles: one the keeper does not have follows it, one the
+   keeper already has is deleted with the video it belonged to.
+
+A loser someone un-tagged in Stash has been rescued, and its whole group is
+left alone. So is a group `apply` did not finish (a loser was never tagged, or
+its move failed, even if Stash finished the move after Custodian gave up) —
+undo it and apply it again — and a group whose keeper no longer has a file in
+Stash, or, with sidecar access on, whose keeper's file is not on disk — or, for
+a scene that held several copies of one file, whose kept copy is gone: what
+sits in quarantine may then be the last copy, and `prune` says so instead of
+deleting it.
+
+`prune` deletes by file id, so it holds every file to what `apply` logged and
+to what Stash says today. The tag is not the whole check: a loser's file must
+be the one the applying run logged a move for, and must still sit inside the
+quarantine directory. A loser that was put back in the library by hand, or
+that holds a different file now, is reported and its group left alone — undo
+the group, or un-tag the scene, to settle it. For a scene that held several
+copies of one file the same two checks apply to each copy, and each must also
+still carry the same fingerprints (md5 where Stash has one, oshash and size
+otherwise) as the copy the scene keeps. `apply` makes the same fingerprint comparison before it
+quarantines them. A file that fails holds its whole group, and the report says
+which file and why. If you ran `apply` with `--quarantine-dir`, pass the same
+value to `prune`.
+
+Step 4 is why `prune` is the right way to remove a quarantine. Stash does not
+index subtitles as files, so `deleteFiles` cannot see them: deleting the
+losers from Stash's own UI, or deleting the quarantine directory by hand,
+removes the videos and strands every caption that travelled with them. Some
+of those are the only copy — the loser was the subtitled one and the keeper
+never had a caption at all — and once its video is gone nothing can match an
+orphaned subtitle back to a scene with any confidence. `prune` decides each
+one while both paths are still known, and the dry run shows the split before
+anything is removed.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--age D` | `30d` | how long a quarantine must have sat |
+| `--commit` | off | actually merge and delete |
+| `--yes` | off | skip the interactive YES prompt |
+| `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing outside it is deleted |
+| `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
+| `--limit N` | 0 | cap how many groups are acted on; held groups do not count |
+
+An interrupt (Ctrl-C) stops `prune` between groups, never between a group's
+merge and its delete.
+
+`sceneMerge` cannot be taken back, so every check and the look at the library
+for subtitles happen before it, and nothing but `deleteFiles` comes after. If
+that delete fails all the same — a timeout, Stash refusing — the loser scenes
+are gone and their files hang off the keeper, still inside quarantine; the
+report says so and the group stays `quarantined`. The next `prune` finishes
+the job without a second merge: it deletes a file the keeper holds only when
+`apply` logged that file id for this group, the file is inside the quarantine
+directory, the keeper's own file is not, and the log holds Custodian's own
+merge of the vanished loser into this keeper. A loser merged or deleted by
+hand carries no such record, and its file is reported, not deleted.
+
+`prune` is not undoable. Its verified backup is its reversal.
+
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
+
+### `custodian undo`
+
+Reverses what `apply` did to one group — or, with `--run`, to every group one
+apply invocation quarantined — by reading what it wrote to the mutation log.
+**Dry run by default.**
+
+1. Remove the quarantine tag from each loser.
+2. Move each loser's file back to its recorded original path, refusing if a
+   different file now occupies it, and move its subtitles with it.
+3. Restore the keeper's recorded pre-union field values, skipping any field
+   someone has changed since the apply rather than overwriting it.
+
+A loser whose tag will not come off is left in quarantine, exactly as `apply`
+left it, rather than moved home still marked for deletion. While any loser of
+a group could not be restored the keeper keeps what the union gave it and the
+group stays `quarantined`; fix the cause and run the same `undo` again.
+
+`undo` works from the rows the log actually holds, so a group `apply` stopped
+part-way through is reversed as far as it was done: a loser `apply` never
+reached is left alone, one it tagged and could not move is only un-tagged, and
+the keeper's fields are restored from whatever union was logged.
+
+A file goes back to the **earliest** place the log shows it came from, across
+every run that moved it into quarantine since it was last undone, and never
+into the quarantine directory itself: if the log knows no origin outside it,
+the restore is refused, before the tag comes off, and the group stays
+`quarantined`. If you ran `apply` with `--quarantine-dir`, pass the same value
+to `undo`.
+
+`undo` never adds anything. Only a group in the `quarantined` verdict can be
+undone; `prune` has already merged and deleted a `reclaimed` one. The one
+exception is for ledgers written by an older custodian, which did not record
+a group that stopped part-way: a `certain` or `partial` group with no applying
+run, whose losers the log shows tagged and never un-tagged, can be undone **by
+signature**, and keeps its verdict.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--run N` | — | undo every group apply run `N` put on record, instead of naming a signature |
+| `--commit` | off | actually reverse the quarantine |
+| `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
+| `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing is restored into it |
 
 ```sh
-# 2. (Optional) If your Stash uses an API key:
-export STASH_API_KEY=your-key-here
+custodian undo 009feb303cf8            # one group, by signature
+custodian undo --run 14                # everything one apply run quarantined
+custodian undo --run 14 --commit
 ```
 
-The config file and the SQLite cache (`custodian.sqlite`) are
-created in whatever directory you run the command from. You can override
-their locations with `--config <path>` and `--db <path>`.
+On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove)
+for what differs: the backup stays on the Cove server, and files keep their
+names.
 
-To verify connectivity and see your library at a glance:
+### `custodian file`
+
+Moves and renames files so the library has a consistent directory structure,
+computed from a template and the scene's metadata.
+
+Video moves go through Stash's `moveFiles`; sidecars travel with them.
+Scenes that are the losing side of a quarantined or partial duplicate group
+are skipped — they are about to leave the library.
+
+A target already taken — by another scene's file, the scene's own other
+file, or another scene filed in the same run — is a conflict, and that file
+stays where it is. Paths are compared ignoring case, since on SMB and Windows
+shares `Ann/Pool.Day.mp4` and `ann/pool.day.mp4` are the same file: a file
+whose target differs from where it is only in case is already correct, and
+two videos may not share one name stem in a folder (`.mp4` beside `.wmv`),
+since every subtitle name would be shared too.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--commit` | off | actually move files |
+| `--yes` | off | bypass the interactive YES prompt |
+| `--limit N` | 0 | cap how many scenes are considered |
+
+Scenes missing any of `organize.required_fields` (performer and date by
+default) are left where they are — and so is a scene where a required field
+is *present*, names a folder in the template, and sanitises away to nothing
+(`not fileable: performer is empty after sanitising`), rather than filing it a
+level up in the tree with that folder component silently missing. The same
+holds for any folder the rendered template loses, through whichever
+placeholder (`{performers}`, `{year}`), and for a filename left with nothing
+before its extension. A performer or studio name in a
+non-Latin script is such a case by default; set `organize.unicode_names` to
+keep it (see [`organize`](#organize)). Characters illegal on Windows/SMB
+shares, and symbols such as emoji, are stripped either way.
+
+`file --commit` records each file's new path in the ledger as soon as Stash
+has moved it. Its subtitles are noted as pending before the video moves, and
+cleared as each one follows; one that cannot move (a permission, a share gone
+for a moment) stays pending, and every later `file` run — with `--commit`,
+even one with no video to move, after a `YES` — brings it beside wherever its
+video is then. It waits while the video is not at the ledger's path with the
+ledger's size (a share not mounted, a file moved since: run `custodian sync`),
+and while the subtitle's folder lists nothing. One that has vanished from a
+folder that still lists files, or whose place beside the video is taken, is
+reported and dropped, as is one whose file has left the library. The dry run
+lists what is pending. A folder deleted for good cannot be told from a share
+not mounted, so its subtitle stays pending, and the note says so:
+`custodian file --forget-pending <path> --commit` (after a `YES`; repeat the
+flag for more) stops tracking the subtitles named, as the note names them;
+the files are not touched. A `--commit` with nothing else to do asks for
+`YES` only when a pending subtitle can be brought or settled.
+
+Commands that may write the ledger take a run lock (`<ledger>.lock` beside
+it — beside the real file, when the ledger path is a symlink), so a second
+custodian run against the same ledger is refused until the first finishes;
+`status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
+(listing) only read and take none: they leave an upgrade's seeding to the
+next locked run (`status` says when one is pending), and open a ledger they
+cannot write — another user's, or one in a read-only folder or mount —
+read-only, reading its WAL too, without leaving files beside it. Such a copy
+must already be at this build's schema; one with a WAL but no `-shm` file is
+refused, since it cannot be read without writing one. The OS releases
+the lock if a run dies.
+`doctor --generate-phashes --commit` holds it while it waits on Stash's
+job, which can take hours: other runs are refused until it finishes.
+
+A file the ledger still has at an old path but that already sits at its
+target under exactly that name (and size, where both are known), and no other
+file the ledger knows is there — moved outside custodian, or by an older
+build — is counted as `already at target` rather than missing, its path is
+recorded, and any subtitles beside the old path are brought. A file of that
+name but another size is reported as such, and does not count toward the
+stop. Anything less than an exact match is reported as missing. On the reference library, a full dry run over 61,217 scenes takes
+under a second and reports 1,040 to move, 528 to rename, 26,914 already
+filed, 31,980 with no usable metadata, and 755 conflicts — target paths two
+scenes both want, which you should inspect before any commit.
+
+### `custodian captions`
+
+Matches loose subtitle files — ones that were never named after their video —
+back to scenes, and moves them into place.
 
 ```sh
-custodian stats
+custodian captions scan  --dir /data/webm
+custodian captions scan  --dir ~/Downloads/Subs --json report.json
+custodian captions apply --dir /data/webm --commit
 ```
 
-This shows Stash version, total scenes, library size, percentage with
-metadata, orphan count, and the state of each workflow's local cache.
-It also warns if cached scenes no longer exist in Stash (stale cache).
+`--dir` can point anywhere. A directory that exists on this machine is read
+locally; otherwise it is treated as a path on the library backend and
+translated through `sidecars.path_map`. Subtitles and library can be on
+different machines: apply streams each file across and removes the original,
+landing on a temporary name first so a half-written subtitle is never indexed
+as a valid caption.
 
-## The three workflows
+| Flag | Default | Meaning |
+|---|---|---|
+| `--dir PATH` | — | folder holding the subtitles |
+| `--recursive` | on | descend into subdirectories |
+| `--candidates N` | 3 | how many candidates to show per subtitle (`scan`) |
+| `--json PATH` | — | also write the full result to this file (`scan`) |
+| `--include-likely` | off | also move LIKELY matches, not just CONFIRMED (`apply`) |
+| `--commit` | off | actually move files (`apply`) |
 
-custodian has three independent workflows. Run whichever ones apply to you —
-they don't depend on each other.
+#### How matching works
 
----
+Filenames alone are not enough. These are real pairs:
 
-### Workflow A: Cross-scene duplicates
+```
+StudioHandleXXX_Mommy-and-Son-Nesting-Season+(transcribed+on+25-Jul-2024).srt
+  → 2023-05-23_Some.Performer-stepMommy.and.stepSon.Nesting.Season_1080p.mp4
 
-**Problem:** Two separate Stash scenes contain the same video, maybe at
-different resolutions or bitrates.
+thehousenextdoor2024 - The Reluctant Dog Sitter - Compressed.srt
+  → The-Reluctant-Pet-Sitter-Part-1.mp4
+```
 
-**What custodian does:** Asks Stash for perceptually-similar scene groups (via
-phash), scores each group to pick a keeper, and lets you tag, merge, or
-delete the losers.
+Independent signals are combined:
 
-#### 1. Scan
+| Signal | Weight | Notes |
+|---|---|---|
+| Studio / JAV code | +60 | `VENU-765`, `RCTD-590` — near-decisive when present |
+| Exact filename | +100 | the subtitle is already named after the video |
+| Name similarity | +0…70 | scene **title** and **filename** scored separately, better wins |
+| **Runtime** | +0…45, −30 | the subtitle's last cue against the scene duration |
+| Matching date | +25 | `YYYY-MM-DD` in the filename against the scene date |
+| Creator agreement | +20 | narrows the field; never decides on its own |
+
+**Title and filename are compared independently.** Libraries carry the
+identifying information in one place or the other: in a measured 61k-scene
+library 52% of scenes had no title at all and relied entirely on a structured
+filename, while a stash-box-tagged library is the reverse — good titles beside
+filenames like `1080p.wmv`. Scoring a merged blob served neither. The report
+says which won: `title 100%` or `filename 57%`.
+
+**Creator names come from your own library.** Performer and studio names plus
+their aliases are fetched from Stash and squashed into handles, split out of
+name similarity so two unrelated clips by one creator do not look alike.
+Nothing is hard-coded, so it stays correct as the library grows.
+
+**Runtime is what makes this trustworthy.** Two scenes can share a title, a
+performer and a studio, but not a length:
+
+```
+Nurse+River+Soothes+the+Aching+Patient+WM+(transcribed…).srt   10:52
+  → #55739  Nurse River Soothes the Aching Patient   10:54   +2s     ✓
+    #75175  Nurse River Soothes the Aching Patient   33:49   +1377s  ✗
+```
+
+Names were a dead tie; runtime was not. A subtitle running *past* the end of a
+video counts as evidence against the pairing, though a few seconds of overrun
+is tolerated — the measurement takes the maximum timestamp, which includes cue
+end times.
+
+#### Verdicts
+
+| Verdict | Meaning | `captions apply` |
+|---|---|---|
+| `CONFIRMED` | name and runtime agree, no rival close | moved |
+| `LIKELY` | good evidence, weaker on one axis | moved only with `--include-likely` |
+| `AMBIGUOUS` | several candidates too close to separate | left alone |
+| `UNMATCHED` | nothing credible in the library | left alone |
+
+The gap to the runner-up matters as much as the absolute score: a high score
+with a near-tie is exactly where an automatic choice would be wrong, so it is
+reported as `AMBIGUOUS` for you to settle.
+
+Each moved file is named `<video-stem>.<lang>.srt`, and the language is
+detected from the subtitle's **own text**, not its filename. Script detection
+handles CJK, Hangul and Cyrillic; Latin-script languages are separated by
+function-word frequency. A subtitle whose language cannot be determined is
+left alone rather than guessed at — a wrong caption tag is worse than none.
+
+Stash only reads `srt` and `vtt` captions. Other formats in
+`sidecars.extensions` are still moved so they travel with their video, but
+Stash will not display them.
+
+### `custodian groups`
+
+Lists duplicate-candidate groups from the last scan, with the evidence.
+
+```
+group 00558d6a4f3a… (conflicted)
+  reason: 2454.06s vs 2672.64s
+  scenes:
+    67994 · 40m54s · 1.99 GiB · 2016-10-20_Lauren.Phillips-…_1080p_1.mp4
+    9904 · 44m33s · 3.78 GiB · 2016-10-20_Lauren.Phillips-…_1080p.mp4
+  reclaimable: 1.99 GiB
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--verdict NAME` | all | filter to one verdict |
+| `--limit N` | 0 | cap how many groups are printed |
+| `--json` | off | emit as JSON |
+
+Three subcommands overrule the policy:
 
 ```sh
-custodian scenes scan
+custodian groups dismiss 00558d6a4f3a --reason "different scenes, same title"
+custodian groups confirm 0039ef80a339 --reason "same runtime, 9x size gap"
+custodian groups restore 00558d6a4f3a
 ```
 
-This calls `findDuplicateScenes` on your Stash. At distance=4 (default)
-it catches re-encodes; at distance=0 it only catches exact phash matches.
+`dismiss` and `confirm` refuse a group `apply` has quarantined: run
+`custodian undo <signature>` first, then rule on it. A reclaimed group has
+nothing left to rule on.
 
-Takes ~2 seconds even at 60k scenes. All results are stored locally in
-`custodian.sqlite` — no need to re-scan unless your library changes.
+`dismiss` records the decision against the group's **file hashes**, not its
+scene ids — scene ids die on a merge and change on a rescan, so a decision
+keyed on one would not survive the thing it was made about. Every `scan`
+re-reads these decisions and re-dismisses the group it rebuilds.
 
-Useful flags:
-- `--distance 0` — strictest (byte-equivalent phash only)
-- `--distance 8` — aggressive (more matches, more false positives)
-- `--max-groups 100` — process only the first 100 groups (useful for testing)
+A dismissal is also kept **pair by pair**. A group's signature is its whole
+membership, and a new copy arriving — the normal workload — changes it; the
+two files you told apart would otherwise be judged from scratch inside the
+larger group. So any group holding two files a dismissal ruled apart is
+`dismissed` as well, whatever the rest of its evidence says and even if that
+group was itself confirmed: at once for groups already listed (`dismiss`
+reports how many), and by the `scan` that finds it otherwise. Its reason names
+the decision it comes from. The group is dismissed whole, not split: which of
+the two a third copy belongs with is what nobody has looked at yet. Dismissals
+recorded by an older custodian are converted the first time the ledger is
+opened, and the live groups they reach are dismissed then.
 
-#### 2. Review
+`confirm` is its mirror, for the other half of a review: it moves a group to
+`certain`, where `plan` chooses a keeper and `apply` quarantines the losers.
+Without it a group the generators left in `conflicted` or `probable` has no
+route through the chain, since `apply` acts only on `certain` and `partial`.
+It refuses a group holding a single scene, which has no keeper to choose, and
+one holding two files an earlier dismissal ruled apart — `restore` that
+dismissal first. A confirmation covers exactly the files it was made on: once
+a copy joins or leaves, the new group is judged on its own evidence.
 
-```sh
-# One-line summary.
-custodian scenes status
+`restore` clears either decision so the group is judged again on the next
+scan — and, for a dismissal, every group it had reached. Run it on the group
+the decision was made on; a group dismissed for another group's pair has no
+decision of its own, and the refusal names the signature to restore instead.
 
-# Detailed per-group report. Each loser shows WHY it lost.
-custodian scenes report --filter decided | less
+The signature argument accepts the truncated prefix `groups` prints, ellipsis
+and all, as long as it is unique; an ambiguous prefix is refused rather than
+guessed at.
 
-# Only groups the tool couldn't auto-decide:
-custodian scenes report --filter needs-review
+### `custodian log`
 
-# Machine-readable:
-custodian scenes report --json > groups.json
+Prints the mutation log, newest first: every write Custodian made, recorded
+before it was sent and stamped with its outcome afterwards, so a run that died
+mid-way still shows what it was attempting. A dry run writes nothing here.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit N` | 50 | how many entries to print (0 = all) |
+
+### `custodian status`
+
+The headline numbers. See the [README](README.md#status) for a full example.
+
+`--json` emits the same figures as a JSON object.
+
+### `custodian config`
+
+| Subcommand | What it does |
+|---|---|
+| `init` | write a default config file, refusing to overwrite an existing one |
+| `path` | print the config file path in use |
+| `show` | print the *effective* config: defaults merged with your overrides |
+| `validate` | check the file for retired keys and bad values |
+
+`validate` exists because YAML has no notion of a key that used to mean
+something. yaml.v3 silently drops a key with no matching field, so a config
+written for an older Custodian keeps loading and quietly stops meaning
+anything. `validate` names each retired key and what replaced it:
+
+```
+~/.config/custodian/config.yaml
+
+  apply     retired — `apply` has one behaviour: union, tag, quarantine. It
+            is a dry run unless you pass --commit. The loser and keeper tags
+            are quarantine.tag and quarantine.mistag_tag
+  merge     retired — the union policy comes from stash-go
+            (DefaultUnionPolicy) so every project here merges scenes the same
+            way
+  scoring   retired — the keeper rules are built in and ordered resolution
+            tier -> bitrate -> codec -> size -> filed location -> older scene
+            id; `custodian plan` quotes which one decided each group…
 ```
 
-Example output:
+### `custodian doctor`
+
+Read-only. Checks that Stash answers, that the ledger is readable, that the
+sidecar backend opens — with `access: stash` this asks the custodian-fs
+plugin for its version first, and says plainly whether it is missing,
+disabled or too old rather than just "cannot be opened" (see
+[Stash-plugin access](#stash-plugin-access-access-stash)) — and that
+`sidecars.path_map` resolves real library paths to videos this machine can
+actually see (skipped for `access: stash`, which ignores `path_map`). On
+Cove it also checks that `quarantine.dir` exists inside one of Cove's
+library folders, which `apply` needs, and says that the backup is Cove's own,
+on the Cove server — then
+prints a **gap report** from the ledger
+(REBUILD.md §7 phase 0): files with no phash, files sitting in the
+quarantine directory that no quarantined group holds ("foreign" quarantine:
+put there by hand, left by a failed delete, or a copy Stash re-created there),
+scenes with no primary file, scenes tombstoned in the ledger but still
+referenced by a live duplicate group, and how the ledger's last sync
+compares to what Stash reports right now. Each finding is one line with a
+suggested action. Run it after editing the config, and before the first
+`--commit`.
+
 ```
-#2  status=decided
-    signature: 22871|83186
-      KEEP  scene 22871     3840x2160  h264    3.90 GiB  [stashID,tags=12,perf=1] /data/.../4k.mp4
-      drop  scene 83186     1920x1080  h264    528.48 MiB  [stashID,tags=12,perf=1] /data/.../1080p.mp4
-                ↳ kept by: higher resolution: 3840x2160 vs 1920x1080
-    reclaimable: 528.48 MiB
-```
-
-#### 3. Override (optional)
-
-If the tool picked wrong, tell it. You can use the group `#` from the
-report (easier) or the full signature:
-
-```sh
-# By group number from the report:
-custodian scenes mark --group 224 --as not_duplicate
-
-# Or by full signature:
-custodian scenes mark --signature "22871|83186" --as not_duplicate
-
-# Pin a specific keeper (overrides the scorer's pick):
-custodian scenes mark --group 224 --as force_keeper --keeper 83186
-
-# Then re-scan to apply the override:
-custodian scenes scan
-```
-
-#### 4. Apply
-
-Three action modes, from safest to most aggressive:
-
-**Tag (safest — no data loss possible):**
-```sh
-custodian scenes apply --action tag              # preview (dry run)
-custodian scenes apply --action tag --commit     # actually tag in Stash
-```
-Adds `_dedupe_loser` / `_dedupe_keeper` tags. Then go to Stash UI, filter
-by `_dedupe_loser`, eyeball, bulk-delete what you agree with.
-
-**Merge (recommended — preserves all metadata):**
-```sh
-custodian scenes apply --action merge              # preview
-custodian scenes apply --action merge --commit     # interactive YES prompt
-custodian scenes apply --action merge --commit --yes  # scripted/cron
-```
-Per group, the merge pipeline:
-1. Computes a metadata union (tags, performers, stash_ids, urls, play
-   history, rating, organized).
-2. **Filename metadata extraction**: if the keeper has no title/date but a
-   loser file has a structured filename like
-   `2024-12-15_Performer-Title_1080p.mp4`, parses the date and title and
-   fills them in before merging.
-3. Calls `sceneMerge` with the computed union as `values`.
-4. Picks the best file as primary (resolution → bitrate → filename → size).
-5. **Rename-on-merge**: if the winning file has a junk basename but a loser
-   had a structured one, renames the winner via `moveFiles` to use the
-   loser's filename (with the resolution token swapped to match).
-6. Deletes the loser files from disk.
-
-**Delete (destructive — use only when losers have nothing to preserve):**
-```sh
-custodian scenes apply --action delete --commit
-```
-Calls `scenesDestroy(delete_file: true)` on every loser. No metadata
-preservation. No rename. You see a warning explaining why merge is
-better in most cases.
-
-**Submit fingerprints to stash-box (optional, any mode):**
-```sh
-custodian scenes apply --action tag --commit --submit-fingerprints
-```
-After a successful commit, sends the keeper scenes' fingerprints to
-stash-box so future users who have the same files get automatic matches.
-
----
-
-### Workflow B: Within-scene multi-file cleanup
-
-**Problem:** A single Stash scene has 2+ files attached (Stash auto-
-attaches files with the same oshash/md5). Only one file is needed.
-
-**What custodian does:** Scores the files by filename quality, path priority,
-and modification time. Picks the best one as primary, deletes the rest.
-
-```sh
-custodian files scan
-custodian files status
-custodian files report | less                # each loser shows WHY it lost
-custodian files apply                        # preview
-custodian files apply --commit               # interactive YES → delete losers
-custodian files apply --commit --yes         # scripted
+gap report:
+  phash gap:      1401 files, 2.34 TiB, 1 with a stash_id already — `custodian doctor --generate-phashes`
+                    /data/tmp4: 1360 of 4071 live
+                    /data/tmp3: 23 of 5040 live
+                    /data/_quarantine: 16 of 16 live
+  quarantine:     16 foreign file(s), 13.86 GiB — no quarantined group holds them; inspect by hand
+                    /data/_quarantine/…
+  no primary:     none
+  tombstoned:     none
+  sync age:       last 2026-08-28T08:50:29Z (incremental); ledger matches Stash at 61217 scenes
 ```
 
-The filename scoring uses a configurable regex. The default matches your
-`YYYY-MM-DD_Performer-Title_Resolution.ext` convention, including import
-suffixes (`_1080p_1.mp4`) and resolutions up to 8K. Files matching the
-convention win over files that don't. Each loser line in the report shows
-`↳ kept by: matches filename convention (loser does not)` or whichever
-rule decided.
+`--generate-phashes` switches `doctor` into a different mode: it collects
+the scene ids of every live file with no phash and, with `--commit`, hands
+them to Stash's generate task (`MetadataGenerate`, `Phashes: true`), waits
+for the job, then re-fetches those scenes by id and upserts them into the
+ledger — `MetadataGenerate` does not bump `scene.updated_at`, so an
+incremental `sync` would never notice they changed. **Dry run by default.**
 
-Override a specific scene:
-```sh
-custodian files mark --scene-id 56297 --as keep_all
+```
+generate phashes: 1401 file(s) with none
+  first paths:
+    /data/Some Performer/2009-12-21_Some.Performer-Some.Scene.Title_480p.mp4
+    /data/_quarantine/…
+
+DRY RUN — nothing was sent to Stash. Re-run with --commit to act.
 ```
 
----
-
-### Workflow C: Orphans — stash-box metadata lookup
-
-**Problem:** Many scenes have no stash-box metadata (no stash_ids). The
-filename is the only clue to what the scene is.
-
-**What custodian does:** Enumerates orphan scenes (stash_id_count = 0), queries
-your configured stash-box by phash, stores matches locally for review.
-Applying writes the stash_id link back to Stash so Stash's built-in
-Scene Tagger can then pull the full metadata.
-
-```sh
-# Start small — this is the slow workflow.
-custodian orphans scan --max-scenes 500
-
-# See what stash-box recognized.
-custodian orphans report --filter matched
-
-# Link the matches back to Stash.
-custodian orphans apply --commit
-
-# Then in Stash UI: run the Scene Tagger to pull metadata
-# (title, performers, tags, studio, date) from stash-box.
-
-# Later, scan the rest. Re-runs skip already-queried scenes.
-custodian orphans scan --max-scenes 5000
-custodian orphans scan                       # full library (may take 30+ min)
-```
-
-Useful flags:
-- `--endpoint URL` — query a specific stash-box (default: first one in Stash config)
-- `--endpoint all` — query **every** configured stash-box in one pass
-- `--batch-size 50` — bigger batches (faster, heavier on stash-box)
-- `--batch-delay 100ms` — less sleep between batches
-- `--rescan` — re-query previously-looked-up orphans
-
-The endpoint is auto-discovered from Stash's configuration if not passed.
-
-During the scan, a progress line shows processed/total, matched count,
-and estimated time remaining:
-```
-  progress: 500/33249 (2%)  matched: 5  no_match: 395  skipped: 100  elapsed: 42s  eta: 35m
-```
-
----
-
-## The local cache (custodian.sqlite)
-
-Every scan stores its results in a SQLite file (default `./custodian.sqlite`).
-This serves three purposes:
-
-1. **Speed.** Reports and apply commands read from SQLite, not Stash.
-   You can scan once and review over multiple days.
-
-2. **Resume.** `orphans scan --max-scenes 500` processes 500, then stops.
-   Next run starts where you left off. `scenes scan` re-uses your `mark`
-   overrides across runs.
-
-3. **Idempotency.** Applied groups are recorded. Re-running `apply` is
-   safe — already-applied groups are skipped.
-
-You can delete `custodian.sqlite` at any time and re-scan. All source-of-truth
-data lives in Stash; the SQLite is a read cache and decision journal.
-
-**Stale-cache detection:** `custodian stats` samples a few cached scene IDs
-and warns if any no longer exist in Stash. If you see the warning, just
-re-scan (`custodian scenes scan`, `custodian files scan`).
+| Flag | Default | Meaning |
+|---|---|---|
+| `--sample N` | 5 | how many real library paths to test the mapping against |
+| `--path PATH` | — | test one Stash path instead of sampling |
+| `--json` | off | emit the gap report as JSON instead of the text checks |
+| `--generate-phashes` | off | generate phashes for every live file that has none, instead of printing the report |
+| `--commit` | off | with `--generate-phashes`, actually start the job |
+| `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
+| `--limit N` | 0 | with `--generate-phashes`, cap how many files are acted on |
 
 ## Configuration reference
 
-`custodian config init` generates a fully-commented `config.yaml`. Key sections:
+`custodian config init` writes a fully commented file; every field is
+documented inline in
+[`internal/config/default.yaml`](internal/config/default.yaml). The shape:
 
-| Section | What it controls |
+```yaml
+stash:
+  url: http://localhost:9999
+  api_key_env: STASH_API_KEY     # name of the env var, never the key itself
+
+cove:
+  url: ""                        # set it to use Cove instead of Stash
+  username: ""                   # log in (fast); the password comes from
+  password_env: COVE_PASSWORD    #   this env var
+  api_token_env: COVE_API_TOKEN  # slow fallback when no username is set
+  timeout: 10m                   # one call; Cove backs up and merges in one
+
+scan:
+  phash_distance: 4              # used by the phash generator only
+  duration_diff_seconds: 1.0
+
+organize:
+  base_dir: /data
+  path_template: "{performer}/{date}_{performers}-{title}_{resolution}.{ext}"
+  space_char: "."
+  folder_space_char: " "
+  performer_strategy: first_alphabetical
+  max_performers_in_filename: 3
+  required_fields: [performer, date]
+  rename_in_place: true
+  unicode_names: false           # true keeps Zoë, 花子; re-spells filed paths
+
+sidecars:
+  enabled: true
+  extensions: [srt, ass, ssa, vtt, sub, idx, smi]
+  access: auto                   # auto | local | ssh | stash | cove | off
+  path_map: []
+  ssh: {host: "", port: 22, user: "", key_file: "", known_hosts_file: ""}
+
+quarantine:
+  dir: /data/_quarantine
+  tag: _custodian_quarantine
+  mistag_tag: _custodian_mistag
+  backup_dir: ""                 # empty → ~/.local/share/custodian/backups
+
+sources:
+  stash_box_endpoint: ""
+  fss:
+    db: ""
+    json_dir: ""
+```
+
+### `stash`
+
+The API key is read from the environment variable named in `api_key_env` and
+never written to the config file, never logged, and never stored on the loaded
+config struct. Leave the variable unset if your Stash has no key.
+
+### `cove`
+
+Setting `cove.url` points custodian at a [Cove](https://yourcove.net) server
+instead of Stash; the `stash` section is then not used. Give `username` and
+put the password in the environment variable `password_env` names: Cove
+answers a logged-in session about a millisecond per request, an API token
+(`api_token_env`, used only when no username is set) about 220. A ledger
+belongs to the server it first synced from and refuses any other.
+
+Every command runs on Cove. Where Cove works differently from Stash:
+
+- `sync` — always a full sync, which also tombstones what is gone: Cove does
+  not count a file move as an update, so an incremental one could miss it.
+  Cove only hands out fingerprints one video at a time, so a sync reads every
+  video (eight at once); log in rather than use a token, or it is slow. Cove
+  allows about ten logins a minute: custodian logs in once per command and
+  waits out a refusal (up to about a minute).
+- `scan` — every generator. `phash` runs Cove's own duplicate search, which
+  never groups past a phash distance of 16, so a larger
+  `scan.phash_distance` is refused.
+- `plan`, `rejudge`, `status`, `groups` (with `dismiss` and `confirm`),
+  `log`, `doctor` — as on Stash.
+- `apply`, `prune` and `undo`, multifile groups included, with the
+  differences below.
+- `canon` — the stash-box is one of Cove's metadata servers (Settings →
+  Metadata servers in Cove, with its API key; custodian never sees the key).
+  `--endpoint`, or `sources.stash_box_endpoint`, names it by its endpoint
+  URL; with neither, Cove's only metadata server is used. Each scene's entry
+  is fetched through Cove by the remote id the video carries for that
+  endpoint (Cove's analogue of a stash_id), and its duration is the
+  canonical runtime. A Cove with no such metadata server, or one Cove cannot
+  reach, is an error and every stored runtime stays; an entry the server no
+  longer has is an answer, and that scene's runtime is removed, as on Stash.
+  FSS works as on Stash.
+- `identify` — `--via stash-box` pre-screens with a fingerprint search
+  through Cove's metadata server and hands the selected videos to Cove's own
+  identify job. Cove applies a match only within its identify settings (by
+  default at least four fingerprint matches and 5 s of duration), so a
+  selected video may stay unidentified; the report quotes Cove's own count
+  ("Identified 1 of 2 videos, 1 unmatched."). `--via url` asks Cove's video
+  scrapers (Stash-format YAML scrapers in Cove's scraper folder work) about
+  each URL; the empty fields are filled as on Stash. It needs no metadata
+  server, unless a scrape names a stash-box entry, which is then handed to
+  Cove's identify job.
+- `file` — Cove moves a file only into a folder that already exists inside
+  its library, and never renames it. So a scene moves only when its target
+  keeps the file's name and its folder is there; every other one is listed
+  as `[NOT POSSIBLE]` with the reason ("it would have to be renamed …",
+  "… does not exist on the Cove server …") and counted, and stays where it
+  is. Nothing is ever half-renamed. The `{stem}` template variable (the
+  file's current name) with `space_char: " "` keeps names, e.g.
+  `path_template: "{studio}/{stem}.{ext}"`; create the folders in the
+  library and scan them in Cove first. Subtitles follow through Cove as for
+  `apply`.
+- `captions` — `scan` works: performer and studio names come from Cove, and
+  subtitles are read through Cove (`--dir` a Cove path; they must have been
+  found by a Cove library scan) or from a folder on this machine. `apply`
+  places a subtitle only when it already carries its video's name
+  (`<video-stem>.<lang>.srt`) and Cove knows it: Cove cannot rename a file
+  or take one in from this machine, so every other placement is left alone,
+  reported as "not possible on Cove".
+- `doctor --generate-phashes` — Cove's generate job computes the phashes of
+  the videos that have none; custodian waits for it and reads them back, as
+  on Stash.
+
+#### `apply`, `prune` and `undo` on Cove
+
+- **Backup.** Cove has no backup download. Before its first write, every
+  `--commit` run has Cove dump its database on the Cove server (its backup
+  folder, `/backups` in the container) and goes on only if Cove reports a
+  file of a believable size (at least 4 KiB; a pg_dump of even an empty
+  library is larger). Cove dumps inside the request, which on a big library
+  takes minutes: `cove.timeout` defaults to 10m. The report and the
+  mutation log say where it is (`backup: /backups/cove_backup_….sql on the server`); restoring it is
+  done on the Cove host. The changes JSON goes into `quarantine.backup_dir`
+  on this machine, named after the server's backup.
+- **Folders.** Cove moves a file only into a folder that already exists, has
+  no way to create one, and would move a file outside its library without a
+  word. So `quarantine.dir` must exist inside one of Cove's library folders —
+  `apply` refuses to start otherwise, and `doctor` checks it. `undo` puts a
+  file back only into its original folder: if that folder is gone, the loser
+  stays in quarantine, still tagged, with the reason; create the folder and
+  undo again.
+- **No renames.** Cove keeps a file's name when it moves it. A loser keeps
+  its own name in quarantine, so a group is **skipped**, before anything is
+  written, when a loser's name (compared without its extension and without
+  case, as subtitles are matched) is already taken in the quarantine folder —
+  by a video, or by a subtitle left there — or is shared with another loser
+  of the same group. The reason names the file; the group waits until the
+  name is free (prune or undo what holds it), or until one file is renamed
+  in the library and synced. On Stash such a loser is renamed `<name>_<id>`
+  instead. `undo` brings a file back under the name it has: to the earliest
+  place it came from under that name; one that sits outside quarantine
+  under another name (moved out and renamed by hand) is left where it is.
+- **Keeper on disk.** Cove keeps listing a file deleted or moved behind its
+  back until its library is cleaned (and, in tests, re-imported small files
+  moved by hand as new videos, leaving the old one pointing at nothing).
+  Before it merges or deletes anything, `prune` looks for the keeper's file
+  on Cove's disk through Cove's own file browser; a keeper that is not there
+  holds its group, losers untouched, with the reason. Clean or scan the
+  library in Cove, then `custodian sync`.
+- **Merge.** Cove's own merge would add the losers' tags to the keeper
+  (custodian's quarantine tag among them), fill its empty fields from the
+  losers and union its links. `prune` pins the keeper's title, code,
+  details, director, date, studio, organized flag, tags, performers, URLs
+  and remote ids in the merge itself, then checks them and puts back any
+  that moved, as Stash's merge leaves them; the losers' files and play
+  history go to the keeper. Ratings are Cove's per user and custodian does
+  not touch them: a loser's rating carries onto a keeper nobody rated.
+- **Sidecars.** With `sidecars.access: auto` (the default) on Cove,
+  subtitles move through Cove itself (`access: cove`): a subtitle a library
+  scan found is a Cove *text* with a file id, which Cove moves; the video is
+  rescanned afterwards so Cove attaches the caption at its new place. No
+  mount, SSH account or path map is involved (`path_map` must be empty). A
+  subtitle Cove knows only as a caption — no library scan has seen it — is
+  named in the report and left where it is: scan its folder in Cove first.
+  When Cove answers that it moved nothing, the subtitle counts as already at
+  its destination only if a file of that name is seen there; otherwise (Cove
+  says the same of a file missing on disk) it is a failure, and the subtitle
+  is never deleted on the strength of it.
+  A subtitle that could only follow the keeper renamed (`prune` hands a
+  deleted loser's subtitles to the keeper under the keeper's name) stays in
+  quarantine, reported as such; one the keeper already has is deleted with
+  its video, through Cove, as on Stash. Custodian never touches the disk
+  itself on Cove.
+- Cove serves a read from a one-second cache; custodian waits that out
+  before reading a video it has just written.
+
+### `scan`
+
+`phash_distance` and `duration_diff_seconds` are passed to Stash's
+`findDuplicateScenes` and affect the `phash` generator only. Distance 0 is
+byte-equivalent perceptual hashes; 4 catches re-encodes; above 8 the false
+positives outnumber the finds. Loosening it is not the way to find more
+duplicates — the `stash_id` signal finds two orders of magnitude more.
+
+The duration tolerances that decide `certain` versus `conflicted` are `scan`
+flags, not config: they are a judgement call you make per run.
+
+### `organize`
+
+Template variables, filled from the scene's metadata:
+
+| Variable | Value |
 |---|---|
-| `stash.url` | Your Stash instance URL |
-| `stash.api_key_env` | Name of env var holding the API key (not the key itself) |
-| `scan.phash_distance` | How aggressively to match (0=exact, 4=re-encodes, 8=aggressive) |
-| `scan.duration_diff_seconds` | Max duration delta — strong false-positive filter |
-| `scoring.scenes.rules` | Ordered rule chain for picking keepers in workflow A |
-| `scoring.files.rules` | Ordered rule chain for picking the best file in workflow B |
-| `scoring.files.filename_quality.pattern` | Regex for "good" filenames |
-| `scoring.codec_priority` | Codec ranking (default: av1 > hevc > h264 > vp9) |
-| `scoring.path_priority` | Path prefix ranking (e.g. /sorted > /inbox) |
-| `apply.scenes.loser_tag` | Tag name for losers (default: `_dedupe_loser`) |
-| `merge.scene_level.*` | How to union metadata during merge (tags: union, title: prefer_keeper, etc.) |
-| `merge.post_merge_file_cleanup.rename_winner_filename` | Rename the winner to the loser's structured basename (default: on) |
-| `organize.base_dir` | Root directory Stash sees (e.g. `/data`) |
-| `organize.path_template` | Template for ideal paths (see Workflow D section) |
-| `organize.space_char` | Space replacement in filenames (default: `.`) |
-| `organize.folder_space_char` | Space replacement in folders (default: ` `) |
-| `organize.performer_strategy` | How to pick primary performer: `first_alphabetical` or `first_listed` |
-| `organize.required_fields` | Fields a scene must have to be moved (default: `[performer, date]`) |
-| `organize.rename_in_place` | Also rename files already in the right folder (default: `true`) |
-| `orphans.write_stash_id_on_apply` | Auto-link stash_ids during orphans apply (default: `false`) |
-| `orphans.write_metadata_on_apply` | Also write title/date from scrape (default: `false`) |
+| `{performer}` | primary performer, per `performer_strategy` |
+| `{performers}` | all performers joined by `_`, omitted entirely above `max_performers_in_filename` |
+| `{studio}` | studio name |
+| `{title}` | scene title |
+| `{date}` | scene date, `YYYY-MM-DD` |
+| `{year}` | the first four characters of the date |
+| `{resolution}` | `480p`, `720p`, `1080p`, `4k`, `8k` |
+| `{ext}` | file extension |
+| `{stem}` | the file's current name without its extension |
+| `{id}` | the server's scene id — always unique, the fallback |
 
-Run `custodian config show` to see the *effective* config after merging defaults
-with your overrides.
+Folder separators in the template create subdirectories. `space_char` applies
+to filename components, `folder_space_char` to folder names, so
+`Some Performer` can stay a readable folder while becoming
+`Some.Performer` in the filename. A path over 240 bytes has its filename
+truncated with an `_{id}` suffix, and any folder name over 255 bytes is cut
+to fit, on a character boundary.
 
----
+Names keep printable ASCII only by default: `Zoë Bloom` files as `Zo Bloom`,
+and a required folder field with no ASCII left (`田中さくら`) is refused, not
+filed under `base_dir`. `unicode_names: true` keeps letters, digits and combining
+marks in any script, normalised so one name always spells one way. Turning it
+on changes the target of every filed scene whose metadata has such a letter,
+so the next `custodian file` moves them: read its dry run first.
 
-### Workflow D: Organize — move and rename files by metadata
+Two studio-first alternatives, for a Whisparr-compatible layout:
 
-**Problem:** Files are scattered across performer folders and tmp dirs
-with inconsistent names. You want a clean, browsable structure based
-on the metadata in Stash.
-
-**What custodian does:** Computes an ideal path for every scene using a
-configurable template + Stash metadata. Compares ideal vs actual, then
-proposes moves/renames via Stash's `moveFiles` API.
-
-**Recommended order:** run the other workflows first to maximize metadata:
-```sh
-custodian orphans scan          # find stash-box matches for orphans
-# (link matches in Stash UI via Scene Tagger)
-custodian scenes scan           # find and resolve duplicates
-custodian scenes apply --action merge --commit
-custodian files scan            # clean up multi-file scenes
-custodian files apply --commit
-# NOW organize:
-custodian organize scan
-custodian organize report | less
-custodian organize apply --commit
-```
-
-#### Scan
-
-```sh
-custodian organize scan                    # all scenes (can take a while at 60k)
-custodian organize scan --max-scenes 500   # test with a small sample first
-```
-
-For each scene, custodian checks: does the scene have the required metadata
-fields (performer + date by default)? If yes, compute the ideal path
-from the template. If no, skip (leave the file where it is).
-
-#### Report
-
-```sh
-custodian organize report                    # proposed moves + renames (default)
-custodian organize report --filter all       # everything including skips
-custodian organize report --filter conflict  # two scenes → same target path
-custodian organize report --filter skip      # files without enough metadata
-```
-
-Example output:
-```
-[move] scene 20
-  from: /data/unsorted/2018-11-09_Some.Performer-Some.Title_720p.mp4
-  to:   /data/Some Performer/2018-11-09_Some.Performer-Some.Title_720p.mp4
-
-[rename] scene 49
-  from: /data/Addie Andrews/2020-02-03_Addie.Andrews-Complicit.Consumption_544p.mp4
-  to:   /data/Addie Andrews/2020-02-03_Addie.Andrews-Complicit.Consumption_720p.mp4
-```
-
-#### Apply
-
-```sh
-custodian organize apply                     # dry-run preview
-custodian organize apply --commit            # interactive YES → moveFiles via Stash
-custodian organize apply --commit --yes      # scripted
-```
-
-#### Templates
-
-The default template matches your naming convention:
 ```yaml
-organize:
-  path_template: "{performer}/{date}_{performer}-{title}_{resolution}.{ext}"
+path_template: "{studio}/{date} - {title}/{date}_{performer}-{title}_{resolution}.{ext}"
+path_template: "{studio}/{date}_{performer}-{title}_{resolution}.{ext}"
 ```
 
-Result: `/data/Some Performer/2024-12-15_Some.Performer-A.Long.Scene.Title_1080p.mp4`
+A scene with no studio is left where it is under these (`{studio} is
+missing`), not filed straight into `base_dir`; so is a scene whose
+`{performers}` folder is empty because it has more performers than
+`max_performers_in_filename`. `..` is refused in `path_template`.
 
-For **Whisparr compatibility**, uncomment the studio-first template in
-`config.yaml`:
-```yaml
-organize:
-  path_template: "{studio}/{date} - {title}/{date}_{performer}-{title}_{resolution}.{ext}"
-```
+`base_dir` is also what the keeper's location tiebreak reads: a file already
+under it counts as filed.
 
-Result: `/data/Some Studio/2024-12-15 - A Long Scene Title/2024-12-15_Some.Performer-A.Long.Scene.Title_1080p.mp4`
+### `quarantine`
 
-Available template variables:
+`dir` is in **the server's** path notation and must sit inside a configured
+Stash library path, or `moveFiles` refuses. It need not exist — `moveFiles`
+creates it.
 
-| Variable | Example | Source |
+`backup_dir` is on the machine running Custodian, and empty means
+`~/.local/share/custodian/backups`.
+
+### `sources`
+
+Both are optional and only feed `custodian canon`. Set
+`stash_box_endpoint` when your Stash has more than one stash-box configured
+and you do not want to pass `--endpoint` every time. `fss.db` and
+`fss.json_dir` may both be set; the two are read together.
+
+### Retired keys
+
+`scoring`, `review_policy`, `apply`, `merge`, `orphans` and
+`stash_box_fingerprints` no longer exist. `custodian config validate` names
+each one it finds and what took its place, and every command still loads a
+config file that has one — that grace is only for these six names.
+
+### Unknown keys
+
+Any other key with no matching field is refused at load time: `sidecars:
+path_maps:` (the mapping typo'd) stops with `unknown key "path_maps" (did
+you mean "path_map"?)` rather than quietly leaving `sidecars.path_map` at
+its default and the library unreachable with nothing to say why. The
+suggestion is by edit distance against the keys valid at that point in the
+file, so a typo two or three characters off still gets named correctly.
+
+## Safety model
+
+1. **Dry run is the default.** Every command that writes anything computes its
+   plan in full and writes nothing without `--commit`. That protection is
+   never removed.
+2. **`--commit` asks for a typed `YES`**, with a summary of what will happen.
+   `--yes` bypasses the prompt for scripted use, but `--commit` is still
+   required separately, so no single typo can start a destructive run.
+3. **A verified database backup precedes every commit.** `apply` and `prune`
+   download Stash's database, verify it is real SQLite rather than a zip of
+   blobs, and refuse to continue if they cannot. A manifest is written beside
+   it.
+4. **Quarantine, not deletion.** `apply` moves a loser's file into a directory
+   inside the library and tags its scene. The scene stays in Stash, visible
+   and rescuable, until `prune` — a separate, deliberate command — removes it
+   30 days later.
+5. **Every write is logged before it is sent.** The mutation log records what,
+   when, from and to, including sidecar and quarantine moves, and is stamped
+   with the outcome afterwards. `custodian log` reads it; `prune` and `undo`
+   depend on it.
+6. **A changes file per commit run.** `<backup-name>.changes.json` records the
+   keeper's pre-union field values, each loser's original path, the sidecars
+   moved, and the tag added.
+7. **`undo` reverses an apply** from that log, and only ever removes what
+   Custodian added. It refuses to move a file back onto a path something else
+   now occupies, or into the quarantine directory, and skips restoring any
+   keeper field someone has changed since. A group is on record from its first
+   write, so one that failed or was interrupted part-way can still be undone.
+8. **`prune` is the only irreversible step**, it runs only on what was
+   quarantined and logged, it skips anything that was un-tagged, and its
+   verified backup is its reversal.
+9. **The API key is never logged and never stored in the config file** — only
+   the name of the environment variable is.
+10. **Sidecars are never overwritten.** A subtitle whose destination exists is
+    left in place and reported. Cross-filesystem moves copy to a temporary
+    name first, so an interrupted copy cannot leave a truncated subtitle where
+    Stash would index it.
+
+## Reviewing in Stash
+
+Custodian has no review UI. Review happens in Stash's own interface, through
+tags, because that is where the video player, the metadata and the muscle
+memory already are.
+
+| Tag | On | Means |
 |---|---|---|
-| `{performer}` | `Some Performer` | Primary performer (first alphabetically) |
-| `{studio}` | `Some Studio` | Studio name from Stash |
-| `{title}` | `A Long Scene Title` | Scene title (spaces → `space_char`) |
-| `{date}` | `2024-12-15` | Scene date |
-| `{year}` | `2024` | First 4 chars of date |
-| `{resolution}` | `1080p`, `4k` | Derived from video height |
-| `{ext}` | `mp4` | File extension |
-| `{id}` | `42` | Stash scene ID (guaranteed unique) |
+| `_custodian_quarantine` | every loser `apply` quarantined | its file has moved to the quarantine directory and `prune` will delete it after 30 days |
+| `_custodian_mistag` | every scene in a `mistag` group | neither copy matches the canonical runtime, or one is longer than it. The metadata is wrong, not the file |
 
-Folder parts use `folder_space_char` (default: space), filename parts
-use `space_char` (default: dot). So `Some Performer` becomes the folder
-`Some Performer/` but the filename part `Some.Performer`.
+Both tag names are configurable under `quarantine`.
+
+The two tags say where a scene stands with Custodian, not what it is, so the
+union never carries them: a loser that is already tagged — its group is being
+retried after a failed move, or it was quarantined under an earlier group —
+hands the keeper every tag but these. A keeper found carrying
+`_custodian_quarantine` has it removed before the union, and the report says
+so: a keeper is by definition not something to review and delete. (Found by
+name, or by id when the tag was renamed in Stash and kept its old name as an
+alias.)
+
+**To review a quarantine:** filter Stash by `_custodian_quarantine`, play what
+you are unsure of, and remove the tag from anything that should stay. `prune`
+skips any group with an un-tagged loser, so an un-tag is a veto — no further
+action needed. Then run `custodian undo <signature>` to put the file back
+where it was.
+
+**To review mis-tags:** filter by `_custodian_mistag`. These are scenes whose
+`stash_id` points at the wrong stash-box entry. Custodian will not touch them:
+the fix is to correct the `stash_id` in Stash, then re-run `sync`, `scan`,
+`canon` and `rejudge`. The runtime stored for the old `stash_id` is dropped
+as soon as `sync` sees the new one; `canon` fetches the right entry's.
+
+**To dismiss a group permanently**, run
+`custodian groups dismiss <signature>`. The decision is keyed on the set of
+file hashes rather than scene ids, so it survives a merge or a rescan — scene
+ids do not — and it follows every two of those files into any group they turn
+up in later.
 
 ## Sidecar files (subtitles)
 
-A **sidecar** is a file that shares a video's name:
+A sidecar is a file that shares a video's name:
 
 ```
 clip_1080p.mp4
@@ -429,32 +1542,25 @@ clip_1080p.es.srt
 
 ### Why this needs special handling
 
-Stash does **not** index subtitles as files. At scan time it looks next to each
-video for `<stem>.srt` or `<stem>.<lang>.srt` and attaches whatever it finds as
-a *property of the scene*. A caption therefore has no file ID, no row in the
-file table, no identity of its own.
-
-You can see this on any Stash instance — a caption that the UI is actively
-displaying returns nothing from `findFiles`:
+Stash does **not** index subtitles as files. At scan time it looks next to
+each video for `<stem>.srt` or `<stem>.<lang>.srt` and attaches what it finds
+as a *property of the scene*. A caption therefore has no file id, no row in
+the file table, no identity of its own. You can see this on any Stash
+instance — a caption the UI is actively displaying returns nothing from
+`findFiles`:
 
 | `findFiles` query | count |
 |---|---|
 | path includes `.mp4` | 51,494 |
 | path includes `.srt` | **0** |
 
-`moveFiles` — the mutation `organize` uses — takes `ids: [ID!]`. There is
-nothing to pass it for a subtitle. **This is an API limitation, not a design
-choice.** Before this feature existed, `organize` moved a video through
-`moveFiles`, Stash moved only what it had an ID for, and every subtitle stayed
-behind. The caption silently vanished from the scene.
+`moveFiles` takes `ids: [ID!]`. There is nothing to pass it for a subtitle.
+This is an API limitation, not a design choice. So Custodian moves sidecars
+itself — the only part of the tool that touches the filesystem directly, and
+the reason `sidecars.path_map` exists.
 
-So custodian moves sidecars itself. This is the **only** part of the tool
-that touches the filesystem directly, and it is why the config below exists.
-
-### What it does
-
-When `organize` moves or renames a video, its sidecars follow, keeping their
-language suffix:
+When a video moves or is renamed, its sidecars follow, keeping their language
+suffix:
 
 ```
 tmp2/clip_1080p.mp4      →  Some Performer/2024-01-01_Clip_4k.mp4     (via Stash)
@@ -462,28 +1568,48 @@ tmp2/clip_1080p.en.srt   →  Some Performer/2024-01-01_Clip_4k.en.srt  (via cus
 tmp2/clip_1080p.es.srt   →  Some Performer/2024-01-01_Clip_4k.es.srt  (via custodian)
 ```
 
-Preserving `.en` / `.es` is what keeps multi-language captions working — a bare
-`<stem>.srt` is filed by Stash as language `00` (unknown), and two unknown-
-language tracks would collide on the same filename.
+Preserving `.en` / `.es` is what keeps multi-language captions working: a bare
+`<stem>.srt` is filed by Stash as language `00` (unknown), and two
+unknown-language tracks would collide on the same filename.
 
-### Configuration
+### `access`
 
-```yaml
-sidecars:
-  enabled: true
-  extensions: [srt, ass, ssa, vtt, sub, idx, smi]
-  access: auto          # auto | local | ssh | off
-  path_map:
-    - stash: /data
-      local: /share/main/Videos
-```
+`sidecars.access` says how Custodian reaches the library's files, and every
+command reads it the same way — the chain (`apply`, `prune`, `undo`, `file`),
+`captions` and `doctor`:
 
-**`path_map` is the part people get wrong.** Stash reports paths as seen from
-inside its own process — usually `/data/...` in a Docker deployment, which
-often exists nowhere else. You must map that onto something the machine running
-custodian can reach. Longest matching prefix wins.
+| Value | Meaning |
+|---|---|
+| `auto` (or empty) | `cove` on Cove, else `ssh` when `sidecars.ssh.host` is set, otherwise `local` |
+| `local` | this machine's filesystem — a mount, a mapped drive, or the NAS itself |
+| `ssh` | SFTP to `sidecars.ssh.host`; a missing host or user is refused at startup |
+| `stash` | through the custodian-fs Stash plugin, over the GraphQL connection Custodian already has — no mount, no SSH account. See [Stash-plugin access](#stash-plugin-access-access-stash) |
+| `cove` | through Cove itself, which moves the subtitles it has scanned as texts; what `auto` means on Cove. See [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove) |
+| `off` (or `none`) | Custodian does not touch the library's files |
 
-| Where custodian runs | `path_map` |
+Case and surrounding spaces do not matter. Anything else — `lcoal`, `sftp` —
+is an error naming the value, in every command. A typo is never read as
+`local`: on a workstation that would look for the NAS's folders on the
+workstation's own disk and report a library with no subtitles.
+
+With `off`, videos move without their sidecars, and `captions` — whose whole
+job is moving subtitle files — refuses to run rather than fall back to the
+local disk.
+
+`file` and `captions` open the backend only once they know there is something
+to move, so a run with nothing to do needs no SSH connection. When there is
+work, the connection is made before the confirmation prompt, and a NAS that
+cannot be reached is one error up front. `apply`, `prune` and `undo` connect
+at startup, before the backup and the prompt.
+
+### `path_map`
+
+This is the part people get wrong. Stash reports paths as seen from inside its
+own process — usually `/data/...` in a Docker deployment, which often exists
+nowhere else. Map that onto something the machine running Custodian can reach.
+Longest matching prefix wins.
+
+| Where Custodian runs | `path_map` |
 |---|---|
 | On the NAS itself | `stash: /data` → `local: /share/main/Videos` |
 | Linux box, share mounted | `stash: /data` → `local: /mnt/nas/Videos` |
@@ -496,10 +1622,8 @@ are all understood, and prefix matching is case-insensitive for them.
 
 ### When the library isn't mounted
 
-If custodian runs somewhere with no access to the library — a workstation,
-with the files on a NAS — use the SSH backend. It speaks SFTP rather than
-shelling out to `ssh`, which matters for media filenames containing spaces,
-`+`, `(`, `'` and `&`.
+Use the SSH backend. It speaks SFTP rather than shelling out to `ssh`, which
+matters for media filenames containing spaces, `+`, `(`, `'` and `&`.
 
 ```yaml
 sidecars:
@@ -515,329 +1639,244 @@ sidecars:
     accept_new_host_key: false
 ```
 
-Authentication is tried in the order you would expect: explicit key, then
-ssh-agent, then `~/.ssh/id_ed25519` / `id_rsa` / `id_ecdsa`, then password.
-Host keys are verified against `~/.ssh/known_hosts`. `accept_new_host_key`
-trusts an *unknown* host on first contact; a **changed** key on an already-known
-host is always rejected regardless of the setting.
+`local:` is the path **as the SFTP login sees it**, which is not always the
+path on the NAS. Many NAS SFTP services root (chroot) each login at a share or
+a home directory, so the same folder has a shorter name over SFTP:
+
+```yaml
+sidecars:
+  access: ssh
+  path_map:
+    - stash: /data
+      local: /Videos               # on the NAS: /share/main/Videos, but this
+                                   # login is rooted at /share/main
+```
+
+`sftp me@nas.local` and `ls` shows what the login sees. A map written with the
+NAS's own path against a rooted login points at nothing, and `custodian
+doctor` fails every path with "video not visible".
+
+Authentication order: explicit key, ssh-agent, then `~/.ssh/id_ed25519` /
+`id_rsa` / `id_ecdsa`, then password. Host keys are verified against
+`~/.ssh/known_hosts`. `accept_new_host_key` trusts an *unknown* host on first
+contact; a **changed** key on an already-known host is always rejected.
+
+A server usually holds several host keys (ed25519, ecdsa, rsa) and
+`known_hosts` usually holds one of them — whichever `ssh` was shown first.
+Custodian asks the server for the key type already on record, as `ssh` does,
+so a host you have connected to with `ssh` verifies against that same line.
+(Before this, a NAS known by its ed25519 key was refused with
+`knownhosts: key mismatch`, because a different, never-recorded key was the
+one being compared.)
+
+The connection has a deadline end to end — dial, handshake and opening SFTP
+share the 15 s connect timeout, so a host that accepts the connection and then
+says nothing fails instead of hanging. Once open, the session is probed every
+30 s with the same keepalive `ssh` uses; if a probe goes unanswered the
+backend is marked down and the run stops before the next video
+([When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run))
+rather than waiting many minutes on a dead socket. There is no reconnect:
+re-run the command.
+
+### Stash-plugin access (`access: stash`)
+
+Use this when neither a mount nor an SSH account is available — only the
+GraphQL connection Custodian already has to Stash. A small plugin,
+**custodian-fs**, runs *on the Stash server* and performs the read, write,
+rename and delete Custodian would otherwise do itself; Custodian reaches it
+through Stash's `runPluginOperation`, the same call Stash uses for any
+plugin.
+
+```yaml
+sidecars:
+  access: stash
+  path_map: []   # must be empty — see below
+```
+
+**Install it by hand.** Build `cmd/custodian-fs-plugin` for the machine
+**Stash** runs on (not necessarily the one running Custodian), drop the
+binary and `packaging/plugin/custodian-fs.yml` into Stash's plugins
+directory, then **Settings → Plugins → Reload plugins**. The full steps,
+including cross-compiling for an ARM NAS or a Windows Stash, are in
+[`packaging/plugin/README.md`](packaging/plugin/README.md). If Stash runs in
+a container, its library mount must be **read-write**: a read-only mount
+makes every move the plugin attempts fail, which is the mount's doing and not
+the plugin's.
+
+Two things this mode does not tolerate, both caught by `custodian config
+validate` and by `Load` (so a bad config is refused before any command runs,
+not mid-move):
+
+- **`sidecars.path_map` must be empty.** The plugin already sees Stash's own
+  paths — `/data/...` from inside the container is exactly what it operates
+  on — so a configured map would translate every path a second time, onto
+  somewhere the plugin does not confine itself to and every operation would
+  then be refused from.
+- **`sidecars.extensions` must be the default list**
+  (`srt, ass, ssa, vtt, sub, idx, smi`). The plugin is built to read and write
+  exactly those seven types, for the confinement reasons in its own README; a
+  narrower or wider list here would only be half-honoured, silently, so it is
+  refused instead.
+
+`custodian doctor` checks the plugin before anything else this mode needs:
+
+```
+sidecars:  srt, ass, ssa, vtt, sub, idx, smi
+path_map:  ignored — the stash plugin already sees Stash's own paths
+plugin:    custodian-fs 0.1.0 (protocol 1)
+library:   stash plugin custodian-fs
+paths:     testing 5
+             ok   /data/Some Performer/clip.mp4
+...
+```
+
+A plugin that never answers — not installed, disabled, or built for the
+wrong architecture — is reported as **unavailable**; one that answers but
+speaks a different protocol generation than this build of Custodian is
+reported as **incompatible**. The two need different fixes (install/enable
+it, versus upgrade whichever of the plugin or Custodian is older), so
+`doctor` names them separately rather than folding both into one "cannot be
+opened" failure, and stops there without running the sample-path check that
+follows for `local` and `ssh` — it would only fail again for the same reason.
+A plugin that answers but cannot read Stash's library roots (its callback to
+Stash fails: TLS, a bound interface, no roots configured) is reported at the
+same point, before any run starts.
+
+Once the plugin answers, the same sample-path check `local` and `ssh` get
+runs through it, and the same mid-run behaviour applies
+([When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run)):
+a plugin that stops answering partway through a run is treated exactly like
+a dropped SSH connection — the run stops before the next video rather than
+leaving subtitles behind one at a time.
 
 ### Verify it before relying on it
 
 ```sh
-custodian sidecars check
+custodian doctor
 ```
 
-This resolves real scene paths through your `path_map` and reads them back, so
-a mapping that parses fine but points nowhere fails loudly here rather than
-silently skipping files during an apply.
+This takes real video paths from the ledger, resolves each through your
+`path_map`, lists its folder and requires **the video itself** to be there. A
+folder that merely reads back is not enough: a directory that does not exist
+lists as empty, exactly like one with no subtitles in it, so the video — the
+one file Stash has just said is there — is the proof that the map leads to the
+library. A mapping that parses fine but points nowhere, a share that is not
+mounted and an SFTP login rooted somewhere else all fail loudly here:
 
 ```
-✓ backend reachable: ssh://me@nas.local:22
-
-Testing 5 path(s):
-  ✓ /data/Some Performer/Clip_con_subtitulos_1080p.mp4
-      sidecar: Clip_con_subtitulos_1080p.en.srt
-      sidecar: Clip_con_subtitulos_1080p.es.srt
-
-readable: 5   failed: 0   sidecars found: 2
+paths:     testing 5
+             FAIL /data/Some Performer/clip.mp4
+                  sidecar: video not visible through the library backend: /data/Some Performer/clip.mp4 should be at /mnt/nas/Videos/Some Performer/clip.mp4 on local filesystem
 ```
 
-Use `--path /data/some/specific.mp4` to probe one file.
+Use `--path /data/some/file.mp4` to probe one specific path. If only some
+sampled paths fail, the ledger may be behind Stash — run `custodian sync` and
+try again.
 
-### Safety
+### When the library cannot be seen mid-run
 
-- **Never overwrites.** If the destination already exists the sidecar is left
-  in place and reported. A clobbered subtitle is unrecoverable; one left behind
-  is not.
-- **The video move still succeeds** if a sidecar fails. Failures are counted
-  and listed rather than aborting the batch.
-- **Dry run shows sidecars too** — `organize apply` without `--commit` reports
-  how many will move, so there are no surprises at commit time.
-- **Cross-filesystem moves** fall back to copy-then-delete, writing to a
-  temporary name first so an interrupted copy cannot leave a truncated subtitle
-  where Stash would pick it up.
+`doctor` checks before a run; the same check runs during one. `file`, `apply`,
+`prune` and `undo` look beside every video before Stash moves or deletes it,
+and what they do about a failure depends on what it says:
 
-After applying, run a Stash scan over the affected folders so the captions are
-re-attached.
-
-## Workflow E: Subs — match loose subtitles to scenes
-
-`organize` keeps subtitles attached going forward. `subs` fixes the ones that
-are *already* adrift: files that were never named after their video, or that got
-left behind before sidecar support existed.
-
-```sh
-# What belongs where? Nothing is moved.
-custodian subs scan --dir /data/webm
-
-# Machine-readable too.
-custodian subs scan --dir /data/webm --json report.json
-
-# Place the confident ones.
-custodian subs apply --dir /data/webm --commit
-```
-
-### Where the subtitles are
-
-`--dir` can point anywhere:
-
-| Folder | What happens |
-|---|---|
-| On this machine (`~/Downloads/Subs`) | read locally, even if the library is remote |
-| Inside the library (`/data/webm`) | translated through `sidecars.path_map` |
-| Elsewhere on the library host | used as-is, and it says so |
-
-There is no flag for this — a directory that exists on this machine is read
-locally, otherwise it is treated as a path on the library backend.
-
-**Subtitles and library can be on different machines.** `subs apply` streams
-each file across and removes the original, so a folder on your desktop can feed
-a library on a NAS in one command. The transfer lands on a temporary name
-first: a half-written subtitle at the real path would be indexed by Stash as a
-valid caption.
-
-### How matching works
-
-Filenames alone are not enough. These are real pairs:
-
-```
-StudioHandleXXX_Mommy-and-Son-Nesting-Season+(transcribed+on+25-Jul-2024).srt
-  → 2023-05-23_Some.Performer-stepMommy.and.stepSon.Nesting.Season_1080p.mp4
-
-thehousenextdoor2024 - The Reluctant Dog Sitter - Compressed.srt
-  → The-Reluctant-Pet-Sitter-Part-1.mp4
-```
-
-Three independent signals are combined:
-
-| Signal | Weight | Notes |
+| What the look reports | What happens to that video | What happens to the run |
 |---|---|---|
-| Studio / JAV code | +60 | `VENU-765`, `RCTD-590` — near-decisive when present |
-| Exact filename | +100 | The subtitle is already named after the video |
-| Name similarity | +0…70 | Scene **title** and **filename** scored separately, better wins |
-| **Runtime** | +0…45, −30 | The subtitle's last cue vs. the scene duration |
-| Matching date | +25 | `YYYY-MM-DD` in the filename vs. the scene date |
-| Creator agreement | +20 | Narrows the field; never decides on its own |
+| One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
+| Three different folders cannot be read with no successful look in between | the third video is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there; one unreadable folder never stops a run, however many videos it holds |
+| The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
+| Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |
+| The **backend is gone** (the SSH connection dropped, the Stash plugin stopped answering or answers in a form it never uses) | left as it was | **stops** before the next video. With the Stash plugin, a read whose call fails in transit is tried once more first; a move, delete, write or folder creation is not, since it may have happened, and an empty, malformed or uncoded answer stops the run at once |
 
-**Title and filename are compared independently.** Libraries carry the
-identifying information in one place or the other: in a measured 61k-scene
-library 52% of scenes had no title at all and relied entirely on a structured
-filename, while a Stash-Box tagged library is the reverse — good titles beside
-filenames like `1080p.wmv`. Scoring a merged blob served neither. The report
-tells you which won: `title 100%` or `filename 57%`.
+A stopped run exits with an error naming the reason. Everything it did before
+stopping is in the mutation log and the changes JSON as usual, so `undo` and
+`log` see it; nothing after the stop was touched. One invisible loser holds
+its whole group. In `apply` every loser is looked at before the group's first
+write, so the keeper does not take on the metadata of a scene that then stays
+where it was, and no other loser of that group is tagged or moved. In `prune`
+nothing is merged and nothing deleted, because the group's videos are deleted
+in a single call. Dry runs apply the same rules, so the place to find out is
+before `--commit`.
 
-**Creator names come from your own library.** Performer and studio names plus
-their aliases are fetched from Stash and squashed into handles, which are split
-out of name similarity so two unrelated clips by one creator do not look alike.
-Nothing is hard-coded, so it stays correct as your library grows.
+Fix the mount, the connection or `path_map`, confirm with `custodian doctor`,
+and run the command again: it picks up where the stop left it. For `file`,
+if files were moved outside custodian (or by an older build that kept their
+old path), run `custodian sync --full` first.
 
-**Folder names are a hint.** If subtitles are filed under a performer or studio
-folder, that names the creator even when the filename is a bare title. Folders
-contribute creator evidence only, never title evidence — a directory says who,
-not what.
+After a run that moved subtitles, run a Stash scan over the affected folders
+so the captions are re-attached.
 
-**Runtime is what makes this trustworthy.** Two scenes can share a title, a
-performer and a studio, but not a length. In practice a correct match lands
-within a couple of seconds while a same-titled decoy sits minutes away:
+## Known Stash behaviours
 
-```
-Nurse+River+Soothes+the+Aching+Patient+WM+(transcribed…).srt   10:52
-  → #55739  Nurse River Soothes the Aching Patient   10:54   +2s     ✓
-    #75175  Nurse River Soothes the Aching Patient   33:49   +1377s  ✗
-```
+Verified against Stash v0.31.1 (schema 85). Each one cost a bug to discover;
+none of them are guesses.
 
-Names were a dead tie; runtime was not.
+- `sceneMerge` does **not** union scene-level metadata. The caller passes
+  `values`, which is why `apply` computes the union itself.
+- Stash attaches a re-scanned file to an existing scene by **oshash/md5
+  only**, never phash — so files that reach one scene *that way* are
+  byte-equivalent. That is the `multifile` signal. `sceneMerge` and
+  `sceneAssignFile` put files on a scene with no such check, which is why
+  `scan` compares the fingerprints itself before believing it.
+- Cross-scene identical-hash groups cannot persist: Stash folds them into one
+  scene at scan time. Only the within-scene case exists.
+- `findDuplicateScenes` is unpaginated. It has to be stream-decoded.
+- `deleteFiles` removes the file from **disk**. `destroyFiles` removes only
+  the database row, and the next scan re-adds the file. The names suggest the
+  opposite of what they do.
+- Subtitles have no file id, so `moveFiles` cannot move them. Filesystem
+  access is the only route.
+- `moveFiles` creates the destination directory itself. The quarantine
+  directory need not pre-exist — it only has to lie inside a library path.
+- `backup(download: true, includeBlobs: true)` returns a **zip** when blobs are
+  stored on disk, which is the normal configuration. Only a raw-SQLite
+  download can be verified, which is what the backup gate insists on.
+- The `resolution` string on a file lies: 720-wide is not 720p, and 4K is
+  reported as "Full HD". Use width and height.
+- `SceneFilter.UpdatedAfter` works and is what makes incremental sync
+  possible, but it is not mirrored into saved-filter criteria.
 
-A subtitle that runs *past* the end of a video counts as evidence against the
-pairing, not for it — though a few seconds of overrun is tolerated, since the
-measurement takes the maximum timestamp, which includes cue *end* times.
+## Troubleshooting
 
-### Verdicts
+**`custodian doctor` says the library cannot be opened.** The backend itself
+failed to start — for `ssh`, the connection or the login. `sidecars.access` is
+`auto`, which picks `ssh` when `sidecars.ssh.host` is set and `local`
+otherwise; check it picked the one you meant.
 
-| Verdict | Meaning | `subs apply` |
-|---|---|---|
-| `CONFIRMED` | Name and runtime agree, no rival close | moved |
-| `LIKELY` | Good evidence, weaker on one axis | moved only with `--include-likely` |
-| `AMBIGUOUS` | Several candidates too close to separate | left alone |
-| `UNMATCHED` | Nothing credible in the library | left alone |
+**`doctor` fails every path with "video not visible".** The backend opened,
+but the mapped path is not the library. The message names the path it looked
+for and through which backend. On `local`: the share is not mounted, or
+`path_map`'s `local:` is wrong. On `ssh`: `local:` must be the path as the
+SFTP login sees it, and a login rooted at a share sees `/Videos`, not
+`/share/main/Videos` — see [When the library isn't mounted](#when-the-library-isnt-mounted).
 
-The gap to the runner-up matters as much as the absolute score: a high score
-with a near-tie is exactly the case where an automatic choice would be wrong,
-so it is reported as `AMBIGUOUS` for you to settle.
+**A run stopped with "the library backend went away", "videos in a row are
+not visible" or "could not be inspected for 3 videos in a row".** Custodian lost sight of the library partway through and
+refused to move or delete videos whose subtitles it could no longer find —
+see [When the library cannot be seen mid-run](#when-the-library-cannot-be-seen-mid-run).
+Nothing after the stop was touched; fix access and re-run.
 
-Subtitles that are *already* correctly named next to their video are counted as
-"already attached" and skipped — they need no work.
+**`doctor` resolves paths but finds no sidecars.** That is a correct result if
+there are none. `--path` a video you know has a subtitle beside it to be sure.
 
-### Language detection
+**`apply` refuses to start: no verified backup.** Stash returned a zip rather
+than raw SQLite, which happens when blobs are stored on disk. That is the
+gate working — a zip cannot be verified, and an unverified backup is not a
+backup.
 
-`subs apply` names each file `<video-stem>.<lang>.srt`, and the language is
-detected from the subtitle's **own text**, not its filename — filenames are
-frequently wrong or silent about it. Script detection handles CJK, Hangul and
-Cyrillic; the Latin-script languages are separated by function-word frequency.
+**`moveFiles` refuses the quarantine directory.** `quarantine.dir` must sit
+inside a path Stash has configured as a library, in the server's own notation.
+`/data/_quarantine` when the library is `/data`.
 
-If the language cannot be determined the subtitle is **left alone** rather than
-guessed at, because a wrong caption tag is worse than none.
+**`scan` reports far fewer groups than you expect.** Check
+`without stash_id` in `custodian status`. The `stash_id` signal cannot see a
+scene that has no stash-box entry, and on a typical library that is half of
+it. `phash` and `filename` cover some of the rest.
 
-### What it will not do
+**A group you disagree with keeps coming back.** `custodian groups dismiss
+<signature>`. Decisions are keyed on the set of file oshashes, so a dismissal
+survives a rescan, and a copy arriving later does not reopen it.
 
-- **Stash only reads `srt` and `vtt` captions.** Other formats in
-  `sidecars.extensions` (`ass`, `ssa`, `sub`, `idx`, `smi`) are still moved so
-  they travel with their video, but Stash will not display them. Verified on a
-  live library: 1,019 registered captions, every one `srt`, and a correctly
-  placed `.ass` file ignored.
-- **A subtitle whose language cannot be detected is left alone**, not guessed
-  at — a wrong caption tag is worse than none.
-- It never overwrites an existing file.
-- It never deletes anything. Two subtitles resolving to the same destination —
-  duplicate downloads of one transcript — are resolved by keeping the larger
-  (fuller) one; the other is reported and left where it is.
-- `subs scan` is entirely read-only.
-
-## Safety features
-
-- **Filename-info-loss safety net.** When the scorer picks a higher-quality
-  keeper but a loser has a date-bearing structured filename that the keeper
-  doesn't, the group is flagged `needs_review` instead of auto-decided.
-  This prevents silently losing information encoded only in filenames.
-  The check uses a permissive "contains a YYYY-MM-DD style date" test —
-  not the strict convention regex — so it catches non-standard filename
-  formats too.
-
-- **Rename-on-merge.** Even when the keeper file is the right quality
-  choice, it might have a junk filename. The merge pipeline renames it
-  to use the loser's structured basename (with the resolution token
-  swapped) before deleting the losers. Configurable via
-  `merge.post_merge_file_cleanup.rename_winner_filename` (default: on).
-
-- **Filename-to-metadata extraction.** During merge, if neither keeper nor
-  losers have a title or date set in Stash but a loser file matches the
-  `YYYY-MM-DD_Performer-Title_Resolution.ext` convention, the date and
-  title are parsed from the filename and set on the keeper before merging.
-
-## Interactive review (TUI)
-
-For a faster review experience than the CLI report + mark workflow:
-
-```sh
-custodian review                          # shows decided + needs_review groups
-custodian review --filter all             # shows everything
-custodian review --filter needs-review    # focus on the hard cases
-```
-
-### Full review-to-delete walkthrough
-
-This is the complete end-to-end flow including the TUI:
-
-```sh
-# 1. Scan to find duplicates
-custodian scenes scan
-
-# 2. Check what you have
-custodian scenes status
-#    decided: N       ← scorer picked a winner, ready to merge/tag
-#    needs_review: M  ← scorer couldn't decide, you must pick
-
-# 3. Auto-decided groups can be applied immediately (no review needed)
-custodian scenes apply --action merge         # preview
-custodian scenes apply --action merge --commit # execute
-
-# 4. Review the needs_review groups in the TUI
-custodian review --filter needs-review
-
-# 5. In the TUI: for each group, press 'o', pick the scene to keep,
-#    press Enter. The status bar updates live.
-
-# 6. Quit the TUI (q). It shows next steps.
-
-# 7. Re-scan to convert your decisions into "decided" groups
-custodian scenes scan
-
-# 8. Now merge the newly-decided groups
-custodian scenes apply --action merge --commit
-```
-
-### TUI navigation
-
-**List mode** — browse all groups at a glance:
-- `j`/`k` or `↑`/`↓` to navigate
-- `PgUp`/`PgDn` to jump 10 groups
-- `Enter` to drill into detail
-- `q` to quit (shows next steps if you made changes)
-
-**Detail mode** — one group at a time with full context:
-- Color-coded `KEEP` / `drop` / `?` roles for each scene
-- Resolution, codec, file size, flags (stashID, organized, tags)
-- Per-loser `↳ kept by: <reason>` explanation from the scorer
-- Full file paths
-
-### TUI actions
-
-Actions differ depending on the group's status:
-
-**For `needs_review` groups** (the scorer couldn't auto-decide):
-
-| Key | Action |
-|-----|--------|
-| `o` | **Pick keeper** — arrow-select which scene to keep, Enter to confirm. This is the main action you want. |
-| `n` | Mark as not_duplicate (these scenes aren't actually the same content) |
-| `d` | Dismiss (skip this group forever) |
-| `a` | Shows a warning — you must use `o` first to pick a keeper |
-| `↓` | Skip to next group without deciding |
-| `Esc` | Back to list |
-
-**For `decided` groups** (the scorer already picked a winner):
-
-| Key | Action |
-|-----|--------|
-| `a` | Accept the scorer's pick (confirms it as a permanent override) |
-| `o` | Change the keeper (if you disagree with the scorer's pick) |
-| `n` | Mark as not_duplicate |
-| `d` | Dismiss |
-| `↓` | Next group |
-| `Esc` | Back to list |
-
-### How the TUI connects to apply
-
-The TUI only **saves decisions locally** — it never deletes files or
-touches Stash. The actual deletion happens when you run `apply`:
-
-```
-TUI decisions → saved to custodian.sqlite
-                      ↓
-         custodian scenes scan  (re-reads decisions, marks groups decided)
-                      ↓
-         custodian scenes apply --action merge --commit  (executes)
-```
-
-The **status bar** updates live as you make decisions, so you can see
-progress: `decided:5 review:3 dismissed:2`.
-
-When you **quit**, the TUI prints:
-```
-Saved 10 decisions. Next steps:
-  1. custodian scenes scan
-  2. custodian scenes status
-  3. custodian scenes apply --action merge --commit
-```
-
-## Tips
-
-- **Run `custodian stats` first** to see your library size, metadata coverage,
-  and the state of each workflow's local cache.
-- **Start with `--action tag`** until you trust the scoring. Tags are
-  reversible; merge/delete are not.
-- **Use `--distance 4`** (default). Distance 8 catches more but produces
-  false positives. Distance 0 is ultra-safe but misses re-encodes.
-- **Pipe reports through `less -S`** to avoid line wrapping on narrow
-  terminals.
-- **The `--json` flag** on every report/status command makes it easy to
-  pipe into `jq` or a script. On `subs scan`, each candidate also carries the
-  scene's stem, date, studio and performers, and each match carries the
-  subtitle's stem and folder path — enough to replay the matcher's decisions
-  elsewhere (subtitlematch's regression corpus does exactly this).
-- **Re-scan after changes.** If you delete scenes in Stash's UI, the
-  local cache becomes stale. `custodian stats` will warn; just re-scan.
-- **`custodian.sqlite` is portable.** Copy it to another machine to browse
-  reports offline.
-- **`custodian scenes mark --group N`** is faster than copying signatures. Use
-  the `#N` from the report output directly.
+**Everything is `conflicted`.** The default duration tolerance is
+`min(2%, 120s)`. Two copies of the same scene from different sources often
+differ by more. `custodian canon` plus `custodian rejudge` is the principled
+answer; `--tolerance-pct 10` is the blunt one.

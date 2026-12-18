@@ -35,3 +35,10 @@ coverage.txt
 
 # Claude Code project state
 .claude/
+
+# Cove integration rig (dev/cove)
+/dev/cove/_cove-data/
+/dev/cove/_run/
+/dev/cove/clips/
+/dev/cove/media/
+/dev/cove/credentials.env

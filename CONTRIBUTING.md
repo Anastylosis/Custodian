@@ -5,8 +5,10 @@
 Releases are tagged `vMAJOR.MINOR.PATCH`. Pushing the tag runs
 [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
 `custodian` for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and
-windows/amd64, publishes them with a `SHA256SUMS` file and a build-provenance
-attestation, and writes the release notes from the commit log.
+windows/amd64, packages `.deb`/`.rpm` for linux/amd64+arm64, publishes them
+with a `SHA256SUMS` file and a build-provenance attestation, publishes to the
+AUR and to the `anastylosis/homebrew-tap` Homebrew tap, opens a linked
+Discussion, and writes the release notes from the commit log.
 
 ```bash
 git tag -a v0.4.0 -m "v0.4.0"
@@ -17,16 +19,39 @@ The tag's annotation is rendered as a callout above the commit list — use it
 for what the commits cannot say on their own:
 
 ```bash
-git tag -a v0.4.1 -m "fixes the merge preview dropping stash_ids
+git tag -a v0.4.1 -m "fixes the union preview dropping stash_ids
 
-Re-run `custodian scan` after upgrading; cached listings from v0.4.0 are
-still valid."
+Re-run `custodian scan` after upgrading; groups found by v0.4.0 are still
+valid."
 ```
 
-**Binaries only.** There is no `nfpm.yaml`, no AUR package and no Dockerfile,
-so the release ships archives and nothing else. `go install
-github.com/Anastylosis/Custodian/cmd/custodian@vX.Y.Z` is the other supported
-route.
+### What the release produces
+
+| Artifact | Platforms |
+|---|---|
+| `.tar.gz` binaries | linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 |
+| `.zip` binary | windows/amd64 |
+| `.deb` / `.rpm` | linux/amd64, linux/arm64 |
+| AUR `custodian` package | auto-published after release |
+| Homebrew (`anastylosis/homebrew-tap`) | macOS + Linux, arm64 + amd64 |
+
+No Dockerfile, so there is no image.
+
+### AUR and Homebrew
+
+Packaging files live in `packaging/`:
+
+- `packaging/aur/PKGBUILD` — published to the AUR automatically after the
+  release (via `KSXGitHub/github-actions-deploy-aur`). Needs
+  `AUR_SSH_PRIVATE_KEY`. `packaging/aur/gen-srcinfo.sh --check` runs in CI to
+  catch `.SRCINFO` drift.
+- `packaging/homebrew/custodian.rb` — a template the release workflow renders
+  into [`anastylosis/homebrew-tap`](https://github.com/Anastylosis/homebrew-tap)
+  as `Formula/custodian.rb`, substituting the version and checksums. Needs
+  `HOMEBREW_TAP_SSH_KEY`, a write deploy key on the tap repo.
+
+`go install github.com/Anastylosis/Custodian/cmd/custodian@vX.Y.Z` still works
+as a source-based alternative.
 
 ### There is no approval gate, and that is deliberate
 
@@ -43,10 +68,13 @@ Instead, every push runs the `Stash integration` job in
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It boots a throwaway
 `stashapp/stash` container, generates a small library with ffmpeg, scans and
 phashes it, creates a performer and a studio, and runs
-`go test -count=1 ./internal/stash/...` against the result with
+`go test -count=1 ./internal/mirror/... ./internal/evidence/...
+./internal/reclaim/... ./internal/subs/...` against the result with
 `SFX_INT_STASH_SEEDED=1` — which makes those tests **assert** the fixtures
-rather than skip. A regression in the Stash client fails the commit that
-introduced it, not a release three weeks later.
+rather than skip. `internal/reclaim`'s share of that actually moves and
+deletes files in the fixture library, so the job mounts it writable and the
+test additionally requires `SFX_INT_STASH_WRITABLE=1`. A regression fails the
+commit that introduced it, not a release three weeks later.
 
 So the release checklist is short: the tag is on a commit whose CI is green.
 
@@ -67,11 +95,20 @@ fails there.
 
 ```sh
 SFX_INT_STASH_URL=http://your-stash:9999 \
-  go test -count=1 ./internal/stash/... -run Integration -v
+  go test -count=1 ./internal/mirror/... ./internal/evidence/... \
+    ./internal/subs/... -run Integration -v
 ```
 
-Read-only — the suite queries and never writes. Unset `SFX_INT_STASH_URL`
-skips all nine `TestIntegration*` functions.
+Those three are read-only: they query and never write. `internal/reclaim`'s
+suite is not, which is why it is not in the line above — it moves files into
+the quarantine directory and deletes them, and it refuses to run without
+`SFX_INT_STASH_WRITABLE=1` on top of the URL, so pointing a bare
+`SFX_INT_STASH_URL` at a real library can never trigger it. It also reads
+`SFX_INT_STASH_LIBRARY_DIR`, the host path it stats to confirm a quarantined
+file is physically gone rather than only gone from Stash's bookkeeping.
+
+Unset `SFX_INT_STASH_URL` and every `TestIntegration*` function skips, so
+`go test ./...` stays hermetic.
 
 `SFX_INT_STASH_SEEDED=1` is a second, separate switch, and it changes what a
 missing fixture means:
@@ -81,14 +118,39 @@ missing fixture means:
 | Nothing found | skipped | skipped | **failed** |
 
 Set it only when the library really is the harness fixture set — three scenes,
-one of them holding two files, one phash-duplicate pair at distance 0, one
-performer and one studio. Pointed at your own library it will report things
-that are not wrong with it. CI sets it; you generally should not.
+one of them holding two byte-identical files, one phash-duplicate pair at
+distance 0 sharing a fabricated stash_id, one performer and one studio.
+Pointed at your own library it will report things that are not wrong with it.
+CI sets it; you generally should not.
+
+`internal/reclaim`'s suite consumes those fixtures: it deletes files. Against
+a local container, regenerate the fixture library between runs — CI gets a
+fresh container each time and does not have to.
 
 It exists because a suite that skips when it finds nothing passes just as
 happily against an *empty* Stash, which is a CI job that cannot go red. The
 acceptance test for that is to point the tests at an empty Stash with the flag
 set and watch them fail.
+
+### Cove integration
+
+The Cove tests (`cove_*integration_test.go` in `internal/cli`) run against a
+throwaway Cove 1.8.0 that `dev/cove` boots in Docker, the way CI's
+`Cove integration` job does:
+
+```sh
+dev/cove/run-tests.sh                  # all four, each from a fresh reset
+dev/cove/run-tests.sh seeded commands  # or pick: seeded, reclaim, commands, fuzz
+COVE_PORT=5090 FUZZ_SEEDS=3 dev/cove/run-tests.sh fuzz
+```
+
+It needs Docker and python3. `reset.sh` wipes `dev/cove/_cove-data` and
+`dev/cove/media` and stages the fixture library; the clips are encoded once
+into `dev/cove/clips`. The rig listens on `127.0.0.1:5081` (`COVE_PORT`), and
+`commands` also starts a fake stash-box and a scrape page on the Docker
+network's gateway. Take it down with
+`docker compose -f dev/cove/docker-compose.yml down`; the data is root-owned,
+so `reset.sh` is what empties it.
 
 ### SSH / SFTP
 
