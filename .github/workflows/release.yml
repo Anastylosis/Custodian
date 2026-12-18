@@ -13,7 +13,6 @@ permissions:
   contents: read
 
 jobs:
-  # No docker: Custodian has no Dockerfile.
   release:
     uses: Anastylosis/.github/.github/workflows/go-release.yml@v1
     permissions:
@@ -41,6 +40,7 @@ jobs:
       # The category must already exist; renaming it on GitHub without
       # changing it here fails the API call after the binaries are built.
       discussion-category: Announcements
+      docker-image: ghcr.io/anastylosis/custodian
       install-instructions: |
         ### Homebrew (macOS and Linux)
 
@@ -79,3 +79,21 @@ jobs:
         ```sh
         go install github.com/Anastylosis/Custodian/cmd/custodian@${{ github.ref_name }}
         ```
+
+        Or run the Docker image:
+        ```sh
+        docker pull ghcr.io/anastylosis/custodian:{{version}}
+        ```
+
+  # Runs after the release is published, so no image lands on GHCR for a
+  # release that failed.
+  docker:
+    needs: release
+    uses: Anastylosis/.github/.github/workflows/docker-publish.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      mode: release

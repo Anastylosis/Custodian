@@ -26,7 +26,8 @@ sudo dpkg -i custodian_*_amd64.deb         # Debian / Ubuntu
 sudo rpm -i custodian_*_amd64.rpm          # Fedora / RHEL
 ```
 
-Or download a binary from
+Or run the Docker image, `ghcr.io/anastylosis/custodian`, with `/config` and
+`/data` mounted (see the README), download a binary from
 [Releases](https://github.com/Anastylosis/Custodian/releases), or build:
 
 ```sh

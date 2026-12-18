@@ -1,0 +1,25 @@
+# VCS / CI / editor
+.git
+.github
+.claude
+.gitignore
+.dockerignore
+
+# Docs and working notes (not needed in build)
+*.md
+docs/
+
+# Build artifacts and local state
+dist/
+/custodian
+/custodian.exe
+coverage.out
+*.sqlite
+*.sqlite-*
+dev/
+
+# User data, never baked into an image
+config.yaml
+*.db
+*.json
+*.csv

@@ -87,6 +87,23 @@ sudo rpm -i custodian-*.x86_64.rpm      # Fedora / RHEL
 [Releases](https://github.com/Anastylosis/Custodian/releases) (Linux, macOS
 and Windows, amd64 and arm64) and extract the `custodian` binary.
 
+**Docker**
+
+```sh
+docker run --rm -it \
+  -v ~/.config/custodian-docker:/config \
+  -v ~/.local/share/custodian-docker:/data \
+  -e STASH_API_KEY \
+  ghcr.io/anastylosis/custodian:latest doctor
+```
+
+The image keeps its config in `/config/custodian/config.yaml` and the ledger
+and backups in `/data/custodian/`; mount both so they outlive the container.
+Run `config init` the same way to write the first config. Custodian works
+through Stash's or Cove's API, so the library itself need not be mounted. Mount
+it only for `sidecars.access: local`, and map the server's paths to the
+container's with `sidecars.path_map`.
+
 **With Go** (1.25 or newer)
 
 ```sh

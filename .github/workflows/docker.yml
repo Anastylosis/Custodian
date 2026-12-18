@@ -1,0 +1,33 @@
+name: Docker (dev images)
+
+# Release images are built by the docker job in release.yml, after the release
+# itself is published. This publishes
+# development images only: tip-of-default-branch and per-commit `sha-<short>`,
+# plus PR-only sanity builds.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/docker.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    uses: Anastylosis/.github/.github/workflows/docker-publish.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      mode: dev
