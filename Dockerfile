@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # GO_VERSION mirrors the `go` directive in go.mod; CI checks the two agree.
-ARG GO_VERSION=1.26.0
+ARG GO_VERSION=1.26.12
 
 FROM golang:${GO_VERSION}-alpine AS builder
 

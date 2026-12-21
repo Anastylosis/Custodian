@@ -1,6 +1,6 @@
 module github.com/Anastylosis/Custodian
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/Anastylosis/cove-go v0.2.0
