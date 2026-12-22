@@ -27,6 +27,10 @@ jobs:
     with:
       binary-name: custodian
       main-package: ./cmd/custodian
+      # Race checking SQLite's translated C code made the tests six times slower.
+      # Keep the exemption to this one package: modernc.org/... reports races
+      # that are not there.
+      test-flags: '-race -count=1 -gcflags=modernc.org/sqlite/lib=-race=false'
       check-tidy: true
       check-homebrew-formula: true
       # The binary ships the Go version go.mod names, so a known vulnerability
