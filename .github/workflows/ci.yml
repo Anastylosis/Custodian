@@ -27,6 +27,11 @@ jobs:
     with:
       binary-name: custodian
       main-package: ./cmd/custodian
+      check-tidy: true
+      check-homebrew-formula: true
+      # The binary ships the Go version go.mod names, so a known vulnerability
+      # it can reach fails CI.
+      vulncheck-fail: true
       # Path building in internal/organize/template.go and the config dirs in
       # internal/config/paths.go branch on runtime.GOOS/filepath.Separator.
       platform-tests: true
