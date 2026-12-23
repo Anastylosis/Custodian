@@ -146,7 +146,7 @@ func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 		cleanup()
 		return nil, func() {}, err
 	}
-	ix := subs.NewIndex(scenes, vocab)
+	ix := subs.NewIndex(scenes, subs.IndexOptions{Vocab: vocab})
 	fmt.Fprintf(out, "indexed %d scenes, %d creator words\n\n", ix.Len(), vocab.Len())
 	return &captionsEnv{libFS: libFS, srcFS: srcFS, mp: mp, ix: ix, dir: dir}, cleanup, nil
 }
@@ -207,7 +207,7 @@ func captionsCollectAndMatch(ctx context.Context, cmd *cobra.Command, env *capti
 			attached++
 			continue
 		}
-		matches = append(matches, ix.Match(s, flagCaptionsCandidates))
+		matches = append(matches, ix.Match(s, subs.MatchOptions{Candidates: flagCaptionsCandidates}))
 	}
 	return matches, attached, nil
 }

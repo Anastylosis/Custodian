@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/Anastylosis/cove-go v0.2.0
 	github.com/Anastylosis/stash-go v0.11.0
-	github.com/Anastylosis/subtitlematch v0.3.0
+	github.com/Anastylosis/subtitlematch v0.4.0
 	github.com/pkg/sftp v1.13.13
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/crypto v0.59.0

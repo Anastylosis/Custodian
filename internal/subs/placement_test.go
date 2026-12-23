@@ -3,6 +3,7 @@ package subs
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 )
@@ -170,6 +171,40 @@ func TestBuildPlacementKeepsTheFullerOfTwoDuplicates(t *testing.T) {
 			// The loser is reported, never deleted.
 			if len(plan.Skipped) != 1 || plan.Skipped[0].SrcStash != "/mnt/loose/small.srt" {
 				t.Errorf("skipped = %+v, want the smaller file reported", plan.Skipped)
+			}
+		})
+	}
+}
+
+// Two different transcripts for one video: one of them belongs elsewhere, and
+// calling it a duplicate would hide that.
+func TestBuildPlacementTellsDifferentTranscriptsFromDuplicates(t *testing.T) {
+	sub := func(name string, verdict Verdict, minutes int) Match {
+		m := match("/mnt/loose/"+name+".srt", "en", 100, verdict, "1", "/stash/video/A/B.mkv")
+		m.Subtitle.Stem, m.Subtitle.Runtime = name, time.Duration(minutes)*time.Minute
+		return m
+	}
+	for _, tc := range []struct {
+		name          string
+		matches       []Match
+		includeLikely bool
+		moved         string
+		skipped       int
+	}{
+		{"two parts, both confirmed", []Match{sub("Harbor Part 1", Confirmed, 20), sub("Harbor Part 2", Confirmed, 20)}, false, "", 2},
+		{"two lengths, one confirmed", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Confirmed, 20)}, true, "Harbor", 1},
+		{"two likely ones", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Likely, 20)}, true, "", 2},
+		{"likely ones are not asked for", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Confirmed, 20)}, false, "Harbor", 1},
+		{"two copies and another", []Match{sub("Harbor", Confirmed, 20), sub("Harbor (1)", Confirmed, 20), sub("Harbor x", Likely, 12)}, true, "Harbor", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := BuildPlacement(tc.matches, mapper(t), tc.includeLikely)
+			moved := ""
+			for _, m := range plan.Moves {
+				moved += strings.TrimSuffix(strings.TrimPrefix(m.SrcStash, "/mnt/loose/"), ".srt")
+			}
+			if moved != tc.moved || len(plan.Skipped) != tc.skipped {
+				t.Errorf("moved %q, skipped %+v; want %q and %d skipped", moved, plan.Skipped, tc.moved, tc.skipped)
 			}
 		})
 	}

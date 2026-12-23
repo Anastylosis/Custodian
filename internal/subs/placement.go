@@ -5,6 +5,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
+	submatch "github.com/Anastylosis/subtitlematch"
 )
 
 // Placement is one subtitle about to be moved next to its matched video.
@@ -55,11 +56,15 @@ func (p Plan) PlannedMoves() []sidecar.PlannedMove {
 // Two subtitles resolving to the same destination is a real case — duplicate
 // downloads of one transcript. The larger file wins, on the grounds that a
 // fuller transcript is the more useful one; the other is reported, not deleted.
+//
+// Two different transcripts for one video are not that: at most one belongs to
+// it. The only confirmed one is placed. Without that all stay where they are.
 func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Plan {
 	var plan Plan
+	held := heldBack(matches, includeLikely)
 	claimed := map[string]int{} // dstStash -> index into plan.Moves
 
-	for _, m := range matches {
+	for i, m := range matches {
 		best := m.Best()
 		switch {
 		case best == nil:
@@ -75,6 +80,11 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 		if m.Subtitle.Lang == "" {
 			plan.Skipped = append(plan.Skipped, SkippedPlacement{
 				m.Subtitle.Path, "language could not be detected"})
+			continue
+		}
+
+		if why := held[i]; why != "" {
+			plan.Skipped = append(plan.Skipped, SkippedPlacement{m.Subtitle.Path, why})
 			continue
 		}
 
@@ -106,6 +116,48 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 		plan.Moves = append(plan.Moves, newPlacement(m, best, dstStash, mp))
 	}
 	return plan
+}
+
+// heldBack finds the matches, by position, that must not be placed because
+// different transcripts claim their video.
+func heldBack(matches []Match, includeLikely bool) map[int]string {
+	held := map[int]string{}
+	for _, c := range submatch.Conflicts(matches) {
+		var confirmed, likely []int
+		for _, i := range c.Matches {
+			if matches[i].Verdict == Confirmed {
+				confirmed = append(confirmed, i)
+			} else if includeLikely {
+				likely = append(likely, i)
+			}
+		}
+		if !c.Different || c.Lang == "" || len(confirmed)+len(likely) < 2 {
+			continue
+		}
+		if len(confirmed) > 0 {
+			for _, i := range likely {
+				held[i] = "a different transcript is the confirmed one for this video"
+			}
+			// The likely ones may have been all that differs.
+			if !different(matches, confirmed) {
+				continue
+			}
+			likely = confirmed
+		}
+		for _, i := range likely {
+			held[i] = "different transcripts claim this video"
+		}
+	}
+	return held
+}
+
+func different(matches []Match, at []int) bool {
+	some := make([]Match, len(at))
+	for i, m := range at {
+		some[i] = matches[m]
+	}
+	c := submatch.Conflicts(some)
+	return len(c) > 0 && c[0].Different
 }
 
 func newPlacement(m Match, best *Candidate, dstStash string, mp *pathmap.Mapper) Placement {

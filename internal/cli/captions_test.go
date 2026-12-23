@@ -102,7 +102,7 @@ func newCaptionsTestCmd() *cobra.Command {
 func TestCaptionsCollectAndMatch_NoSubtitlesFound(t *testing.T) {
 	flagCaptionsRecursive = true
 	m := vfs.NewMem()
-	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(nil, subs.NewVocab(nil)), dir: "/loose"}
+	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(nil, subs.IndexOptions{}), dir: "/loose"}
 	cfg := &config.Config{}
 
 	matches, attached, err := captionsCollectAndMatch(context.Background(), newCaptionsTestCmd(), env, cfg)
@@ -117,7 +117,7 @@ func TestCaptionsCollectAndMatch_NoSubtitlesFound(t *testing.T) {
 func TestCaptionsCollectAndMatch_AlreadyAttachedIsSkipped(t *testing.T) {
 	flagCaptionsRecursive = true
 	m := vfs.NewMem("/loose/clip.srt", "/loose/clip.mp4")
-	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(nil, subs.NewVocab(nil)), dir: "/loose"}
+	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(nil, subs.IndexOptions{}), dir: "/loose"}
 	cfg := &config.Config{}
 
 	matches, attached, err := captionsCollectAndMatch(context.Background(), newCaptionsTestCmd(), env, cfg)
@@ -134,7 +134,7 @@ func TestCaptionsCollectAndMatch_OrphanIsMatched(t *testing.T) {
 	flagCaptionsCandidates = 3
 	m := vfs.NewMem("/loose/orphan.srt")
 	scenes := []subs.SceneRef{{ID: "1", Path: "/lib/orphan.mp4", Stem: "orphan"}}
-	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(scenes, subs.NewVocab(nil)), dir: "/loose"}
+	env := &captionsEnv{srcFS: m, ix: subs.NewIndex(scenes, subs.IndexOptions{}), dir: "/loose"}
 	cfg := &config.Config{}
 
 	matches, attached, err := captionsCollectAndMatch(context.Background(), newCaptionsTestCmd(), env, cfg)

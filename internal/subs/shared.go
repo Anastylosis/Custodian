@@ -29,6 +29,10 @@ type (
 	Index = submatch.Index
 	// Vocab holds the token equivalences used when normalising titles.
 	Vocab = submatch.Vocab
+	// IndexOptions says more about a library.
+	IndexOptions = submatch.IndexOptions
+	// MatchOptions changes how one subtitle is matched.
+	MatchOptions = submatch.MatchOptions
 )
 
 // Verdict values. Ambiguous is the load-bearing one: it exists so a caller can

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	submatch "github.com/Anastylosis/subtitlematch"
 )
 
 // WriteJSON is the corpus-replay contract for subtitlematch's regression
@@ -35,7 +37,7 @@ func TestWriteJSONRoundTripsSceneAndSubtitleFields(t *testing.T) {
 			},
 			Score:   187.5,
 			Delta:   0,
-			Reasons: []string{"filename match", "date 2024-01-02"},
+			Reasons: []submatch.Reason{{Text: "filename match"}, {Text: "date 2024-01-02"}},
 		}},
 	}}
 
@@ -140,7 +142,7 @@ func TestPrintReportOrdersStrongestVerdictsFirst(t *testing.T) {
 			Candidates: []Candidate{{
 				Scene:   SceneRef{ID: "1", Path: "/stash/A.mp4", Duration: 90 * time.Minute},
 				Score:   200,
-				Reasons: []string{"filename match"},
+				Reasons: []submatch.Reason{{Text: "filename match"}},
 			}},
 		},
 	}

@@ -2,12 +2,14 @@ package subs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/vfs"
+	submatch "github.com/Anastylosis/subtitlematch"
 )
 
 // DefaultExtensions are the subtitle formats a folder scan collects.
@@ -80,20 +82,23 @@ func readInto(ctx context.Context, fs vfs.FS, p string, sub *Subtitle) error {
 	if err != nil {
 		return err
 	}
-	if d, ok := Runtime(rc); ok {
-		sub.Runtime = d
-	}
+	var unread error
+	sub.Runtime, err = Runtime(rc)
 	_ = rc.Close()
+	if err != nil && !errors.Is(err, submatch.ErrNoCues) {
+		unread = err // the language may still be found
+	}
 
 	rc, err = fs.Open(ctx, p)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rc.Close() }()
-	if lang, _, ok := DetectLanguage(rc); ok {
-		sub.Lang = lang
+	sub.Lang, _, err = DetectLanguage(rc)
+	if err != nil && !errors.Is(err, submatch.ErrUnknownLanguage) {
+		return err
 	}
-	return nil
+	return unread
 }
 
 // relDirs returns the folder names between the scan root and dir.

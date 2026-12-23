@@ -92,7 +92,7 @@ func PrintReport(w io.Writer, matches []Match, sum Summary, maxCandidates int) e
 				marker, c.Scene.ID, c.Score, HMS(c.Scene.Duration))
 			fmt.Fprintf(w, "        %s\n", c.Scene.Path)
 			if len(c.Reasons) > 0 {
-				fmt.Fprintf(w, "        why: %v\n", c.Reasons)
+				fmt.Fprintf(w, "        why: %v\n", c.Explain())
 			}
 		}
 	}
@@ -101,11 +101,8 @@ func PrintReport(w io.Writer, matches []Match, sum Summary, maxCandidates int) e
 
 // jsonMatch is the machine-readable shape written by --json.
 //
-// No subtitle-side date field: the vendored subtitlematch is v0.1.0, whose
-// Subtitle has no Date (that landed in v0.2.0 alongside the "date mismatch"
-// reason). Bumping the module is out of scope here; a scene-side date is
-// still carried on each jsonCandidate below, since SceneRef has always had
-// one.
+// No subtitle-side date field: Custodian knows no date for a loose file but the
+// one in its name, which the matcher reads itself.
 type jsonMatch struct {
 	Subtitle string          `json:"subtitle"`
 	Stem     string          `json:"stem"`
@@ -158,7 +155,7 @@ func WriteJSON(w io.Writer, matches []Match, sum Summary) error {
 				Performers: c.Scene.Performers,
 				Duration:   HMS(c.Scene.Duration),
 				DeltaSec:   int(c.Delta.Seconds()),
-				Reasons:    c.Reasons,
+				Reasons:    c.Explain(),
 			})
 		}
 		out.Matches = append(out.Matches, jm)
