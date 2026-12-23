@@ -1,6 +1,7 @@
 package subs
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
@@ -121,43 +122,60 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 // heldBack finds the matches, by position, that must not be placed because
 // different transcripts claim their video.
 func heldBack(matches []Match, includeLikely bool) map[int]string {
+	const (
+		unclear = "different transcripts claim this video"
+		beaten  = "a different transcript is the confirmed one for this video"
+	)
+	byScene := map[string][]int{}
+	for i, m := range matches {
+		if m.Best() != nil && (m.Verdict == Confirmed || m.Verdict == Likely && includeLikely) {
+			byScene[m.Best().Scene.ID] = append(byScene[m.Best().Scene.ID], i)
+		}
+	}
 	held := map[int]string{}
-	for _, c := range submatch.Conflicts(matches) {
+	for _, claims := range byScene {
 		var confirmed, likely []int
-		for _, i := range c.Matches {
+		for _, i := range claims {
 			if matches[i].Verdict == Confirmed {
 				confirmed = append(confirmed, i)
-			} else if includeLikely {
+			} else {
 				likely = append(likely, i)
 			}
 		}
-		if !c.Different || c.Lang == "" || len(confirmed)+len(likely) < 2 {
-			continue
+		if len(confirmed) == 0 {
+			confirmed, likely = likely, nil
 		}
-		if len(confirmed) > 0 {
-			for _, i := range likely {
-				held[i] = "a different transcript is the confirmed one for this video"
+		clash := different(matches, confirmed)
+		for _, i := range confirmed {
+			if clash {
+				held[i] = unclear
 			}
-			// The likely ones may have been all that differs.
-			if !different(matches, confirmed) {
-				continue
-			}
-			likely = confirmed
 		}
 		for _, i := range likely {
-			held[i] = "different transcripts claim this video"
+			switch {
+			case clash:
+				held[i] = unclear
+			case different(matches, append([]int{i}, confirmed...)):
+				held[i] = beaten
+			}
 		}
 	}
 	return held
 }
 
+// different reports that these matches of one video cannot all be right. In one
+// language their lengths count. Translations may end at different lines, but not
+// be of different parts.
 func different(matches []Match, at []int) bool {
-	some := make([]Match, len(at))
-	for i, m := range at {
-		some[i] = matches[m]
+	var same, across []Match
+	for _, i := range at {
+		m := matches[i]
+		same = append(same, m)
+		m.Subtitle.Lang, m.Subtitle.Runtime, m.Subtitle.VideoLength = "", 0, 0
+		across = append(across, m)
 	}
-	c := submatch.Conflicts(some)
-	return len(c) > 0 && c[0].Different
+	return slices.ContainsFunc(append(submatch.Conflicts(same), submatch.Conflicts(across)...),
+		func(c submatch.Conflict) bool { return c.Different })
 }
 
 func newPlacement(m Match, best *Candidate, dstStash string, mp *pathmap.Mapper) Placement {

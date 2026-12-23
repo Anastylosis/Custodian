@@ -184,6 +184,8 @@ func TestBuildPlacementTellsDifferentTranscriptsFromDuplicates(t *testing.T) {
 		m.Subtitle.Stem, m.Subtitle.Runtime = name, time.Duration(minutes)*time.Minute
 		return m
 	}
+	larger := func(m Match) Match { m.Subtitle.Size = 900; return m }
+	german := func(m Match) Match { m.Subtitle.Lang = "de"; return m }
 	for _, tc := range []struct {
 		name          string
 		matches       []Match
@@ -196,6 +198,9 @@ func TestBuildPlacementTellsDifferentTranscriptsFromDuplicates(t *testing.T) {
 		{"two likely ones", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Likely, 20)}, true, "", 2},
 		{"likely ones are not asked for", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Confirmed, 20)}, false, "Harbor", 1},
 		{"two copies and another", []Match{sub("Harbor", Confirmed, 20), sub("Harbor (1)", Confirmed, 20), sub("Harbor x", Likely, 12)}, true, "Harbor", 2},
+		{"a likely copy of the confirmed one", []Match{sub("Harbor", Confirmed, 20), larger(sub("Harbor (1)", Likely, 20)), sub("Harbor x", Likely, 12)}, true, "Harbor (1)", 2},
+		{"parts in two languages", []Match{sub("Harbor Part 1", Confirmed, 20), german(sub("Harbor Part 2", Confirmed, 20))}, false, "", 2},
+		{"translations of two lengths", []Match{sub("Harbor", Confirmed, 20), german(sub("Harbor", Confirmed, 16))}, false, "HarborHarbor", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := BuildPlacement(tc.matches, mapper(t), tc.includeLikely)
