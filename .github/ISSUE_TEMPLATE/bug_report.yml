@@ -1,0 +1,71 @@
+name: Bug report
+description: Something Custodian did, or did not do
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: >-
+        And what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Commands
+      description: >-
+        What you ran, in order.
+      placeholder: |
+        custodian sync
+        custodian scan
+        custodian plan
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: >-
+        Run it again with `-vv` and paste what it prints. `custodian doctor` helps too. Remove API keys, and names you would rather not share.
+      render: text
+
+  - type: dropdown
+    id: files
+    attributes:
+      label: Did it move, merge or remove something it should not have
+      options:
+        - No
+        - Yes, and undo put it back
+        - Yes, and it is not back
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: >-
+        `custodian --version`, and the version of your Stash or Cove.
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: System and install method
+      description: >-
+        Such as Debian 13 with the .deb, or Docker; and where the library is, if not on a local disk.
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: >-
+        The part of the config file that matters here, without keys.
+      render: yaml

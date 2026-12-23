@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/Anastylosis/Custodian/discussions
+    about: Ask here when it is not a bug or a concrete request.
+  - name: Security problem
+    url: https://github.com/Anastylosis/Custodian/security/advisories/new
+    about: Report it privately, not in an issue.
