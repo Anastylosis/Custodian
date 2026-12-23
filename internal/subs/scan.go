@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 	"github.com/Anastylosis/Custodian/internal/vfs"
 	submatch "github.com/Anastylosis/subtitlematch"
+	"golang.org/x/text/language"
 )
 
 // DefaultExtensions are the subtitle formats a folder scan collects.
@@ -147,11 +149,8 @@ func AlreadyAttached(ctx context.Context, fs vfs.FS, sub Subtitle, videoExts map
 	if err != nil {
 		return false, err
 	}
-	stem := sub.Stem
-	if base, lang, ok := splitLangSuffix(stem); ok {
-		_ = lang
-		stem = base
-	}
+	// Whole first: "Mr.Big.srt" is no Big language of "Mr".
+	stem, whole := attachedTo(sub.Stem), sub.Stem
 	for _, e := range entries {
 		if e.IsDir {
 			continue
@@ -160,32 +159,47 @@ func AlreadyAttached(ctx context.Context, fs vfs.FS, sub Subtitle, videoExts map
 		if !videoExts[ext] {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSuffix(e.Name, extOf(e.Name)), stem) {
+		if name := strings.TrimSuffix(e.Name, extOf(e.Name)); strings.EqualFold(name, stem) || strings.EqualFold(name, whole) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// knownLangs are the tags Stash reads from a caption filename.
-var knownLangs = map[string]bool{
-	"en": true, "es": true, "fr": true, "de": true, "it": true, "pt": true,
-	"ru": true, "ja": true, "jp": true, "zh": true, "cn": true, "ko": true,
-	"nl": true, "pl": true, "sv": true, "da": true, "fi": true, "no": true,
-	"tr": true, "ar": true, "cs": true, "hu": true, "el": true, "uk": true,
-	"ro": true, "sk": true, "bg": true, "he": true, "fa": true, "th": true, "id": true, "vi": true,
-	"eng": true, "spa": true, "jpn": true, "chi": true, "zho": true, "kor": true,
+// attachedTo is the stem of the video that a subtitle beside it belongs to.
+func attachedTo(stem string) string {
+	// Stash does not read <stem>.en.forced.srt, but someone named it so. First,
+	// because "sdh" is a language as well.
+	if base, lang := submatch.SplitLang(stem); lang != "" && flagRe.MatchString(stem[len(base):]) {
+		return base
+	}
+	base, _, _ := splitLangSuffix(stem)
+	return base
 }
 
-// splitLangSuffix separates a trailing language tag from a stem:
-// "clip_1080p.en" → ("clip_1080p", "en", true).
+var (
+	flagRe   = regexp.MustCompile(`(?i)\.(forced|sdh|cc|hi)(\.|$)`)
+	forcedRe = regexp.MustCompile(`(?i)[._ ([-]forced[)\]]?$`)
+)
+
+// isForced reports subtitles for the foreign lines only. The word stands at the end,
+// before or after the language: "The Forced March" is a title.
+func isForced(stem string) bool {
+	base, _ := submatch.SplitLang(stem)
+	return forcedRe.MatchString(stem) || forcedRe.MatchString(base) || forcedTailRe.MatchString(stem[len(base):])
+}
+
+var forcedTailRe = regexp.MustCompile(`(?i)[._ -]forced([._ -]|$)`)
+
+// splitLangSuffix separates a trailing language tag from a stem, by the rule Stash
+// has: "clip_1080p.en" → ("clip_1080p", "en", true).
 func splitLangSuffix(stem string) (string, string, bool) {
 	i := strings.LastIndex(stem, ".")
 	if i < 0 {
 		return stem, "", false
 	}
 	tag := strings.ToLower(stem[i+1:])
-	if !knownLangs[tag] {
+	if _, err := language.ParseBase(tag); err != nil {
 		return stem, "", false
 	}
 	return stem[:i], tag, true

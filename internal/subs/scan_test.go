@@ -242,3 +242,27 @@ func TestAlreadyAttachedFalseWhenNoVideoSharesTheStem(t *testing.T) {
 		t.Error("AlreadyAttached = true, want false — no matching video")
 	}
 }
+
+// What Stash attaches, and what someone put there on purpose.
+func TestAlreadyAttachedTags(t *testing.T) {
+	for stem, want := range map[string]bool{
+		"Ep01.fre": true, "Ep01.ger": true, "Ep01.nb": true, "Ep01.sk": true, "Ep01.en.forced": true, "Ep01.en.sdh": true,
+		// Stash reads neither: they have to be renamed.
+		"Ep01.pt-BR": false, "Ep01.jp": false,
+	} {
+		m := vfs.NewMem("/lib/Show/Ep01.mkv", "/lib/Show/"+stem+".srt")
+		got, err := AlreadyAttached(context.Background(), m, Subtitle{Path: "/lib/Show/" + stem + ".srt", Stem: stem}, DefaultVideoExtensions)
+		if err != nil || got != want {
+			t.Errorf("%s: (%v, %v), want %v", stem, got, err, want)
+		}
+	}
+}
+
+func TestAlreadyAttachedNameLikeALanguage(t *testing.T) {
+	for _, stem := range []string{"Mr.Big", "Dr.No", "The.Old.Man", "Movie.2019.DTS"} {
+		m := vfs.NewMem("/lib/"+stem+".mkv", "/lib/"+stem+".srt")
+		if ok, err := AlreadyAttached(context.Background(), m, Subtitle{Path: "/lib/" + stem + ".srt", Stem: stem}, DefaultVideoExtensions); !ok || err != nil {
+			t.Errorf("%s: %v, %v", stem, ok, err)
+		}
+	}
+}

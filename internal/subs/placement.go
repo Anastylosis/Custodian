@@ -84,6 +84,11 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 			continue
 		}
 
+		if why := unsureOfLanguage(m); why != "" {
+			plan.Skipped = append(plan.Skipped, SkippedPlacement{m.Subtitle.Path, why})
+			continue
+		}
+
 		if why := held[i]; why != "" {
 			plan.Skipped = append(plan.Skipped, SkippedPlacement{m.Subtitle.Path, why})
 			continue
@@ -103,13 +108,19 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 		key := strings.ToLower(dstStash)
 		if prev, taken := claimed[key]; taken {
 			// Duplicate transcripts of the same video: keep the fuller one.
-			if m.Subtitle.Size > sizeOf(matches, plan.Moves[prev].SrcStash) {
+			// A confirmed one is not given up for a likely one.
+			old := plan.Moves[prev]
+			better, why := m.Subtitle.Size > sizeOf(matches, old.SrcStash), "duplicate of a fuller transcript"
+			if m.Verdict != old.Verdict {
+				better, why = m.Verdict == Confirmed, "duplicate of a confirmed one"
+			}
+			if better {
 				plan.Skipped = append(plan.Skipped, SkippedPlacement{
-					plan.Moves[prev].SrcStash, "duplicate of a fuller transcript"})
+					plan.Moves[prev].SrcStash, why})
 				plan.Moves[prev] = newPlacement(m, best, dstStash, mp)
 			} else {
 				plan.Skipped = append(plan.Skipped, SkippedPlacement{
-					m.Subtitle.Path, "duplicate of a fuller transcript"})
+					m.Subtitle.Path, why})
 			}
 			continue
 		}
@@ -117,6 +128,29 @@ func BuildPlacement(matches []Match, mp *pathmap.Mapper, includeLikely bool) Pla
 		plan.Moves = append(plan.Moves, newPlacement(m, best, dstStash, mp))
 	}
 	return plan
+}
+
+// unsureOfLanguage says why a subtitle cannot take the one place its language has.
+func unsureOfLanguage(m Match) string {
+	sub := m.Subtitle
+	if isForced(sub.Stem) {
+		return "forced subtitles hold only some of the lines"
+	}
+	if _, tag := submatch.SplitLang(sub.Stem); tag != "" && tag != sub.Lang && !titled(m) {
+		return "its name says " + tag + ", its text " + sub.Lang
+	}
+	return ""
+}
+
+// titled reports that the tag is the end of the video's name as well: "Dr.No".
+func titled(m Match) bool {
+	best := m.Best()
+	if best == nil {
+		return false
+	}
+	base, _ := submatch.SplitLang(m.Subtitle.Stem)
+	end := m.Subtitle.Stem[len(base):]
+	return strings.HasSuffix(strings.ToLower(best.Scene.Stem), strings.ToLower(end))
 }
 
 // heldBack finds the matches, by position, that must not be placed because

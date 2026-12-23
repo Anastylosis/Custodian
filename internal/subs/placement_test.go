@@ -198,7 +198,7 @@ func TestBuildPlacementTellsDifferentTranscriptsFromDuplicates(t *testing.T) {
 		{"two likely ones", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Likely, 20)}, true, "", 2},
 		{"likely ones are not asked for", []Match{sub("Harbor x", Likely, 12), sub("Harbor", Confirmed, 20)}, false, "Harbor", 1},
 		{"two copies and another", []Match{sub("Harbor", Confirmed, 20), sub("Harbor (1)", Confirmed, 20), sub("Harbor x", Likely, 12)}, true, "Harbor", 2},
-		{"a likely copy of the confirmed one", []Match{sub("Harbor", Confirmed, 20), larger(sub("Harbor (1)", Likely, 20)), sub("Harbor x", Likely, 12)}, true, "Harbor (1)", 2},
+		{"a likely copy of the confirmed one", []Match{sub("Harbor", Confirmed, 20), larger(sub("Harbor (1)", Likely, 20)), sub("Harbor x", Likely, 12)}, true, "Harbor", 2},
 		{"parts in two languages", []Match{sub("Harbor Part 1", Confirmed, 20), german(sub("Harbor Part 2", Confirmed, 20))}, false, "", 2},
 		{"translations of two lengths", []Match{sub("Harbor", Confirmed, 20), german(sub("Harbor", Confirmed, 16))}, false, "HarborHarbor", 0},
 	} {
@@ -280,5 +280,36 @@ func TestTrimExtension(t *testing.T) {
 		if got := trimExtension(in); got != want {
 			t.Errorf("trimExtension(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestBuildPlacementLeavesUnsureLanguages(t *testing.T) {
+	for stem, moved := range map[string]bool{
+		"clip": true, "clip.en": true, "clip.eng": true, "clip.en.sdh": true,
+		"clip.en.forced": false, "clip.forced": false, "clip.fr": false,
+		"clip.forced.en": false, "clip (forced)": false, "The Forced March": true, "clip - Forced Landing": true,
+	} {
+		m := match("/mnt/loose/"+stem+".srt", "en", 100, Confirmed, "1", "/stash/video/A/B.mkv")
+		m.Subtitle.Stem = stem
+		if plan := BuildPlacement([]Match{m}, mapper(t), false); (len(plan.Moves) == 1) != moved {
+			t.Errorf("%s: moves %v, skipped %v", stem, plan.Moves, plan.Skipped)
+		}
+	}
+}
+
+func TestBuildPlacementTitleLikeALanguage(t *testing.T) {
+	m := match("/mnt/loose/Dr.no.srt", "en", 100, Confirmed, "1", "/stash/video/A/Dr.No.mkv")
+	m.Subtitle.Stem, m.Candidates[0].Scene.Stem = "Dr.no", "Dr.No"
+	if plan := BuildPlacement([]Match{m}, mapper(t), false); len(plan.Moves) != 1 {
+		t.Errorf("skipped %v", plan.Skipped)
+	}
+}
+
+func TestBuildPlacementSaysWhyTheConfirmedOneWins(t *testing.T) {
+	small := match("/mnt/loose/a.srt", "en", 100, Confirmed, "1", "/stash/video/A/B.mkv")
+	large := match("/mnt/loose/b.srt", "en", 900, Likely, "1", "/stash/video/A/B.mkv")
+	plan := BuildPlacement([]Match{large, small}, mapper(t), true)
+	if len(plan.Moves) != 1 || plan.Moves[0].SrcStash != "/mnt/loose/a.srt" || len(plan.Skipped) != 1 || plan.Skipped[0].Reason != "duplicate of a confirmed one" {
+		t.Errorf("moves %v, skipped %v", plan.Moves, plan.Skipped)
 	}
 }

@@ -1001,6 +1001,8 @@ detected from the subtitle's **own text**, not its filename. Script detection
 handles CJK, Hangul and Cyrillic; Latin-script languages are separated by
 function-word frequency. A subtitle whose language cannot be determined is
 left alone rather than guessed at — a wrong caption tag is worse than none.
+So is one whose own name says another language than its text, and a `forced`
+one, which holds only some of the lines and would take the full subtitle's place.
 
 Stash only reads `srt` and `vtt` captions. Other formats in
 `sidecars.extensions` are still moved so they travel with their video, but
