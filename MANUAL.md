@@ -23,7 +23,7 @@ If you only read one thing, read [Safety model](#safety-model).
 brew install anastylosis/tap/custodian     # macOS and Linux
 yay -S custodian                           # Arch (AUR)
 sudo dpkg -i custodian_*_amd64.deb         # Debian / Ubuntu
-sudo rpm -i custodian_*_amd64.rpm          # Fedora / RHEL
+sudo rpm -i custodian-*.x86_64.rpm          # Fedora / RHEL
 ```
 
 Or run the Docker image, `ghcr.io/anastylosis/custodian`, with `/config` and

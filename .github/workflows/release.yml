@@ -72,7 +72,7 @@ jobs:
         sudo dpkg -i custodian_*_amd64.deb
 
         # Fedora / RHEL
-        sudo rpm -i custodian_*_amd64.rpm
+        sudo rpm -i custodian-*.x86_64.rpm
         ```
 
         Or build from source:

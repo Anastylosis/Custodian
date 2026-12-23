@@ -15,8 +15,8 @@ git tag -a v0.4.0 -m "v0.4.0"
 git push origin v0.4.0
 ```
 
-The tag's annotation is rendered as a callout above the commit list — use it
-for what the commits cannot say on their own:
+The tag's annotation opens the release notes, its first line as the title, and
+the commits are folded away below it — use it for what the commits cannot say on their own:
 
 ```bash
 git tag -a v0.4.1 -m "fixes the union preview dropping stash_ids
