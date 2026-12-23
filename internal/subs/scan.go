@@ -173,6 +173,7 @@ var knownLangs = map[string]bool{
 	"ru": true, "ja": true, "jp": true, "zh": true, "cn": true, "ko": true,
 	"nl": true, "pl": true, "sv": true, "da": true, "fi": true, "no": true,
 	"tr": true, "ar": true, "cs": true, "hu": true, "el": true, "uk": true,
+	"ro": true, "sk": true, "bg": true, "he": true, "fa": true, "th": true, "id": true, "vi": true,
 	"eng": true, "spa": true, "jpn": true, "chi": true, "zho": true, "kor": true,
 }
 
