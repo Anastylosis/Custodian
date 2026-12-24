@@ -97,8 +97,40 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 		return enc.Encode(groups)
 	}
 
-	fmt.Fprint(out, formatPlan(groups, files, multi, histogram, total))
+	head, err := planUpFront(ctx, l, groups, cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(out, head+formatPlan(groups, files, multi, histogram, total))
 	return nil
+}
+
+// planUpFront is what `apply` will do besides quarantining, said before the
+// groups: the mistag tagging, and the stash_ids the planned unions drop.
+func planUpFront(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, cfg *config.Config) (string, error) {
+	mistags, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictMistag})
+	if err != nil {
+		return "", err
+	}
+	drops, err := reclaim.PlannedStashIDDrops(ctx, l, groups)
+	if err != nil {
+		return "", err
+	}
+	scenes := 0
+	for _, g := range mistags {
+		scenes += len(g.SceneIDs)
+	}
+	tag := reclaim.DefaultMistagTag
+	if cfg != nil && cfg.Quarantine.MistagTag != "" {
+		tag = cfg.Quarantine.MistagTag
+	}
+	var b strings.Builder
+	reclaim.WriteMistagTagging(&b, tag, len(mistags), scenes, false)
+	reclaim.WriteStashIDDrops(&b, drops, false)
+	if b.Len() == 0 {
+		return "", nil
+	}
+	return "apply will also:\n" + b.String() + "\n", nil
 }
 
 // choose runs keeper.Choose over every group, stores each choice, and fills

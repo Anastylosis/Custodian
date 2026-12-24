@@ -742,6 +742,7 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 	for _, c := range conflicts {
 		step.Conflicts = append(step.Conflicts,
 			fmt.Sprintf("%s: kept %s, dropped %s", c.Endpoint, c.Kept, c.Dropped))
+		step.Dropped = append(step.Dropped, StashIDDrop{Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
 	}
 	gr.Union = step
 

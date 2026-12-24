@@ -89,6 +89,8 @@ type UnionStep struct {
 	Scene     string
 	Fields    []string
 	Conflicts []string
+	// Dropped is Conflicts as data, for the report's opening lines.
+	Dropped []StashIDDrop
 	// Before and After are the keeper's values for exactly the fields in
 	// Fields, pre- and post-union — what the mutation log and the changes
 	// JSON both record, and what `custodian undo` restores.
@@ -231,6 +233,7 @@ func (r Report) String() string {
 	fmt.Fprintf(&b, "quarantine: %s\n", r.QuarantineDir)
 	fmt.Fprintf(&b, "tag:        %s\n", r.Tag)
 	writeBackup(&b, r.Backup, r.DryRun)
+	r.writeUpFront(&b)
 	b.WriteString("\n")
 
 	for _, g := range r.Groups {
@@ -290,6 +293,35 @@ func (r Report) String() string {
 		b.WriteString("mutation log is untouched. Re-run with --commit to act on this plan.\n")
 	}
 	return b.String()
+}
+
+// writeUpFront leads the report with what apply does besides quarantining:
+// the mistag tagging and the stash_ids the unions drop.
+func (r Report) writeUpFront(b *strings.Builder) {
+	groups, scenes := 0, 0
+	for _, m := range r.Mistags {
+		if m.Tagged {
+			groups++
+			scenes += len(m.SceneIDs)
+		}
+	}
+	WriteMistagTagging(b, r.MistagTag, groups, scenes, !r.DryRun)
+	WriteStashIDDrops(b, r.StashIDDrops(), !r.DryRun)
+}
+
+// StashIDDrops lists every stash_id the run's unions dropped, or would drop.
+func (r Report) StashIDDrops() []StashIDDrop {
+	var out []StashIDDrop
+	for _, g := range r.Groups {
+		if g.Union == nil {
+			continue
+		}
+		for _, d := range g.Union.Dropped {
+			d.Signature = g.Signature
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func mode(dryRun bool) string {

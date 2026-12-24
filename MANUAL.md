@@ -611,6 +611,23 @@ group 002fb8ae959b… (certain)
   reclaimable: 3.10 GiB
 ```
 
+Before the groups, `plan` says what `apply` will do besides quarantining,
+when there is any:
+
+```
+apply will also:
+mistag:     would add _custodian_mistag to 33 scenes in 16 groups — their metadata to review, no file moves
+stash_ids:  would drop 1, where a group joined two entries of one stash-box — a duplicate entry there, worth reporting upstream:
+  group 16a6ea6e8b6a… https://stash-box.example/graphql: keeps 0b1c…, drops 7d2e…
+```
+
+The `mistag` line counts every live `mistag` group, whatever `--verdict` is
+planned: `apply` tags them all. The `stash_ids` line lists the ids the planned
+unions drop: a scene holds one id per stash-box, so when a group joined two
+scenes carrying different ones (a `rejected` group the stash-box settled, or
+one you confirmed) the keeper keeps its own and the loser's is dropped. Both
+ids are shown so the duplicate entry can be reported to the stash-box.
+
 The last line before `reclaimable` names the rule that actually decided it, in
 its own terms — not a rule name and a shrug. On the reference library's 656
 certain groups: tier decided 302, bitrate 228, codec 12, size 1, location 19,
@@ -653,6 +670,11 @@ Acts on the plan. **Dry run by default.**
 
 Scenes in a `mistag` group are tagged `_custodian_mistag` instead, and nothing
 is moved: the fix there is metadata, not deletion.
+
+The report opens with those two side effects, before the first group: how
+many scenes in how many `mistag` groups get the tag, and every `stash_id` the
+unions drop, with the one kept beside it — the same lines `plan` leads with,
+from what Stash holds now.
 
 Nothing is deleted. The loser scene stays in Stash carrying its tag.
 
@@ -712,7 +734,7 @@ group 009feb303cf8… keeper 78859
   union:   would sceneUpdate scene 78859: tag_ids
   loser 50753 (174.55 MiB)
     tag:     would add
-    move:    /data/Lisa Ann/2014-04-19_Lisa.Ann-Afternoon.Tease_480p.mp4 → /data/_quarantine/…
+    move:    /data/Some Performer/2014-04-19_Some.Performer-Afternoon.Tease_480p.mp4 → /data/_quarantine/…
   reclaimable: 174.55 MiB
 
 would quarantine: 3 groups, 3.85 GiB reclaimable once pruned

@@ -453,6 +453,12 @@ func TestUnionCarriesWhatTheKeeperLacksAndReportsConflicts(t *testing.T) {
 	if len(u.Conflicts) != 1 || !strings.Contains(u.Conflicts[0], "dropped uuid-b") {
 		t.Errorf("conflicts = %v", u.Conflicts)
 	}
+	if d := rep.StashIDDrops(); len(d) != 1 || d[0] != (StashIDDrop{Signature: sig1, Endpoint: "https://sb", Kept: "uuid-a", Dropped: "uuid-b"}) {
+		t.Errorf("StashIDDrops = %+v", d)
+	}
+	if !strings.Contains(rep.String(), "stash_ids:  would drop 1") {
+		t.Errorf("report does not lead with the drop:\n%s", rep.String())
+	}
 }
 
 func TestUnionWithNothingToCarrySendsNoUpdate(t *testing.T) {

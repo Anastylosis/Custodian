@@ -426,3 +426,51 @@ func TestDecidingRuleSkipsExclusions(t *testing.T) {
 		t.Errorf("decidingRule = %q, want completeness", got)
 	}
 }
+
+// TestPlanUpFrontNamesTaggingAndStashIDDrops: before the groups, plan says
+// what apply will tag and which stash_id a union will drop.
+func TestPlanUpFrontNamesTaggingAndStashIDDrops(t *testing.T) {
+	l := newPlanTestLedger(t)
+	ctx := context.Background()
+	for _, id := range []string{"1", "2", "3", "4", "5"} {
+		insertSceneFile(t, l, id, "/data/"+id+".mp4", id+".mp4", 1000, 1920, 1080, 1, "hevc")
+	}
+	for _, link := range [][2]string{{"1", "entry-a"}, {"2", "entry-b"}} {
+		if _, err := l.DB().ExecContext(ctx, `INSERT INTO scene_stash_id(scene_id, endpoint, stash_id) VALUES(?, 'https://box.example/graphql', ?)`, link[0], link[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runID, err := l.BeginRun(ctx, "scan", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReplaceGroups(ctx, runID, []ledger.Group{
+		{Signature: "sig-dup", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictCertain},
+		{Signature: "sig-mis", SceneIDs: []string{"3", "4", "5"}, Verdict: ledger.VerdictMistag},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetChoice(ctx, "sig-dup", "1", []string{"2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictCertain})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := planUpFront(ctx, l, groups, &config.Config{})
+	if err != nil {
+		t.Fatalf("planUpFront: %v", err)
+	}
+	want := "apply will also:\n" +
+		"mistag:     would add _custodian_mistag to 3 scenes in 1 group — their metadata to review, no file moves\n" +
+		"stash_ids:  would drop 1, where a group joined two entries of one stash-box — a duplicate entry there, worth reporting upstream:\n" +
+		"  group sig-dup https://box.example/graphql: keeps entry-a, drops entry-b\n\n"
+	if got != want {
+		t.Errorf("planUpFront =\n%q\nwant\n%q", got, want)
+	}
+
+	if got, _ := planUpFront(ctx, newPlanTestLedger(t), nil, &config.Config{}); got != "" {
+		t.Errorf("with nothing to say: %q, want empty", got)
+	}
+}

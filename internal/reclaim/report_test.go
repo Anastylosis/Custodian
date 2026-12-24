@@ -313,3 +313,36 @@ func TestTagLookupFailureStopsTheGroupBeforeTheUnion(t *testing.T) {
 		t.Errorf("writes = %v, want the backup alone", got)
 	}
 }
+
+// TestReportLeadsWithTaggingAndStashIDDrops: what apply does besides
+// quarantining is said before the first group.
+func TestReportLeadsWithTaggingAndStashIDDrops(t *testing.T) {
+	rep := Report{
+		DryRun: true, QuarantineDir: "/data/_quarantine", Tag: "_custodian_quarantine", MistagTag: "_custodian_mistag",
+		Groups: []GroupReport{{
+			Signature: "0123456789abcdef", Keeper: "10",
+			Union: &UnionStep{Scene: "10", Conflicts: []string{"https://box.example: kept a, dropped b"},
+				Dropped: []StashIDDrop{{Endpoint: "https://box.example", Kept: "a", Dropped: "b"}}},
+		}},
+		Mistags: []MistagReport{
+			{Signature: "m1", SceneIDs: []string{"1", "2"}, Tagged: true},
+			{Signature: "m2", SceneIDs: []string{"3", "4", "5"}, Tagged: true},
+		},
+	}
+	out := rep.String()
+	head := out[:strings.Index(out, "\n\ngroup ")+1]
+	for _, want := range []string{
+		"mistag:     would add _custodian_mistag to 5 scenes in 2 groups — their metadata to review, no file moves\n",
+		"stash_ids:  would drop 1, where a group joined two entries of one stash-box",
+		"  group 0123456789ab… https://box.example: keeps a, drops b\n",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("report head =\n%s\nwant %q", head, want)
+		}
+	}
+
+	rep.DryRun = false
+	if out := rep.String(); !strings.Contains(out, "mistag:     added _custodian_mistag") || !strings.Contains(out, "stash_ids:  dropped 1") {
+		t.Errorf("committed report =\n%s\nwant past tense", out)
+	}
+}
