@@ -140,7 +140,26 @@ func (r UndoReport) Counts() (done, skipped, failed int) {
 // Summary is the one-line form recorded as the undo run's notes.
 func (r UndoReport) Summary() string {
 	done, skipped, failed := r.Counts()
-	return fmt.Sprintf("restored %d, skipped %d, failed %d", done, skipped, failed)
+	s := fmt.Sprintf("restored %d, skipped %d, failed %d", done, skipped, failed)
+	if sdone, sfailed := r.SidecarCounts(); sfailed > 0 {
+		s += fmt.Sprintf("; sidecars failed %d of %d", sfailed, sdone+sfailed)
+	}
+	return s
+}
+
+// SidecarCounts counts the subtitle moves of the undo: done and failed.
+func (r UndoReport) SidecarCounts() (done, failed int) {
+	for _, g := range r.Groups {
+		for _, l := range g.Losers {
+			sidecarTally(l.Sidecars, &done, &failed)
+		}
+	}
+	for _, g := range r.Multifiles {
+		for _, m := range g.Moved {
+			sidecarTally(m.Sidecars, &done, &failed)
+		}
+	}
+	return done, failed
 }
 
 // String renders the report as the plain text `custodian undo` prints.
@@ -164,6 +183,9 @@ func (r UndoReport) String() string {
 	fmt.Fprintf(&b, "%s: %d groups\n", verb, done)
 	fmt.Fprintf(&b, "skipped:  %d groups\n", skipped)
 	fmt.Fprintf(&b, "failed:   %d groups\n", failed)
+	if sdone, sfailed := r.SidecarCounts(); sfailed > 0 {
+		writeSidecarFailures(&b, sdone, sfailed, "in "+r.QuarantineDir+" — move them back beside their videos by hand, or undo again")
+	}
 	if r.DryRun {
 		b.WriteString("\nDRY RUN — nothing was sent to Stash, nothing moved on disk, and the\n")
 		b.WriteString("mutation log is untouched. Re-run with --commit to act on this plan.\n")
@@ -189,15 +211,7 @@ func writeUndoGroup(b *strings.Builder, g UndoGroupReport, dryRun bool) {
 			fmt.Fprintf(b, "    move:    %s → %s\n", l.From, l.To)
 		}
 		for _, s := range l.Sidecars {
-			note := s.Note
-			if note == "" && !s.Done {
-				note = "planned"
-			}
-			if note == "" {
-				fmt.Fprintf(b, "    sidecar: %s → %s\n", s.From, s.To)
-				continue
-			}
-			fmt.Fprintf(b, "    sidecar: %s → %s (%s)\n", s.From, s.To, note)
+			fmt.Fprintf(b, "    %s\n", sidecarLine(s))
 		}
 		for _, n := range l.Notes {
 			fmt.Fprintf(b, "    note:    %s\n", n)
@@ -235,15 +249,7 @@ func writeMultifileUndo(b *strings.Builder, g MultifileUndoReport, dryRun bool) 
 			fmt.Fprintf(b, "    move:    %s → %s\n", m.From, m.To)
 		}
 		for _, s := range m.Sidecars {
-			note := s.Note
-			if note == "" && !s.Done {
-				note = "planned"
-			}
-			fmt.Fprintf(b, "    sidecar: %s → %s", s.From, s.To)
-			if note != "" {
-				fmt.Fprintf(b, " (%s)", note)
-			}
-			b.WriteString("\n")
+			fmt.Fprintf(b, "    %s\n", sidecarLine(s))
 		}
 		for _, n := range m.Notes {
 			fmt.Fprintf(b, "    note:    %s\n", n)
@@ -664,7 +670,9 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 
 	// Where the file goes is settled before the first write, the tag included:
 	// a restore that has to be refused leaves the loser exactly as it was.
-	target, move := "", false
+	// home: the file is out of quarantine already, so only subtitles left
+	// there by it have still to follow.
+	target, move, home := "", false, false
 	if len(moves) > 0 {
 		origin, ok := u.originFor(moves, pf.Path)
 		switch {
@@ -675,10 +683,12 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			return lr
 		case pf.Path == origin:
 			lr.Notes = append(lr.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", origin))
+			home = true
 		case u.neverMoved(pf.Path, moves):
 			lr.Notes = append(lr.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", pf.Path))
 		case u.renamedOutside(pf.Path, origin):
 			lr.Notes = append(lr.Notes, renamedOutsideNote(pf.Path, origin, u.opts.QuarantineDir))
+			home = true
 		default:
 			target, move = origin, true
 		}
@@ -710,6 +720,8 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", planErr))
 			return lr
 		}
+		planned = append(planned, u.strayedSidecars(ctx, pf.Path, target, moves, planned, &lr.Notes)...)
+		u.noteAlreadyHome(ctx, target, &lr.Notes)
 	}
 
 	// The tag comes off first, and the file goes nowhere until it has. Moved
@@ -722,6 +734,9 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			return lr
 		}
 		lr.Untagged = true
+	}
+	if home {
+		lr.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, pf.Path, pf.Path, moves, nil, &lr.Notes))
 	}
 	if !move {
 		return lr
@@ -752,6 +767,56 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 
 	lr.Sidecars = u.resolveSidecars(ctx, planned)
 	return lr
+}
+
+// strayedSidecars plans the subtitles that belong with a loser but are not
+// beside its file as it sits now: still where apply's move left the video in
+// quarantine, after the video was moved on from there (by hand, or within
+// quarantine). Nothing is taken from a place another video now occupies, and
+// a subtitle already planned is not planned twice.
+func (u *undoer) strayedSidecars(ctx context.Context, at, dst string, moves []ledger.Mutation, planned []sidecar.PlannedMove, notes *[]string) []sidecar.PlannedMove {
+	if u.opts.Sidecars == nil || len(moves) == 0 {
+		return nil
+	}
+	left := moves[len(moves)-1].To
+	if left == "" || left == at || !insideDir(left, u.opts.QuarantineDir) {
+		return nil
+	}
+	state, err := u.opts.Sidecars.Find(ctx, left, 0)
+	if err == nil && state != sidecar.FileAbsent {
+		return nil // another video sits there now, and those subtitles are its own
+	}
+	var found []sidecar.PlannedMove
+	if err == nil {
+		found, err = u.opts.Sidecars.PlanLeftBehind(ctx, left, dst)
+	}
+	if err != nil {
+		*notes = append(*notes, fmt.Sprintf("could not look for subtitles left at %s: %v", left, err))
+		return nil
+	}
+	var out []sidecar.PlannedMove
+	for _, m := range found {
+		if !slices.ContainsFunc(planned, func(p sidecar.PlannedMove) bool { return p.SrcStash == m.SrcStash }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// noteAlreadyHome names the subtitles already beside where the video goes
+// back: a move into quarantine that failed, or one brought back by hand.
+// They stay where they are.
+func (u *undoer) noteAlreadyHome(ctx context.Context, target string, notes *[]string) {
+	if u.opts.Sidecars == nil {
+		return
+	}
+	there, err := u.opts.Sidecars.PlanLeftBehind(ctx, target, target)
+	if err != nil {
+		return
+	}
+	for _, m := range there {
+		*notes = append(*notes, fmt.Sprintf("subtitle %s is already beside where the video goes back — left there", m.SrcStash))
+	}
 }
 
 // renamedOutside: the file is out of quarantine already, under another name
@@ -859,7 +924,7 @@ func (u *undoer) resolveSidecars(ctx context.Context, planned []sidecar.PlannedM
 		outcome[s.Move.SrcStash] = SidecarMove{From: s.Move.SrcStash, To: s.Move.DstStash, Note: s.Reason}
 	}
 	for _, f := range res.Failed {
-		outcome[f.Move.SrcStash] = SidecarMove{From: f.Move.SrcStash, To: f.Move.DstStash, Note: f.Err.Error()}
+		outcome[f.Move.SrcStash] = SidecarMove{From: f.Move.SrcStash, To: f.Move.DstStash, Note: f.Err.Error(), Failed: true}
 	}
 
 	for i, m := range out {
@@ -1013,12 +1078,14 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 		return mv
 	case f.Path == target:
 		mv.Notes = append(mv.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", target))
+		mv.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, f.Path, f.Path, moves, nil, &mv.Notes))
 		return mv
 	case u.neverMoved(f.Path, moves):
 		mv.Notes = append(mv.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", f.Path))
 		return mv
 	case u.renamedOutside(f.Path, target):
 		mv.Notes = append(mv.Notes, renamedOutsideNote(f.Path, target, u.opts.QuarantineDir))
+		mv.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, f.Path, f.Path, moves, nil, &mv.Notes))
 		return mv
 	}
 	if why := u.cannotReturn(ctx, f.Path, target); why != "" {
@@ -1044,6 +1111,8 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 		mv.Errs = append(mv.Errs, fmt.Sprintf("left in quarantine: %v", planErr))
 		return mv
 	}
+	planned = append(planned, u.strayedSidecars(ctx, f.Path, target, moves, planned, &mv.Notes)...)
+	u.noteAlreadyHome(ctx, target, &mv.Notes)
 	if planErr != nil {
 		mv.Notes = append(mv.Notes, fmt.Sprintf("could not inspect sidecars: %v", planErr))
 	}

@@ -671,6 +671,15 @@ Acts on the plan. **Dry run by default.**
 Scenes in a `mistag` group are tagged `_custodian_mistag` instead, and nothing
 is moved: the fix there is metadata, not deletion.
 
+A subtitle move that fails — the quarantine folder not writable by the
+account custodian reaches the library with, say — does not stop the group:
+the video has moved already. The line is marked `FAILED` with the error, and
+the totals end with a `SIDECARS FAILED: N of M` line, also kept in the run's
+notes in `custodian log`. The subtitles are then still beside where the
+videos were; `undo` finds them there, or in quarantine if you move them
+after the videos yourself. Folder ownership and permissions are the
+server's to get right, not custodian's.
+
 The report opens with those two side effects, before the first group: how
 many scenes in how many `mistag` groups get the tag, and every `stash_id` the
 unions drop, with the one kept beside it — the same lines `plan` leads with,
@@ -873,6 +882,15 @@ A loser whose tag will not come off is left in quarantine, exactly as `apply`
 left it, rather than moved home still marked for deletion. While any loser of
 a group could not be restored the keeper keeps what the union gave it and the
 group stays `quarantined`; fix the cause and run the same `undo` again.
+
+Subtitles are looked for in both places, not taken from the log: whatever
+sits beside the video in quarantine goes back with it, including one you
+moved there by hand after `apply` failed to; one beside where the video goes
+back (a move into quarantine that failed) is left where it is and named in
+the report. A video already back home — moved by hand — still gets the
+subtitles it left in quarantine, unless another video now sits where it was
+there: those subtitles are that video's. A subtitle move that fails is marked
+`FAILED` on its line and counted under the report's totals.
 
 `undo` works from the rows the log actually holds, so a group `apply` stopped
 part-way through is reversed as far as it was done: a loser `apply` never

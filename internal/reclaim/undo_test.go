@@ -2,7 +2,9 @@ package reclaim
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -460,4 +462,161 @@ func TestUndoLeavesTheLoserInQuarantineWhenTheTagWillNotComeOff(t *testing.T) {
 	if err != nil || !rep.Groups[0].Done {
 		t.Fatalf("second Undo: %v, group = %+v", err, rep.Groups[0])
 	}
+}
+
+// TestFailedSidecarsAreCountedLoudly: a run where every subtitle move failed
+// says so under its counts, not only on each line.
+func TestFailedSidecarsAreCountedLoudly(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/worse.mp4", 2<<30),
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	mem := vfs.NewMem("/data/tmp/worse.mp4", "/data/tmp/worse.en.srt", "/data/tmp/worse.es.srt")
+	mem.FailRename["/data/tmp/worse.en.srt"] = errors.New("permission denied")
+	mem.FailRename["/data/tmp/worse.es.srt"] = errors.New("permission denied")
+
+	rep, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: memMover(t, mem)})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if done, failed := rep.SidecarCounts(); done != 0 || failed != 2 {
+		t.Fatalf("SidecarCounts = %d done, %d failed; want 0, 2", done, failed)
+	}
+	out := rep.String()
+	for _, want := range []string{
+		"(FAILED: permission denied)",
+		"SIDECARS FAILED: 2 of 2 subtitle moves",
+		"`custodian undo` looks for a subtitle in both places",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report =\n%s\nwant %q", out, want)
+		}
+	}
+	if !strings.Contains(rep.Summary(), "sidecars failed 2 of 2") {
+		t.Errorf("Summary = %q", rep.Summary())
+	}
+}
+
+// TestUndoLeavesASidecarThatNeverLeftAndBringsBackOneMovedByHand: apply's
+// subtitle move failed for one (it stayed beside the original) and the other
+// was moved into quarantine by hand; undo restores the video to both.
+func TestUndoLeavesASidecarThatNeverLeftAndBringsBackOneMovedByHand(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/worse.mp4", 2<<30),
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	mem := vfs.NewMem("/data/tmp/worse.mp4", "/data/tmp/worse.en.srt", "/data/tmp/worse.es.srt")
+	mem.FailRename["/data/tmp/worse.en.srt"] = errors.New("permission denied")
+	mem.FailRename["/data/tmp/worse.es.srt"] = errors.New("permission denied")
+	mover := memMover(t, mem)
+	if _, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: mover}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	delete(mem.FailRename, "/data/tmp/worse.en.srt")
+	delete(mem.FailRename, "/data/tmp/worse.es.srt")
+	delete(mem.Files, "/data/tmp/worse.mp4")
+	mem.Files["/data/_quarantine/worse.mp4"] = true
+	delete(mem.Files, "/data/tmp/worse.es.srt") // moved by hand
+	mem.Files["/data/_quarantine/worse.es.srt"] = true
+
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true, Sidecars: mover})
+	if err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	lr := rep.Groups[0].Losers[0]
+	if len(lr.Sidecars) != 1 || !lr.Sidecars[0].Done || lr.Sidecars[0].To != "/data/tmp/worse.es.srt" {
+		t.Fatalf("sidecars = %+v, want the hand-moved one brought back", lr.Sidecars)
+	}
+	if !containsSubstring(lr.Notes, "/data/tmp/worse.en.srt is already beside where the video goes back") {
+		t.Errorf("notes = %v, want the one left behind named", lr.Notes)
+	}
+	if !mem.Files["/data/tmp/worse.en.srt"] || !mem.Files["/data/tmp/worse.es.srt"] {
+		t.Errorf("library = %s", mem)
+	}
+}
+
+// TestUndoBringsSubtitlesOutOfQuarantineToAVideoAlreadyHome: the video was
+// moved back by hand, its subtitle was not; undo takes the subtitle home too.
+func TestUndoBringsSubtitlesOutOfQuarantineToAVideoAlreadyHome(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/worse.mp4", 2<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	mem := vfs.NewMem("/data/tmp/worse.mp4", "/data/tmp/worse.en.srt")
+	mover := memMover(t, mem)
+	if _, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: mover}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	// Back by hand, in Stash and on disk; the subtitle stayed in quarantine.
+	setPrimaryPath(f, "11", "/data/tmp/worse.mp4")
+	if !mem.Files["/data/_quarantine/worse.en.srt"] {
+		t.Fatalf("apply did not quarantine the subtitle: %s", mem)
+	}
+
+	dry, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Sidecars: mover})
+	if err != nil {
+		t.Fatalf("Undo (dry run): %v", err)
+	}
+	if side := dry.Groups[0].Losers[0].Sidecars; len(side) != 1 || side[0].Done {
+		t.Fatalf("dry-run sidecars = %+v, want one planned", side)
+	}
+
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true, Sidecars: mover})
+	if err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	side := rep.Groups[0].Losers[0].Sidecars
+	if len(side) != 1 || !side[0].Done || side[0].From != "/data/_quarantine/worse.en.srt" || side[0].To != "/data/tmp/worse.en.srt" {
+		t.Fatalf("sidecars = %+v, want the subtitle brought home", side)
+	}
+}
+
+// TestUndoTakesNoSubtitleFromAnotherVideosPlace: if another video now sits
+// where apply left the loser in quarantine, the subtitles there are its own.
+func TestUndoTakesNoSubtitleFromAnotherVideosPlace(t *testing.T) {
+	scenes := []stash.Scene{
+		scene("10", "/data/keep/best.mp4", 4<<30),
+		scene("11", "/data/tmp/worse.mp4", 2<<30),
+	}
+	f, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedGroups(t, l, planned{sig1, "10", scenes})
+	mem := vfs.NewMem("/data/tmp/worse.mp4")
+	mover := memMover(t, mem)
+	if _, err := Apply(t.Context(), c, l, Options{Commit: true, BackupDir: t.TempDir(), Sidecars: mover}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	setPrimaryPath(f, "11", "/data/tmp/worse.mp4")
+	mem.Files["/data/_quarantine/worse.mp4"] = true
+	mem.Files["/data/_quarantine/worse.en.srt"] = true
+
+	rep, err := Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true, Sidecars: mover})
+	if err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	if side := rep.Groups[0].Losers[0].Sidecars; len(side) != 0 {
+		t.Fatalf("sidecars = %+v, want none taken", side)
+	}
+	if !mem.Files["/data/_quarantine/worse.en.srt"] {
+		t.Errorf("the other video's subtitle moved")
+	}
+}
+
+// setPrimaryPath moves a scene's primary file in the fake Stash, the way a
+// move made by hand and synced shows there.
+func setPrimaryPath(f *fakeStash, sceneID, p string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sc := f.scenes[sceneID]
+	sc.Files[0].Path, sc.Files[0].Basename = p, path.Base(p)
+	f.scenes[sceneID] = sc
 }

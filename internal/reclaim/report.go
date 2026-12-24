@@ -121,6 +121,62 @@ type SidecarMove struct {
 	To   string
 	Done bool
 	Note string
+	// Failed: the move was tried and errored (Note says why), as opposed to
+	// skipped on purpose.
+	Failed bool
+}
+
+// sidecarLine renders one sidecar move: planned, done, skipped with its
+// reason, or FAILED with its error.
+func sidecarLine(s SidecarMove) string {
+	line := fmt.Sprintf("sidecar: %s → %s", s.From, s.To)
+	switch {
+	case s.Failed:
+		return line + " (FAILED: " + s.Note + ")"
+	case s.Note != "":
+		return line + " (" + s.Note + ")"
+	case !s.Done:
+		return line + " (planned)"
+	}
+	return line
+}
+
+// sidecarTally counts moves done and failed.
+func sidecarTally(moves []SidecarMove, done, failed *int) {
+	for _, s := range moves {
+		switch {
+		case s.Failed:
+			*failed++
+		case s.Done:
+			*done++
+		}
+	}
+}
+
+// SidecarCounts counts the subtitle moves of the run: done and failed.
+func (r Report) SidecarCounts() (done, failed int) {
+	for _, g := range r.Groups {
+		for _, l := range g.Losers {
+			sidecarTally(l.Sidecars, &done, &failed)
+		}
+	}
+	for _, g := range r.Multifiles {
+		for _, m := range g.Moved {
+			sidecarTally(m.Sidecars, &done, &failed)
+		}
+	}
+	return done, failed
+}
+
+// writeSidecarFailures is the loud line under a run's counts when subtitle
+// moves failed: the video went, its subtitles stayed.
+func writeSidecarFailures(b *strings.Builder, done, failed int, where string) {
+	if failed == 0 {
+		return
+	}
+	fmt.Fprintf(b, "SIDECARS FAILED: %d of %d subtitle moves (each marked FAILED above).\n", failed, done+failed)
+	fmt.Fprintf(b, "  Their videos moved; the subtitles are still %s.\n", where)
+	b.WriteString("  `custodian undo` looks for a subtitle in both places.\n")
 }
 
 // MultifileReport is one multifile group's outcome (REBUILD.md's Phase 5b):
@@ -223,6 +279,9 @@ func (r Report) Summary() string {
 		tagged, mistagFailed := r.MistagCounts()
 		s += fmt.Sprintf("; mistagged %d groups, failed %d", tagged, mistagFailed)
 	}
+	if done, failed := r.SidecarCounts(); failed > 0 {
+		s += fmt.Sprintf("; sidecars failed %d of %d", failed, done+failed)
+	}
 	return s
 }
 
@@ -248,6 +307,9 @@ func (r Report) String() string {
 	fmt.Fprintf(&b, "%s: %d groups, %s reclaimable once pruned\n", verb, done, confirm.HumanBytes(bytes))
 	fmt.Fprintf(&b, "skipped:    %d groups\n", skipped)
 	fmt.Fprintf(&b, "failed:     %d groups\n", failed)
+	if sdone, sfailed := r.SidecarCounts(); sfailed > 0 {
+		writeSidecarFailures(&b, sdone, sfailed, "beside where they were, not in "+r.QuarantineDir+" — move them there by hand, or leave them for undo")
+	}
 
 	if len(r.Multifiles) > 0 {
 		b.WriteString("\nmultifile:\n")
@@ -388,15 +450,7 @@ func writeLoser(b *strings.Builder, l LoserReport, dryRun bool) {
 	fmt.Fprintf(b, "    tag:     %s\n", verb(dryRun, "added", "would add"))
 	fmt.Fprintf(b, "    move:    %s → %s\n", l.From, l.To)
 	for _, s := range l.Sidecars {
-		note := s.Note
-		if note == "" && !s.Done {
-			note = "planned"
-		}
-		fmt.Fprintf(b, "    sidecar: %s → %s", s.From, s.To)
-		if note != "" {
-			fmt.Fprintf(b, " (%s)", note)
-		}
-		b.WriteString("\n")
+		fmt.Fprintf(b, "    %s\n", sidecarLine(s))
 	}
 	for _, n := range l.Notes {
 		fmt.Fprintf(b, "    note:    %s\n", n)
@@ -418,15 +472,7 @@ func writeMultifile(b *strings.Builder, g MultifileReport, dryRun bool) {
 	for _, m := range g.Moved {
 		fmt.Fprintf(b, "  move:    %s (%s) → %s\n", m.From, confirm.HumanBytes(m.Bytes), m.To)
 		for _, s := range m.Sidecars {
-			note := s.Note
-			if note == "" && !s.Done {
-				note = "planned"
-			}
-			fmt.Fprintf(b, "    sidecar: %s → %s", s.From, s.To)
-			if note != "" {
-				fmt.Fprintf(b, " (%s)", note)
-			}
-			b.WriteString("\n")
+			fmt.Fprintf(b, "    %s\n", sidecarLine(s))
 		}
 		for _, n := range m.Notes {
 			fmt.Fprintf(b, "    note:    %s\n", n)

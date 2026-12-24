@@ -999,7 +999,7 @@ func (a *applier) resolveSidecars(ctx context.Context, planned []sidecar.Planned
 		outcome[s.Move.SrcStash] = SidecarMove{From: s.Move.SrcStash, To: s.Move.DstStash, Note: s.Reason}
 	}
 	for _, f := range res.Failed {
-		outcome[f.Move.SrcStash] = SidecarMove{From: f.Move.SrcStash, To: f.Move.DstStash, Note: f.Err.Error()}
+		outcome[f.Move.SrcStash] = SidecarMove{From: f.Move.SrcStash, To: f.Move.DstStash, Note: f.Err.Error(), Failed: true}
 	}
 
 	for i, m := range out {
