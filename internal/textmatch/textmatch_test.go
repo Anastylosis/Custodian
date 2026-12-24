@@ -189,3 +189,79 @@ func TestCollisionSpreadValue(t *testing.T) {
 		t.Errorf("CollisionSpread = %v, want 120 (PITFALLS.md: caught 6 bad date corrections out of 73 candidates)", CollisionSpread)
 	}
 }
+
+// TestKeyStoreRetitles: the renames a store forces on a title it relists, and
+// the noise it adds, fold to the original's key.
+func TestKeyStoreRetitles(t *testing.T) {
+	cases := []struct{ a, b string }{
+		{"Mom Knows Best", "Step-Mom Knows Best"},
+		{"Mom Knows Best", "stepMom Knows Best"},
+		{"Mom Knows Best", "StepMom Knows Best"},
+		{"Mom Knows Best", "Step Mom Knows Best"},
+		{"Mommy's Little Helper", "Step-Mommy's Little Helper"},
+		{"Mommy's Little Helper", "StepMommys Little Helper"},
+		{"Don't Tell Dad", "Don’t Tell Dad"},
+		{"Don't Tell Dad", "Donʼt Tell Dad"},
+		{"Don't Tell Dad", "Don`t Tell Dad"},
+		{"Don't Tell Dad", "Don´t Tell Dad"},
+		{"Lakeside Weekend", "Lakeside Weekend [2160p]"},
+		{"Lakeside Weekend", "Lakeside Weekend [4549918]"},
+		{"Lakeside Weekend", "Lakeside Weekend (4549918) [1080p]"},
+		{"Lakeside Weekend", "Lakeside Weekend 1440p"},
+	}
+	for _, c := range cases {
+		if Key(c.a) != Key(c.b) {
+			t.Errorf("Key(%q)=%q, Key(%q)=%q, want equal", c.a, Key(c.a), c.b, Key(c.b))
+		}
+	}
+}
+
+// TestKeyStoreRetitlesKeepUnrelatedApart: what the retitle rules must not
+// fold together.
+func TestKeyStoreRetitlesKeepUnrelatedApart(t *testing.T) {
+	cases := []struct{ a, b string }{
+		{"Mom Knows Best", "Mommy Knows Best"},           // a different word, not a retitle
+		{"Mom Knows Best", "Mother Knows Best"},          // ditto
+		{"Steps To Heaven", "To Heaven"},                 // "step" not before a kin word
+		{"Lakeside Weekend [2]", "Lakeside Weekend [3]"}, // a part number stays
+		{"Lakeside Weekend [2019]", "Lakeside Weekend [2021]"},
+		{"Lakeside Weekend 4549918", "Lakeside Weekend"}, // only a bracketed id goes
+		{"Lip Gloss - Black", "Lip Gloss - White"},
+		{"Ep 1", "Ep 2"},
+	}
+	for _, c := range cases {
+		if Key(c.a) == Key(c.b) {
+			t.Errorf("Key(%q) = Key(%q) = %q, want different", c.a, c.b, Key(c.a))
+		}
+	}
+}
+
+func TestStripNamePrefix(t *testing.T) {
+	names := []string{"Jane Eyre", "Rochester Studio"}
+	cases := []struct {
+		in, want string
+	}{
+		{"Jane Eyre - Lakeside Weekend", "Lakeside Weekend"},
+		{"jane eyre – Lakeside Weekend", "Lakeside Weekend"},
+		{"Jane Eyre: Lakeside Weekend", "Lakeside Weekend"},
+		{"Rochester Studio | Lakeside Weekend", "Lakeside Weekend"},
+		{"Jane Eyre's Lakeside Weekend", "Jane Eyre's Lakeside Weekend"}, // no separator
+		{"Jane Eyre Is Yours", "Jane Eyre Is Yours"},
+		{"Lip Gloss - Black", "Lip Gloss - Black"},                                 // not a name
+		{"Part 1 - Jane Eyre", "Part 1 - Jane Eyre"},                               // the name is not the prefix
+		{"Blanche Ingram - Lakeside Weekend", "Blanche Ingram - Lakeside Weekend"}, // another name
+		{"Jane Eyre - 4K", "Jane Eyre - 4K"},                                       // nothing left after it
+		{"Jane-Eyre-Lakeside", "Jane-Eyre-Lakeside"},
+	}
+	for _, c := range cases {
+		if got := StripNamePrefix(c.in, names...); got != c.want {
+			t.Errorf("StripNamePrefix(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := StripNamePrefix("Jane Eyre - Lakeside Weekend"); got != "Jane Eyre - Lakeside Weekend" {
+		t.Errorf("with no names: %q, want the title unchanged", got)
+	}
+	if KeyWithout("Jane Eyre - Lakeside Weekend", names...) != Key("Lakeside Weekend") {
+		t.Errorf("KeyWithout did not drop the name")
+	}
+}

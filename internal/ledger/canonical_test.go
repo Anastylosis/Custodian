@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -208,6 +209,16 @@ func TestSceneRefsPopulatesIdentityAndStashIDs(t *testing.T) {
 	one := byID["1"]
 	if one.Title != "First" || one.Date != "2024-01-01" || one.Studio != "Studio One" {
 		t.Errorf("scene 1 ref = %+v", one)
+	}
+	if strings.Join(one.Performers, ",") != "Alice,Bob" {
+		t.Errorf("scene 1 Performers = %v, want Alice,Bob", one.Performers)
+	}
+	names, err := l.SceneNames(ctx)
+	if err != nil {
+		t.Fatalf("SceneNames: %v", err)
+	}
+	if got := names["1"]; len(got) != 3 || got[0] != "Studio One" {
+		t.Errorf("SceneNames[1] = %v, want the studio then both performers", got)
 	}
 	if len(one.StashIDs) != 1 || one.StashIDs[0].Endpoint != "https://sb" || one.StashIDs[0].StashID != "uuid-1" {
 		t.Errorf("scene 1 StashIDs = %+v", one.StashIDs)

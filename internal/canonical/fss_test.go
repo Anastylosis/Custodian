@@ -256,3 +256,65 @@ func TestFSSSourceName(t *testing.T) {
 		t.Errorf("Name() = %q, want fss", (&FSSSource{}).Name())
 	}
 }
+
+// TestFSSSourceDropsALeadingNameOnEitherSide: a store listing the clip as
+// "Name - Title" and a scene titled that way both match the plain title, but
+// only for a name that is the row's or the scene's own.
+func TestFSSSourceDropsALeadingNameOnEitherSide(t *testing.T) {
+	dir := newFSSJSONDir(t,
+		fssJSONScene{Title: "Jane Eyre - Lakeside Weekend", Date: "2024-03-01T00:00:00Z", Duration: intp(1521), Studio: "Jane Eyre"},
+		fssJSONScene{Title: "Thornfield Nights", Date: "2024-04-01T00:00:00Z", Duration: intp(900), Performers: []string{"Jane Eyre"}},
+		fssJSONScene{Title: "Blanche Ingram - Garden Party", Date: "2024-05-01T00:00:00Z", Duration: intp(700), Studio: "Jane Eyre"},
+	)
+	src := &FSSSource{JSONDir: dir}
+	got, err := src.Lookup(context.Background(), []ledger.SceneRef{
+		{ID: "1", Title: "Lakeside Weekend", Date: "2024-03-01"},
+		{ID: "2", Title: "Jane Eyre - Thornfield Nights", Date: "2024-04-01", Performers: []string{"Jane Eyre"}},
+		{ID: "3", Title: "Garden Party", Date: "2024-05-01", Performers: []string{"Jane Eyre"}},
+		{ID: "4", Title: "Rochester - Thornfield Nights", Date: "2024-04-01", Performers: []string{"Jane Eyre"}},
+	})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	byID := map[string]float64{}
+	for _, c := range got {
+		byID[c.SceneID] = c.Duration
+	}
+	if byID["1"] != 1521 || byID["2"] != 900 {
+		t.Errorf("matches = %v, want scene 1 at 1521 and scene 2 at 900", byID)
+	}
+	if _, ok := byID["3"]; ok {
+		t.Errorf("scene 3 matched a row prefixed with somebody else's name")
+	}
+	if _, ok := byID["4"]; ok {
+		t.Errorf("scene 4 matched although its prefix is not its own performer")
+	}
+}
+
+// TestFSSSourceDBReadsNamesWhenItHasThem: FSS's own schema carries studio and
+// a JSON performer list; a db without them still loads.
+func TestFSSSourceDBReadsNamesWhenItHasThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fss.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE scenes (title TEXT, date TEXT, duration INTEGER, deleted_at TEXT, studio TEXT, performers TEXT)`,
+		`INSERT INTO scenes VALUES ('Jane Eyre - Lakeside Weekend', NULL, 1521, NULL, 'Thornfield', '["Jane Eyre"]')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+
+	src := &FSSSource{DBPath: path}
+	got, err := src.Lookup(context.Background(), []ledger.SceneRef{{ID: "1", Title: "Lakeside Weekend", Date: "2024-03-01"}})
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if len(got) != 1 || got[0].Duration != 1521 {
+		t.Fatalf("got %+v, want the row through its performer prefix (and its NULL date read as undated)", got)
+	}
+}

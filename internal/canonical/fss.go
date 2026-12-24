@@ -87,7 +87,7 @@ func (s *FSSSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]led
 // whose date agrees — equal, or the row undated — else the match is
 // ambiguous and skipped.
 func (s *FSSSource) matchOne(sc ledger.SceneRef, index map[string][]fssRow) (fssRow, string, bool) {
-	titleMatches := candidatesByTitle(sc.Title, index)
+	titleMatches := candidatesByTitle(sc, index)
 	switch len(titleMatches) {
 	case 0:
 		return fssRow{}, "", false
@@ -153,7 +153,7 @@ func dedupeRows(rows []fssRow) []fssRow {
 	out := rows[:0]
 	for _, r := range rows {
 		// Both days: one instant in two zones collapses, one across midnight does not.
-		k := key{textmatch.Key(r.Title), utcDay(r.Date), dateOnly(r.Date), r.Duration, r.HasDuration}
+		k := key{textmatch.KeyWithout(r.Title, r.names()...), utcDay(r.Date), dateOnly(r.Date), r.Duration, r.HasDuration}
 		if !seen[k] {
 			seen[k] = true
 			out = append(out, r)
@@ -163,12 +163,20 @@ func dedupeRows(rows []fssRow) []fssRow {
 }
 
 // fssRow is one FSS scene as matching needs it: title, date (RFC3339,
-// possibly empty — "undated") and duration (seconds, possibly absent).
+// possibly empty — "undated") and duration (seconds, possibly absent), and
+// the names a store may put in front of the title.
 type fssRow struct {
 	Title       string
 	Date        string
 	Duration    int
 	HasDuration bool
+	Studio      string
+	Performers  []string
+}
+
+// names is what StripNamePrefix may drop from the row's title.
+func (r fssRow) names() []string {
+	return append([]string{r.Studio}, r.Performers...)
 }
 
 func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
@@ -187,7 +195,20 @@ func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
 		return nil, fmt.Errorf("canonical: fss db %s holds no scenes", path)
 	}
 
-	rows, err := db.QueryContext(ctx, `SELECT title, date, duration FROM scenes WHERE deleted_at IS NULL`)
+	cols, err := columns(ctx, db, "scenes")
+	if err != nil {
+		return nil, fmt.Errorf("canonical: querying fss db %s: %w", path, err)
+	}
+	// Older or trimmed dbs lack the newer columns; they read as empty.
+	optional := func(col string) string {
+		if cols[col] {
+			return "COALESCE(" + col + ", '')"
+		}
+		return "''"
+	}
+	rows, err := db.QueryContext(ctx, `SELECT title, COALESCE(date, ''), duration, `+
+		optional("studio")+`, `+optional("performers")+
+		` FROM scenes WHERE deleted_at IS NULL`)
 	if err != nil {
 		return nil, fmt.Errorf("canonical: querying fss db %s: %w", path, err)
 	}
@@ -195,12 +216,33 @@ func loadFromDB(ctx context.Context, path string) ([]fssRow, error) {
 
 	var out []fssRow
 	for rows.Next() {
-		var title, date string
+		var title, date, studio, performers string
 		var duration sql.NullInt64
-		if err := rows.Scan(&title, &date, &duration); err != nil {
+		if err := rows.Scan(&title, &date, &duration, &studio, &performers); err != nil {
 			return nil, fmt.Errorf("canonical: scanning fss db row: %w", err)
 		}
-		out = append(out, fssRow{Title: title, Date: date, Duration: int(duration.Int64), HasDuration: duration.Valid})
+		r := fssRow{Title: title, Date: date, Duration: int(duration.Int64), HasDuration: duration.Valid, Studio: studio}
+		// FSS stores performers as a JSON array; anything else names nobody.
+		_ = json.Unmarshal([]byte(performers), &r.Performers)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// columns lists a table's column names.
+func columns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
 	}
 	return out, rows.Err()
 }
@@ -212,10 +254,12 @@ type fssJSONFile struct {
 }
 
 type fssJSONScene struct {
-	Title     string `json:"title"`
-	Date      string `json:"date"`
-	Duration  *int   `json:"duration"`
-	DeletedAt string `json:"deletedAt"`
+	Title      string   `json:"title"`
+	Date       string   `json:"date"`
+	Duration   *int     `json:"duration"`
+	DeletedAt  string   `json:"deletedAt"`
+	Studio     string   `json:"studio,omitempty"`
+	Performers []string `json:"performers,omitempty"`
 }
 
 func loadFromJSON(dir string) ([]fssRow, error) {
@@ -244,7 +288,7 @@ func loadFromJSON(dir string) ([]fssRow, error) {
 			if sc.DeletedAt != "" {
 				continue
 			}
-			row := fssRow{Title: sc.Title, Date: sc.Date}
+			row := fssRow{Title: sc.Title, Date: sc.Date, Studio: sc.Studio, Performers: sc.Performers}
 			if sc.Duration != nil {
 				row.Duration, row.HasDuration = *sc.Duration, true
 			}
@@ -258,12 +302,13 @@ func loadFromJSON(dir string) ([]fssRow, error) {
 	return out, nil
 }
 
-// indexByTitle buckets rows by textmatch.Key(title) — the fast path for
-// candidatesByTitle.
+// indexByTitle buckets rows by their title key — the fast path for
+// candidatesByTitle. The key leaves out a leading studio or performer name
+// of the row's own, the "Name - Title" some stores list a clip under.
 func indexByTitle(rows []fssRow) map[string][]fssRow {
 	idx := make(map[string][]fssRow, len(rows))
 	for _, r := range rows {
-		k := textmatch.Key(r.Title)
+		k := textmatch.KeyWithout(r.Title, r.names()...)
 		if k == "" {
 			continue // folds to nothing: it would match every such title
 		}
@@ -272,13 +317,14 @@ func indexByTitle(rows []fssRow) map[string][]fssRow {
 	return idx
 }
 
-// candidatesByTitle returns the rows sharing title's textmatch.Key — an
-// index lookup, O(1) per scene.
+// candidatesByTitle returns the rows sharing the scene's title key, a
+// leading studio or performer name of the scene's own left out — an index
+// lookup, O(1) per scene.
 //
 // Exact key equality only: Equivalent's plural/truncation classes need a
 // linear scan per miss, which a 128k-row catalogue turns into minutes.
-func candidatesByTitle(title string, index map[string][]fssRow) []fssRow {
-	k := textmatch.Key(title)
+func candidatesByTitle(sc ledger.SceneRef, index map[string][]fssRow) []fssRow {
+	k := textmatch.KeyWithout(sc.Title, append([]string{sc.Studio}, sc.Performers...)...)
 	if k == "" {
 		return nil
 	}

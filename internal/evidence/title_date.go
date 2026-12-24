@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/textmatch"
@@ -18,14 +19,20 @@ type TitleDateGenerator struct{}
 // Name identifies this generator in evidence rows and logs.
 func (TitleDateGenerator) Name() string { return "title_date" }
 
-// Find buckets live scenes by (textmatch.Key(title), date), splits each
+// Find buckets live scenes by (title key, date), splits each
 // bucket into connected components where every pair agrees on studio
 // (or either lacks one) and on duration within textmatch.CollisionSpread —
 // a title collision beyond that spread is two different scenes, not a
 // group at all — and drops any component whose scenes already all share a
-// stash_id (the stash_id generator's own signal).
+// stash_id (the stash_id generator's own signal). The title key leaves out a
+// leading studio or performer name of the scene's own ("Name - Title"), the
+// prefix some stores add.
 func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, error) {
 	scenes, err := l.LiveSceneSignals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("evidence: title_date: %w", err)
+	}
+	names, err := l.SceneNames(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("evidence: title_date: %w", err)
 	}
@@ -34,10 +41,11 @@ func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, 
 	var keys []string
 	for _, sc := range scenes {
 		// A title that folds to nothing (non-Latin, or only "4K") is no title.
-		if textmatch.Key(sc.Title) == "" || sc.Date == "" {
+		titleKey := textmatch.KeyWithout(sc.Title, names[sc.SceneID]...)
+		if titleKey == "" || sc.Date == "" {
 			continue
 		}
-		key := textmatch.Key(sc.Title) + "|" + sc.Date
+		key := titleKey + "|" + sc.Date
 		if _, ok := buckets[key]; !ok {
 			keys = append(keys, key)
 		}
@@ -62,7 +70,7 @@ func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, 
 			if already {
 				continue
 			}
-			g := titleDateGroup(comp)
+			g := titleDateGroup(comp, key)
 			conflicts, err := stashIDConflictEvidence(ctx, l, "title_date", g.SceneIDs)
 			if err != nil {
 				return nil, err
@@ -173,7 +181,7 @@ func allShareAStashID(ctx context.Context, l *ledger.Ledger, sceneIDs []string) 
 	return len(common) > 0, nil
 }
 
-func titleDateGroup(scenes []ledger.SceneSignals) Group {
+func titleDateGroup(scenes []ledger.SceneSignals, key string) Group {
 	sceneIDs := make([]string, len(scenes))
 	oshash := make(map[string]string, len(scenes))
 	sizes := make([]int64, len(scenes))
@@ -187,7 +195,7 @@ func titleDateGroup(scenes []ledger.SceneSignals) Group {
 	evs := []Evidence{{
 		Generator: "title_date",
 		Kind:      "title_date",
-		Detail:    fmt.Sprintf("%s / %s", textmatch.Key(scenes[0].Title), scenes[0].Date),
+		Detail:    strings.Replace(key, "|", " / ", 1),
 	}}
 	for i := 0; i < len(scenes); i++ {
 		for j := i + 1; j < len(scenes); j++ {

@@ -362,6 +362,30 @@ func (l *Ledger) LiveSceneSignals(ctx context.Context) ([]SceneSignals, error) {
 	return out, rows.Err()
 }
 
+// SceneNames returns, for every live scene that has any, the names a store
+// may put in front of its title: the studio's and each performer's.
+func (l *Ledger) SceneNames(ctx context.Context) (map[string][]string, error) {
+	rows, err := l.db.QueryContext(ctx, `
+		SELECT id, studio_name FROM scene WHERE gone_run IS NULL AND studio_name != ''
+		UNION ALL
+		SELECT p.scene_id, p.name FROM scene_performer p
+		JOIN scene s ON s.id = p.scene_id AND s.gone_run IS NULL
+		WHERE p.name != ''`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying scene names: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("ledger: scanning scene name row: %w", err)
+		}
+		out[id] = append(out[id], name)
+	}
+	return out, rows.Err()
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1

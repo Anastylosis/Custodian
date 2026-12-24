@@ -21,7 +21,11 @@ const CollisionSpread = 120
 var (
 	// formatToken matches a resolution/format marker anywhere in a title,
 	// not only at the end — the source strips these wherever they appear.
-	formatToken = regexp.MustCompile(`\b(full\s*hd|1080p|720p|480p|2160p|4k|uhd|sd|hd|wmv|mov|mp4|avi|mpg|m4v)\b`)
+	formatToken = regexp.MustCompile(`\b(full\s*hd|2160p|1440p|1080p|720p|480p|360p|8k|4k|uhd|sd|hd|wmv|mov|mp4|avi|mpg|m4v)\b`)
+
+	// storeID matches a store's item number in brackets, "[4549918]": five
+	// digits or more, so a bracketed part number or year stays.
+	storeID     = regexp.MustCompile(`[\[(]\s*\d{5,}\s*[\])]`)
 	punctuation = regexp.MustCompile(`[^a-z0-9]+`)
 	whitespace  = regexp.MustCompile(`\s+`)
 
@@ -34,7 +38,7 @@ var (
 	stepPrefix = regexp.MustCompile(`\bstep\s*((?:` + kinship + `)s?)\b`)
 
 	quoteFold = strings.NewReplacer(
-		"’", "'", "‘", "'",
+		"’", "'", "‘", "'", "ʼ", "'", "′", "'", "´", "'", "`", "'", "＇", "'",
 		"“", `"`, "”", `"`,
 		"…", "...", "–", "-", "—", "-",
 	)
@@ -47,8 +51,9 @@ var (
 )
 
 // Key returns the normalised match key for a title: entities decoded, case
-// and punctuation folded, apostrophes stripped, resolution tokens removed,
-// and "step-" kinship prefixes folded with their possessive/plural.
+// and punctuation folded, apostrophes of every kind stripped, resolution
+// tokens and bracketed store ids removed, and "step-" kinship prefixes folded
+// with their possessive/plural.
 //
 // The key is for comparison only — never write it back as a title. Unlike
 // the Python source it does no Unicode NFKD decomposition (stdlib only).
@@ -57,11 +62,50 @@ func Key(title string) string {
 	s = quoteFold.Replace(s)
 	s = strings.ToLower(s)
 	s = strings.ReplaceAll(s, "'", "")
+	s = storeID.ReplaceAllString(s, " ")
 	s = formatToken.ReplaceAllString(s, " ")
 	s = punctuation.ReplaceAllString(s, " ")
 	s = stepPrefix.ReplaceAllString(s, "$1")
 	s = whitespace.ReplaceAllString(s, " ")
 	return strings.TrimSpace(s)
+}
+
+// nameSeparators are what a store puts between a performer's name and the
+// title when it prefixes one: "Jane Eyre - Title", "Jane Eyre: Title". En
+// and em dashes are folded to "-" before these are looked for.
+var nameSeparators = []string{" - ", " | ", ": "}
+
+// StripNamePrefix drops a leading "<name> - " from title when name is one of
+// names (compared by Key), and returns title unchanged otherwise. Only the
+// first separator is considered, and a title that would be left with no key
+// is kept whole.
+func StripNamePrefix(title string, names ...string) string {
+	t := quoteFold.Replace(html.UnescapeString(html.UnescapeString(title)))
+	cut, rest := -1, ""
+	for _, sep := range nameSeparators {
+		if i := strings.Index(t, sep); i > 0 && (cut < 0 || i < cut) {
+			cut, rest = i, t[i+len(sep):]
+		}
+	}
+	if cut < 0 || Key(rest) == "" {
+		return title
+	}
+	head := Key(t[:cut])
+	if head == "" {
+		return title
+	}
+	for _, n := range names {
+		if Key(n) == head {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return title
+}
+
+// KeyWithout is Key after StripNamePrefix: the key a title has once a
+// leading performer or studio name is dropped.
+func KeyWithout(title string, names ...string) string {
+	return Key(StripNamePrefix(title, names...))
 }
 
 // Equivalent reports whether two titles match under a provable class: equal

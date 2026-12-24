@@ -20,7 +20,8 @@ type FilenameGenerator struct{}
 func (FilenameGenerator) Name() string { return "filename" }
 
 // Find buckets every live scene whose basename parses (stash.ParseFilename)
-// by (date, textmatch.Key(title), sorted performer names), and emits one
+// by (date, title key without a leading performer name, sorted performer
+// names), and emits one
 // group per bucket with two or more scenes.
 func (FilenameGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, error) {
 	scenes, err := l.LiveSceneSignals(ctx)
@@ -35,7 +36,7 @@ func (FilenameGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, e
 		if !ok {
 			continue
 		}
-		if textmatch.Key(p.Title) == "" {
+		if textmatch.KeyWithout(p.Title, p.Performers...) == "" {
 			continue // a title that folds to nothing names no scene
 		}
 		parsed[sc.SceneID] = p
@@ -73,7 +74,7 @@ func filenameKey(p stash.ParsedFilename) string {
 		names[i] = strings.ToLower(strings.TrimSpace(n))
 	}
 	sort.Strings(names)
-	return p.Date + "|" + textmatch.Key(p.Title) + "|" + strings.Join(names, ",")
+	return p.Date + "|" + textmatch.KeyWithout(p.Title, p.Performers...) + "|" + strings.Join(names, ",")
 }
 
 func filenameGroup(ctx context.Context, l *ledger.Ledger, scenes []ledger.SceneSignals, p stash.ParsedFilename) (Group, error) {
@@ -94,7 +95,7 @@ func filenameGroup(ctx context.Context, l *ledger.Ledger, scenes []ledger.SceneS
 	evs := []Evidence{{
 		Generator: "filename",
 		Kind:      "filename_match",
-		Detail:    fmt.Sprintf("%s %q %s", p.Date, textmatch.Key(p.Title), strings.Join(names, ", ")),
+		Detail:    fmt.Sprintf("%s %q %s", p.Date, textmatch.KeyWithout(p.Title, p.Performers...), strings.Join(names, ", ")),
 	}}
 	for i := 0; i < len(scenes); i++ {
 		for j := i + 1; j < len(scenes); j++ {

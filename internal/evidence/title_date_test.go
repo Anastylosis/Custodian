@@ -216,3 +216,30 @@ func TestTitleDateGeneratorConflictedWhenDurationsDisagreeWithinCollisionSpread(
 		t.Errorf("Conflicted = %d, want 1", summary.Conflicted)
 	}
 }
+
+// TestTitleDateGeneratorDropsTheScenesOwnNamePrefix: "Jane Eyre - Title" is
+// the store's way of listing "Title" for her, but only her name goes.
+func TestTitleDateGeneratorDropsTheScenesOwnNamePrefix(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	withPerformer := func(sc stash.Scene, name string) stash.Scene {
+		sc.Performers = []stash.Performer{{ID: "p-" + name, Name: name}}
+		return sc
+	}
+	seedScenes(t, l, []stash.Scene{
+		withPerformer(titledScene("1", "Jane Eyre - Lakeside Weekend", "2024-01-01", "", 100, 1000, "h1"), "Jane Eyre"),
+		withPerformer(titledScene("2", "Lakeside Weekend", "2024-01-01", "", 100, 900, "h2"), "Jane Eyre"),
+		withPerformer(titledScene("3", "Blanche Ingram - Lakeside Weekend", "2024-01-01", "", 100, 800, "h3"), "Jane Eyre"),
+	})
+
+	groups, err := TitleDateGenerator{}.Find(ctx, l)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	if len(groups) != 1 || groups[0].Signature != "h1+h2" {
+		t.Fatalf("groups = %+v, want one group h1+h2 (scene 3's prefix is not its performer)", groups)
+	}
+	if d, _ := evidenceDetail(&groups[0], "title_date"); d != "lakeside weekend / 2024-01-01" {
+		t.Errorf("title_date detail = %q", d)
+	}
+}

@@ -172,7 +172,15 @@ all of them, and a policy reads the whole picture.
 
 Titles are compared by their Latin letters and digits only, so a title with
 none (Japanese, Cyrillic, or just "4K") counts as no title: `filename`,
-`title_date` and the FSS runtime lookup never match on it. Every generator
+`title_date` and the FSS runtime lookup never match on it. The comparison
+also folds what stores do to a title when they relist a clip: a `Step-`
+before a family word (`Mom`, `Step-Mom`, `stepMom` and `Step Mom` are one
+title; `Mommy` stays apart from `Mom`), curly, straight and backtick
+apostrophes, resolution and format tags (`[2160p]`, `(mp4)`), and a store's
+item number in brackets (`[4549918]`, five digits or more, so a bracketed
+part number or year stays). `title_date`, `filename` and the FSS lookup also
+drop a leading `Name - ` (or `Name: `, `Name | `) when the name is the
+scene's own performer or studio, or for an FSS row the row's own. Every generator
 records a disagreeing stash-box id (two different ids on one endpoint), so a
 group found by any of them can come out `rejected`.
 

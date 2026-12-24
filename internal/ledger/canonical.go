@@ -307,12 +307,15 @@ type StashIDRef struct {
 // against: title, date, studio, stash ids, and the scene's own primary
 // file duration.
 type SceneRef struct {
-	ID       string
-	Title    string
-	Date     string
-	Studio   string
-	StashIDs []StashIDRef
-	Duration float64
+	ID     string
+	Title  string
+	Date   string
+	Studio string
+	// Performers are the scene's performer names: a store may put one in
+	// front of the title ("Name - Title").
+	Performers []string
+	StashIDs   []StashIDRef
+	Duration   float64
 }
 
 // SceneRefs builds a SceneRef for each of the given scene ids, from the
@@ -368,6 +371,25 @@ func (l *Ledger) SceneRefs(ctx context.Context, sceneIDs []string) ([]SceneRef, 
 	}
 	if err := sidRows.Err(); err != nil {
 		return nil, fmt.Errorf("ledger: reading scene ref stash_id rows: %w", err)
+	}
+
+	perfRows, err := l.db.QueryContext(ctx, fmt.Sprintf(
+		`SELECT scene_id, name FROM scene_performer WHERE scene_id IN (%s) ORDER BY rowid`, placeholders), args...)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: querying scene ref performers: %w", err)
+	}
+	defer func() { _ = perfRows.Close() }()
+	for perfRows.Next() {
+		var sceneID, name string
+		if err := perfRows.Scan(&sceneID, &name); err != nil {
+			return nil, fmt.Errorf("ledger: scanning scene ref performer row: %w", err)
+		}
+		if r, ok := refs[sceneID]; ok {
+			r.Performers = append(r.Performers, name)
+		}
+	}
+	if err := perfRows.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: reading scene ref performer rows: %w", err)
 	}
 
 	out := make([]SceneRef, 0, len(order))
