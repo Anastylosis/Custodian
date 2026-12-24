@@ -258,11 +258,43 @@ Two sources, both optional; configure whichever you have:
 - **FSS** — an [FSS](https://github.com/Anastylosis/FSS) catalogue, read from
   its SQLite database and/or its JSON exports. Matching is exact-key on
   normalised title plus date, so its hit rate is lower but its answers are
-  unambiguous. A title only one row carries still needs that row's date to
-  agree when both are dated. The FSS database is opened read-only, a scene
-  listed in both the database and an export counts once, and a database with
-  no scenes or a JSON directory with no `*.json` file (a share not mounted)
-  fails the run rather than reading as "no match".
+  unambiguous. Only listings that carry a runtime take part. A title only one
+  listing carries still needs that listing's date to agree when both are
+  dated. The FSS database is opened read-only, a scene listed in both the
+  database and an export counts once, and a database with no scenes or a
+  JSON directory with no `*.json` file (a share not mounted) fails the run
+  rather than reading as "no match".
+
+  A creator often sells one clip on several stores, and relists it on one
+  store with a newer date, so several listings share its title. They are
+  settled in this order:
+
+  1. **They agree on the runtime** → the shared runtime, `matched_by` `title,
+     4 stores agree` (or `title, 2 listings agree` on one store). Agreeing
+     means within `min(2%, 30s)` of each other. A store that lists whole
+     minutes is read as a range of a minute either side, since such stores
+     round both up and down; the runtime is then the median of the listings
+     in seconds, or the middle of where the minute ranges meet when there are
+     only those. At least one listing must be dated within a day of the
+     scene (stores stamp one release in different time zones), or the scene
+     undated: listings that agree but all date from another year are another
+     release of the title.
+  2. **Exactly one is dated the scene's day, or undated** → that listing
+     (`title+date`).
+  3. **Exactly one is dated the scene's very day** → that listing, even
+     beside undated ones.
+  4. Otherwise the scene is counted `ambiguous` and gets no runtime: listings
+     that disagree are never averaged.
+
+  A store lists whole minutes when every runtime in its export (or, in the
+  database, under its studio URL) is a whole minute, five or more of them; by
+  chance only one listing in sixty is. "Stores" are told apart by FSS's site
+  id.
+
+  A single whole-minute listing is still taken at its value: with nothing to
+  compare it to, the minute it may be off by is inside the trimmed threshold
+  for clips of twenty minutes or more (5% of the runtime), not for shorter
+  ones.
 
 One scene Stash no longer has does not fail a stash-box lookup: that chunk is
 asked for scene by scene and the missing one left out, keeping whatever answer

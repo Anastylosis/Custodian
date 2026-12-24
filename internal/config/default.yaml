@@ -263,5 +263,7 @@ sources:
     # only the JSON export directory below.
     db: ""
     # A directory of FSS's *.json exports, one file per studio. Leave empty
-    # to read only the sqlite database above. Both may be set.
+    # to read only the sqlite database above. Both may be set. Point it at
+    # every store a creator sells on: listings of one clip that agree on its
+    # runtime settle a title several stores share (MANUAL.md, `canon`).
     json_dir: ""
