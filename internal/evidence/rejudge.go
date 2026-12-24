@@ -66,8 +66,12 @@ type RejudgeSummary struct {
 	// canonical.
 	Unjudged int
 	// Reverted counts the `partial` and `mistag` groups sent back to review
-	// because the canonicals they were judged on no longer count.
+	// because the canonicals they were judged on no longer count, and the
+	// promoted groups sent back to `probable`.
 	Reverted int
+	// Promoted counts, among ToCertain, the `probable` groups a runtime on
+	// file for every scene made `certain` (promote).
+	Promoted int
 	Examples []RejudgeExample
 	Duration time.Duration
 }
@@ -93,7 +97,7 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 	var sum RejudgeSummary
 
 	var groups []ledger.Group
-	for _, v := range []string{Conflicted, Certain, Rejected, ledger.VerdictPartial, ledger.VerdictMistag, ledger.VerdictQuarantined} {
+	for _, v := range []string{Conflicted, Certain, Rejected, ledger.VerdictPartial, ledger.VerdictMistag, ledger.VerdictQuarantined, Probable} {
 		gs, err := l.Groups(ctx, ledger.GroupFilter{Verdict: v})
 		if err != nil {
 			return RejudgeSummary{}, fmt.Errorf("evidence: rejudge: %w", err)
@@ -121,6 +125,13 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 		confirmed, err := confirmedDuplicate(ctx, l, &g)
 		if err != nil {
 			return RejudgeSummary{}, err
+		}
+
+		if promotable(&g, confirmed) {
+			if err := rejudgePromotable(ctx, l, g, j, awaiting, &sum); err != nil {
+				return RejudgeSummary{}, err
+			}
+			continue
 		}
 
 		newVerdict, reason := confirmedVerdict(j, confirmed)
@@ -196,6 +207,37 @@ func Rejudge(ctx context.Context, l *ledger.Ledger, trimmed Trimmed) (RejudgeSum
 	}
 	sum.Duration = time.Since(start)
 	return sum, nil
+}
+
+// rejudgePromotable is Rejudge for a group promote speaks for: promoted,
+// left `probable`, or sent back to it.
+func rejudgePromotable(ctx context.Context, l *ledger.Ledger, g ledger.Group, j canonicalJudgement, awaiting map[string]bool, sum *RejudgeSummary) error {
+	if j.State == canonUnmeasured && g.Verdict == Probable {
+		sum.Unjudged++
+		return nil
+	}
+	newVerdict, reason, evs := promote(j, g.SceneIDs, awaiting)
+	if newVerdict == g.Verdict && sameCanonicalEvidence(g, evs) {
+		return nil
+	}
+	if err := l.UpdateVerdict(ctx, g.Signature, newVerdict, reason, evs); err != nil {
+		return fmt.Errorf("evidence: rejudge: %w", err)
+	}
+	if newVerdict == g.Verdict {
+		return nil
+	}
+	if newVerdict == Certain {
+		sum.ToCertain++
+		sum.Promoted++
+	} else {
+		sum.Reverted++
+	}
+	if len(sum.Examples) < maxExamples {
+		sum.Examples = append(sum.Examples, RejudgeExample{
+			Signature: g.Signature, From: g.Verdict, To: newVerdict, Reason: reason,
+		})
+	}
+	return nil
 }
 
 // derivedVerdict reports whether v is a verdict only a canonical judgement

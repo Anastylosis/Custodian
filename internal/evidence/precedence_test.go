@@ -61,8 +61,10 @@ func TestScenesAgreeAcrossSourcesAtTheTrimmedLine(t *testing.T) {
 }
 
 // A title or filename group gets the same FSS row on every scene by
-// construction; that row cannot make it a duplicate.
-func TestCanonicalsDoNotPromoteAGroupWithNoStashIDBehindIt(t *testing.T) {
+// construction. That row cannot settle a group whose copies disagree, nor
+// make a `partial` or `mistag` of it; it only promotes a `probable` group
+// whose every copy matches it.
+func TestCanonicalsOnlyPromoteAGroupWithNoStashIDBehindIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		b      float64
@@ -70,7 +72,7 @@ func TestCanonicalsDoNotPromoteAGroupWithNoStashIDBehindIt(t *testing.T) {
 	}{
 		{"durations disagree", 500, Conflicted},
 		{"trimmed", 960, Conflicted},
-		{"durations agree", 995, Probable},
+		{"durations agree", 995, Certain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

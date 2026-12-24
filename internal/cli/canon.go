@@ -62,7 +62,7 @@ for that endpoint. A Cove with no such metadata server is an error, never
 	cmd.Flags().StringVar(&flagCanonEndpoint, "endpoint", "", "stash-box endpoint (default: sources.stash_box_endpoint, or the server's only configured one)")
 	cmd.Flags().StringVar(&flagCanonFSSDB, "fss-db", "", "path to FSS's sqlite database (default: sources.fss.db)")
 	cmd.Flags().StringVar(&flagCanonFSSJSON, "fss-json", "", "directory of FSS's *.json exports (default: sources.fss.json_dir)")
-	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected,quarantined", "comma-separated verdicts whose scenes need a canonical")
+	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected,quarantined,probable", "comma-separated verdicts whose scenes need a canonical")
 	cmd.Flags().IntVar(&flagCanonLimit, "limit", 0, "limit the number of scenes looked up (0 = no limit)")
 	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a usable canonical, replacing it (or removing it, if the source no longer matches)")
 	cmd.Flags().StringVar(&flagCanonLedger, "ledger", "", ledgerFlagUsage)

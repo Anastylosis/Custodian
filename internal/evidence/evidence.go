@@ -374,22 +374,35 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 // a sync since may have changed any of them.
 //
 // It reaches the verdicts Rejudge reads and no others. `dismissed` is the
-// operator's, and `probable` has no shared stash_id behind it — a canonical
-// fetched by title says nothing about whether two such scenes are one. A
-// group the operator confirmed is `certain` by now and is judged like any
-// other; a `rejected` one must have its conflict settled first.
+// operator's. `probable` has no shared stash_id behind it, so its canonicals
+// can only promote it to `certain` (promote), never make it `partial` or
+// `mistag`. A group the operator confirmed is `certain` by now and is judged
+// like any other; a `rejected` one must have its conflict settled first.
 //
 // Without usable canonicals the duration-only verdict can be `certain` for a
 // cut, so a stored partial/mistag, or a group awaiting a refetch, goes to review.
 func (p Policy) judgeCanonical(ctx context.Context, l *ledger.Ledger, g *Group, storedVerdict, held string, awaiting map[string]bool) error {
 	switch g.Verdict {
-	case Certain, Conflicted, Rejected:
+	case Certain, Conflicted, Rejected, Probable:
 	default:
 		return nil
 	}
 	confirmed, err := confirmedDuplicate(ctx, l, g)
 	if err != nil {
 		return err
+	}
+	if g.Verdict == Probable {
+		if !promotable(g, confirmed) {
+			return nil
+		}
+		j, err := judgeAgainstCanonicals(ctx, l, *g, false, p.trimmed())
+		if err != nil {
+			return err
+		}
+		var evs []Evidence
+		g.Verdict, g.Reason, evs = promote(j, g.SceneIDs, awaiting)
+		g.Evidence = append(g.Evidence, evs...)
+		return nil
 	}
 	j, err := judgeAgainstCanonicals(ctx, l, *g, g.Verdict == Rejected, p.trimmed())
 	if err != nil {
@@ -435,11 +448,12 @@ func confirmedDuplicate(ctx context.Context, l *ledger.Ledger, g *Group) (bool, 
 	return ok && d.Kind == "duplicate" && !hasEvidenceKind(g, "multifile_mismatch"), nil
 }
 
-// canonicalMayDecide: a canonical judgement moves a group only when something
-// besides a title, a filename or a picture ties its scenes together. FSS
-// matches by title, so a title or filename group gets the same row on every
-// scene by construction, and would otherwise be made `certain` or `partial`
-// on weaker evidence than leaves an agreeing pair `probable`.
+// canonicalMayDecide: a canonical judgement moves a group to any verdict only
+// when something besides a title, a filename or a picture ties its scenes
+// together. FSS matches by title, so a title or filename group gets the same
+// row on every scene by construction, and would otherwise be made `partial`
+// or `mistag` on weaker evidence than leaves an agreeing pair `probable`.
+// Such a group can only be promoted (promote).
 func canonicalMayDecide(g *Group, confirmed bool) bool {
 	return confirmed || hasEvidenceKind(g, "shared_stash_id") || hasEvidenceKind(g, "stash_id_conflict")
 }

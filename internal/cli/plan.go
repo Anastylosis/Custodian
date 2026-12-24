@@ -155,6 +155,9 @@ func formatPlan(groups []ledger.Group, files map[string]ledger.PrimaryFile, mult
 
 func formatPlanGroup(b *strings.Builder, g ledger.Group, files map[string]ledger.PrimaryFile, multi map[string][]ledger.SceneFile) {
 	fmt.Fprintf(b, "group %s (%s)\n", shortSignature(g.Signature), g.Verdict)
+	if evidence.PromotedReason(g) != "" {
+		fmt.Fprintf(b, "  promoted from probable: %s\n", g.Reason)
+	}
 	if reclaim.IsMultifileGroup(g) {
 		formatMultifileKeeperAndLosers(b, g, multi)
 	} else {

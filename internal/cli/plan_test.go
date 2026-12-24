@@ -77,6 +77,20 @@ func TestFormatPlanGroup(t *testing.T) {
 	}
 }
 
+func TestFormatPlanGroupSaysWhyAProbableGroupWasPromoted(t *testing.T) {
+	why := "every copy matches the runtime on file: fss 1521s (title, 4 stores agree)"
+	g := ledger.Group{
+		Signature: "hashA+hashB", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictCertain, Keeper: "1",
+		Reason:   why,
+		Evidence: []ledger.Evidence{{Generator: "canonical_duration", Kind: "canonical_promoted", Detail: "probable -> certain: " + why}},
+	}
+	var b strings.Builder
+	formatPlanGroup(&b, g, map[string]ledger.PrimaryFile{}, nil)
+	if !strings.Contains(b.String(), "  promoted from probable: "+why+"\n") {
+		t.Errorf("formatPlanGroup =\n%s\nwant the promotion's reason", b.String())
+	}
+}
+
 func TestFormatPlan(t *testing.T) {
 	groups := []ledger.Group{
 		{

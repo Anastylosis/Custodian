@@ -86,6 +86,9 @@ func formatRejudge(s evidence.RejudgeSummary) string {
 	fmt.Fprintf(&b, "  -> certain:  %d\n", s.ToCertain)
 	fmt.Fprintf(&b, "  -> partial:  %d\n", s.ToPartial)
 	fmt.Fprintf(&b, "  -> mistag:   %d\n", s.ToMistag)
+	if s.Promoted > 0 {
+		fmt.Fprintf(&b, "  probable -> certain, every copy matches its runtime on file: %d\n", s.Promoted)
+	}
 	if s.Resolved > 0 {
 		fmt.Fprintf(&b, "  conflicts settled by the stash-box: %d\n", s.Resolved)
 	}

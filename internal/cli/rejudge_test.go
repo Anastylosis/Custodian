@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -53,5 +54,12 @@ func TestFormatRejudgeReportsUnjudgedGroups(t *testing.T) {
 		"  duration:    0s\n"
 	if got != want {
 		t.Errorf("formatRejudge =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestFormatRejudgeReportsPromotedGroups(t *testing.T) {
+	got := formatRejudge(evidence.RejudgeSummary{ToCertain: 2, Promoted: 2})
+	if !strings.Contains(got, "  probable -> certain, every copy matches its runtime on file: 2\n") {
+		t.Errorf("formatRejudge =\n%s\nwant the promoted line", got)
 	}
 }

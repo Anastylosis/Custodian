@@ -190,7 +190,7 @@ Verdicts:
 |---|---|
 | `certain` | shared `stash_id`, runtimes agree within tolerance — safe to auto-decide |
 | `conflicted` | shared `stash_id`, runtimes disagree — held for review, or for `canon` |
-| `probable` | phash and duration close, metadata corroborating — review only |
+| `probable` | phash and duration close, metadata corroborating — review only, until a runtime on file for every scene matches every copy (see `rejudge`) |
 | `partial` | one copy matches the canonical runtime, the other is materially shorter: a clip, a trailer, or one part of a split |
 | `mistag` | neither copy matches canonical, one is *longer* than canonical, or the copies' canonical runtimes disagree with each other. The fix is metadata, not deletion |
 | `rejected` | evidence contradicts — different `stash_id`s from the same endpoint. Kept visible: it is a candidate stash-box mis-tag |
@@ -224,7 +224,8 @@ the same trimmed threshold. The two commands share the judgement, so neither
 undoes the other. Two *runtimes on file* agree only within `min(2%, 90s)`,
 never wider than the trimmed line, or a copy matching one runtime would be a
 cut of the other and the group would keep nothing; `--tolerance-*` below are
-for comparing copies. `dismissed` and `probable` groups are never judged this way.
+for comparing copies. `dismissed` groups are never judged this way, and a
+`probable` group only as far as promoting it (see `rejudge`).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -307,7 +308,7 @@ keeps the answers it already had.
 | `--endpoint URL` | `sources.stash_box_endpoint` | which stash-box to ask |
 | `--fss-db PATH` | `sources.fss.db` | FSS's SQLite database |
 | `--fss-json DIR` | `sources.fss.json_dir` | directory of FSS's `*.json` exports |
-| `--verdict NAME` | `conflicted,rejected,quarantined` | which groups' scenes need a runtime |
+| `--verdict NAME` | `conflicted,rejected,quarantined,probable` | which groups' scenes need a runtime |
 | `--limit N` | 0 | cap how many scenes are looked up |
 | `--refresh` | off | ask again about scenes that already have a good answer |
 
@@ -402,9 +403,10 @@ every `partial` and `mistag` an earlier judgement left — whose scenes all have
 a canonical runtime and that something besides a title, a filename or a
 picture ties together: a shared `stash_id`, a `stash_id` conflict the endpoint
 settles, or your `groups confirm`. FSS matches by title, so a title or
-filename group gets the same answer on every scene and stays where `scan` put
-it — or, if an older custodian made it `certain`, `partial` or `mistag` on
-those answers, goes back to `conflicted` with its plan cleared. Otherwise:
+filename group gets the same answer on every scene: it is never made
+`partial` or `mistag` on it, and if an older custodian made it `certain`,
+`partial` or `mistag` on those answers, it goes back to `conflicted` with its
+plan cleared. A `probable` group is the one exception, below. Otherwise:
 
 - every scene matches canonical → `certain`
 - one matches and the rest are materially shorter → `partial`
@@ -423,6 +425,22 @@ rule for two stash-box entries, not the trimmed threshold: a file can lose an
 intro, an authority's runtime cannot. Two scenes with no source in common are
 compared across sources at the trimmed threshold, the line two sources may
 differ by on one scene. The reason names both scenes and both runtimes.
+
+**A `probable` group is promoted to `certain`** when every scene in it has a
+runtime on file (stash-box or FSS), every copy matches its runtime within the
+trimmed threshold, and the scenes' runtimes agree with each other by the
+rule above. phash, `filename` and `title_date` find a `probable` group and its
+copies already run alike; what usually makes such a pair two things is one
+being a longer or shorter cut, and a runtime every copy matches rules that
+out. Its reason, which `plan` prints as `promoted from probable:`, names the
+runtimes it stood on — `every copy matches the runtime on file: fss 1521s
+(title, 4 stores agree)` — and `rejudge` counts it on its own line. Anything
+less leaves it `probable`: a scene with no runtime, a copy off its runtime,
+runtimes that disagree, or an answer waiting to be fetched again. It is never
+made `partial` or `mistag` this way. When the runtimes stop vouching for it —
+withdrawn, gone stale, or a copy that no longer matches — it goes back to
+`probable` and its plan is cleared. A group you dismissed stays dismissed.
+`canon` asks about `probable` groups' scenes by default for this.
 
 A group you confirmed stays a duplicate, but its canonicals still keep a cut
 from winning: a copy shorter than its canonical beside a complete one makes the
