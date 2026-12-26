@@ -104,7 +104,7 @@ through Stash's or Cove's API, so the library itself need not be mounted. Mount
 it only for `sidecars.access: local`, and map the server's paths to the
 container's with `sidecars.path_map`.
 
-**With Go** (1.25 or newer)
+**With Go** (1.26 or newer)
 
 ```sh
 go install github.com/Anastylosis/Custodian/cmd/custodian@latest

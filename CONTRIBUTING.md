@@ -34,8 +34,7 @@ valid."
 | `.deb` / `.rpm` | linux/amd64, linux/arm64 |
 | AUR `custodian` package | auto-published after release |
 | Homebrew (`anastylosis/homebrew-tap`) | macOS + Linux, arm64 + amd64 |
-
-No Dockerfile, so there is no image.
+| Docker image `ghcr.io/anastylosis/custodian` | published after the release; dev images come from `master` |
 
 ### AUR and Homebrew
 
