@@ -729,8 +729,8 @@ reverses as much as was done, after which `apply` takes the group again,
 whole. Until then `prune` leaves it alone and says that `apply` did not finish
 it. `<backup-name>.changes.json` lists such a group with `"incomplete": true`.
 
-**Ctrl-C** (or a `SIGTERM`) stops `apply`, `prune` and `undo` *between*
-writes: the write in flight finishes and is logged, a video that has moved
+**Ctrl-C** (or a `SIGTERM`) stops `apply`, `prune`, `undo` and `file`
+*between* writes: the write in flight finishes and is logged, a video that has moved
 still gets its subtitles, nothing is sent after that, and the report of what
 was done is printed as usual. An interrupted group is a group that stopped
 part-way, as above. A second Ctrl-C kills custodian outright; the write then

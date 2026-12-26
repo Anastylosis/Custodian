@@ -25,6 +25,7 @@ type fakeStash struct {
 	mu     sync.Mutex
 	moves  []moveCall
 	failOn map[string]string
+	onMove func() // called while a moveFiles is being answered
 }
 
 type moveCall struct {
@@ -67,6 +68,9 @@ func (f *fakeStash) serve(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "moveFiles":
 		f.applyMoveFiles(req.Variables)
+		if f.onMove != nil {
+			f.onMove()
+		}
 		_, _ = io.WriteString(w, `{"data":{"moveFiles":true}}`)
 	default:
 		_, _ = io.WriteString(w, `{"data":{}}`)

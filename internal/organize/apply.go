@@ -196,7 +196,12 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 		if stop = a.watch.Stopped(); stop != nil {
 			break
 		}
-		a.one(ctx, e, report)
+		if stop = ctx.Err(); stop != nil {
+			break
+		}
+		// An interrupt stops between files: a video and its subtitles move
+		// together, and the ledger hears of both.
+		a.one(context.WithoutCancel(ctx), e, report)
 		attempted++
 	}
 	// The last entry can be the one that trips the watch.
@@ -210,7 +215,7 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 		notes += "; stopped early, " + report.Stopped
 	}
 	if a.runID != 0 {
-		_ = l.FinishRun(ctx, a.runID, ledger.RunSummary{Notes: notes})
+		_ = l.FinishRun(context.WithoutCancel(ctx), a.runID, ledger.RunSummary{Notes: notes})
 	}
 	if stop != nil {
 		return report, fmt.Errorf("organize: stopped with %d of %d file(s) not attempted: %w", len(all)-attempted, len(all), stop)
@@ -550,8 +555,8 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 	}
 	a := &applier{l: l, mover: mover, commit: commit, runID: runID}
 	for _, p := range pending {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return report, err
 		}
 		stem := strings.TrimSuffix(path.Base(p.Path), path.Ext(p.Path))
 		dst := path.Join(path.Dir(p.Path), stem+p.Suffix)
@@ -602,13 +607,13 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("would bring %s → %s (left behind by an earlier run)", p.Src, dst))
 			continue
 		}
-		res, err := mover.MoveOne(ctx, p.Src, dst)
+		res, err := mover.MoveOne(context.WithoutCancel(ctx), p.Src, dst)
 		if err != nil {
 			report.SidecarsFailed++
 			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: %v (kept pending)", p.Src, err))
 			continue
 		}
-		a.settle(ctx, p.FileID, res, report)
+		a.settle(context.WithoutCancel(ctx), p.FileID, res, report)
 	}
 	gone, err := l.PendingSidecarsOfGoneFiles(ctx)
 	if err != nil {

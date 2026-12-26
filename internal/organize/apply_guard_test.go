@@ -58,6 +58,41 @@ func TestExecuteStopsBeforeTheNextMoveWhenTheBackendGoesDown(t *testing.T) {
 	}
 }
 
+// An interrupt during a move lets that video and its subtitle finish, and
+// starts no other.
+func TestExecuteInterruptedFinishesTheFileInFlight(t *testing.T) {
+	f, client := newFakeStash(t)
+	l := newTestLedger(t)
+	fs := vfs.NewMem("/incoming/a.mp4", "/incoming/a.en.srt", "/incoming/b.mp4")
+	ctx, interrupt := context.WithCancel(context.Background())
+	defer interrupt()
+	f.onMove = interrupt
+
+	report, err := Execute(ctx, client, l,
+		manyPlan("/incoming/a.mp4", "/incoming/b.mp4"), testMover(t, fs), Options{Commit: true})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Execute error = %v, want context.Canceled", err)
+	}
+	if got := movedIDs(f); got != "f1" {
+		t.Fatalf("moveFiles was sent for %q, want only f1", got)
+	}
+	if report.Succeeded != 1 || report.Failed != 0 || report.SidecarsMoved != 1 || report.Stopped == "" {
+		t.Errorf("report = %+v, want the first video and its subtitle moved, and a stop reason", report)
+	}
+	if fs.Files["/incoming/a.en.srt"] {
+		t.Error("the subtitle was left behind")
+	}
+	entries, err := l.Mutations(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range entries {
+		if m.OK == nil {
+			t.Errorf("%s %s is still pending in the log", m.Kind, m.Target)
+		}
+	}
+}
+
 // One video this machine cannot see is a stale path: leave that video where it
 // is, say so, and carry on with the rest.
 func TestExecuteLeavesAVideoItCannotSeeWhereItIs(t *testing.T) {

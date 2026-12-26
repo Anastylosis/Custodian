@@ -154,11 +154,13 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		if err != nil || !ok {
 			return err
 		}
+		runCtx, release := interruptible(cmd)
+		defer release()
 		runID, err := l.BeginRun(ctx, "file", "")
 		if err != nil {
 			return err
 		}
-		err = retryPending(ctx, out, l, mover, runID)
+		err = retryPending(runCtx, out, l, mover, runID)
 		_ = l.FinishRun(ctx, runID, ledger.RunSummary{Notes: "subtitles left behind"})
 		return err
 	}
@@ -171,7 +173,9 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	report, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true})
+	runCtx, release := interruptible(cmd)
+	defer release()
+	report, err := organize.Execute(runCtx, client, l, plan, mover, organize.Options{Commit: true})
 	if err != nil {
 		// Execute returns a populated report even when it stops early — the
 		// per-file failures and the STOPPED EARLY line live there. Print it
@@ -185,16 +189,13 @@ func runFile(cmd *cobra.Command, _ []string) error {
 	if err := organize.PrintApplyReport(out, report); err != nil {
 		return err
 	}
-	return retryPending(ctx, out, l, mover, report.RunID)
+	return retryPending(runCtx, out, l, mover, report.RunID)
 }
 
 // retryPending brings the subtitles earlier runs left behind, and says how
 // that went.
 func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *sidecar.Mover, runID int64) error {
 	rep, err := organize.RetryPending(ctx, l, mover, true, runID)
-	if err != nil {
-		return err
-	}
 	if n := rep.SidecarsMoved + rep.SidecarsSkipped + rep.SidecarsVanished + rep.SidecarsFailed + rep.SidecarsDropped; n > 0 || len(rep.SidecarNotes) > 0 {
 		next := ""
 		if rep.SidecarsFailed > 0 {
@@ -206,7 +207,7 @@ func retryPending(ctx context.Context, out io.Writer, l *ledger.Ledger, mover *s
 			fmt.Fprintf(out, "  %s\n", note)
 		}
 	}
-	return nil
+	return err
 }
 
 func forgetPending(ctx context.Context, out io.Writer, l *ledger.Ledger, srcs []string) error {
