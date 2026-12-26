@@ -13,14 +13,14 @@ import (
 // Server is every call custodian makes on its media server, in stash-go's
 // shapes.
 type Server interface {
-	Version(ctx context.Context) (string, error)
+	ServerVersion(ctx context.Context) (stash.ServerVersion, error)
 	LibraryStats(ctx context.Context) (stash.LibraryStats, error)
 
 	FindScene(ctx context.Context, id string) (*stash.Scene, bool, error)
 	FindScenes(ctx context.Context, filter stash.SceneFilter, page, perPage int) ([]stash.Scene, int, error)
-	FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64) ([][]stash.Scene, error)
+	FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64, filter *stash.SceneFilter) ([][]stash.Scene, error)
 	FindPerformers(ctx context.Context, filter stash.PerformerFilter, page, perPage int) ([]stash.Performer, int, error)
-	Studios(ctx context.Context, page, perPage int) ([]stash.Studio, int, error)
+	FindStudios(ctx context.Context, filter stash.StudioFilter, page, perPage int) ([]stash.Studio, int, error)
 
 	MoveFiles(ctx context.Context, fileIDs []string, to stash.MoveTarget) error
 	DeleteFiles(ctx context.Context, fileIDs ...string) error
@@ -32,8 +32,8 @@ type Server interface {
 	AddSceneTags(ctx context.Context, tagIDs []string, sceneIDs ...string) error
 	RemoveSceneTags(ctx context.Context, tagIDs []string, sceneIDs ...string) error
 	EnsureTag(ctx context.Context, name string) (string, error)
-	FindTag(ctx context.Context, name string) (string, bool, error)
-	FindTagByAlias(ctx context.Context, alias string) (string, bool, error)
+	FindTagIDByName(ctx context.Context, name string) (string, bool, error)
+	FindTagIDByAlias(ctx context.Context, alias string) (string, bool, error)
 
 	StashBoxes(ctx context.Context) ([]stash.StashBox, error)
 	ScrapeMultiScenes(ctx context.Context, endpoint string, sceneIDs []string) ([][]stash.ScrapedScene, error)

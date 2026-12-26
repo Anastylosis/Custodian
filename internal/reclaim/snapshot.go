@@ -27,6 +27,14 @@ type fieldSnapshot struct {
 	StashIDs     []stash.StashID `json:"stash_ids,omitempty"`
 }
 
+// unionPolicy is what apply carries from the losers onto the keeper: only
+// fields fieldSnapshot records, since undo can put back nothing else.
+func unionPolicy() stash.UnionPolicy {
+	p := stash.DefaultUnionPolicy()
+	p.Groups, p.ProductionDate, p.CustomFields = stash.Keep, stash.Keep, stash.Keep
+	return p
+}
+
 // snapshotBefore reads the keeper's current values for exactly the named
 // fields — called before UpdateScene sends the union, so it is the state
 // undo needs to restore.

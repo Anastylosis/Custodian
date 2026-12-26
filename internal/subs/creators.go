@@ -50,7 +50,7 @@ func CreatorNames(ctx context.Context, client server.Server) ([]string, error) {
 	}
 
 	for page := 1; ; page++ {
-		studios, count, err := client.Studios(ctx, page, perPage)
+		studios, count, err := client.FindStudios(ctx, stash.StudioFilter{}, page, perPage)
 		if err != nil {
 			return nil, fmt.Errorf("findStudios(page=%d): %w", page, err)
 		}

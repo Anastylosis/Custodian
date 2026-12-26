@@ -113,12 +113,12 @@ func runDoctor(cmd *cobra.Command, _ []string) error {
 	var failed int
 
 	kind, url := cfg.Server()
-	version, err := client.Version(ctx)
+	version, err := client.ServerVersion(ctx)
 	if err != nil {
 		failed++
 		fmt.Fprintf(out, "%-10s unreachable at %s: %v\n", kind+":", url, err)
 	} else {
-		fmt.Fprintf(out, "%-10s %s at %s\n", kind+":", strings.TrimPrefix(version, kind+" "), url)
+		fmt.Fprintf(out, "%-10s %s at %s\n", kind+":", strings.TrimPrefix(version.Version, kind+" "), url)
 		if nr, ok := client.(server.NoRename); ok {
 			failed += doctorFixedNames(ctx, out, nr, cfg.Quarantine.Dir)
 		}

@@ -22,7 +22,7 @@ func TestSyncIsFullOnAServerThatCannotDoIncremental(t *testing.T) {
 
 	l := newTestLedger(t)
 	ctx := context.Background()
-	seedCompleteSync(t, l, "2024-06-15 00:00:00", 9)
+	seedCompleteSync(t, l, "2024-06-15T00:00:00Z", 9)
 	seedScenes(t, l, "99")
 
 	report, err := Sync(ctx, fullOnly{stash.NewClient(srv.URL)}, l, Options{PerPage: 100})

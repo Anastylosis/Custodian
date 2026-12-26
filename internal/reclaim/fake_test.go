@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -507,20 +508,34 @@ func withoutTagIDs(tags []stash.Tag, ids []string) []stash.Tag {
 	return out
 }
 
+// pathCriterion matches a path as Stash does with the two shapes stash-go
+// sends a PathContains in: a quoted phrase, or a regexp.
+func pathCriterion(c map[string]any) func(string) bool {
+	value, _ := c["value"].(string)
+	switch c["modifier"] {
+	case "INCLUDES":
+		phrase := strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
+		return func(p string) bool { return strings.Contains(p, phrase) }
+	case "MATCHES_REGEX":
+		return regexp.MustCompile(value).MatchString
+	}
+	return nil
+}
+
 // findScenes answers Client.FindScenes's SceneFilter.PathContains query — the
 // only shape reclaim.Undo's checkFree sends — by scanning the fake's scenes
 // for a file path containing the requested substring.
 func (f *fakeStash) findScenes(vars map[string]any) string {
 	sceneFilter, _ := vars["scene_filter"].(map[string]any)
 	pathFilter, _ := sceneFilter["path"].(map[string]any)
-	needle, _ := pathFilter["value"].(string)
+	needle := pathCriterion(pathFilter)
 
 	f.mu.Lock()
 	var matches []stash.Scene
-	if needle != "" {
+	if needle != nil {
 		for _, sc := range f.scenes {
 			for _, file := range sc.Files {
-				if strings.Contains(file.Path, needle) {
+				if needle(file.Path) {
 					matches = append(matches, sc)
 					break
 				}

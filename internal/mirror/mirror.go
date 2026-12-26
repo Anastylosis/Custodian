@@ -34,10 +34,6 @@ var ErrLibraryMoved = errors.New("the library changed while it was being paged")
 // skipping one hides it until the next --full.
 const sinceOverlap = time.Minute
 
-// stashLocalLayout is the zone-less notation Stash also writes and accepts,
-// next to RFC 3339.
-const stashLocalLayout = "2006-01-02 15:04:05"
-
 // Options controls one Sync call.
 type Options struct {
 	// Full resyncs the whole library and tombstones what it didn't see.
@@ -104,7 +100,7 @@ func Sync(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opti
 	}
 	kind, since := st.kind, st.since
 
-	version, err := client.Version(ctx)
+	version, err := client.ServerVersion(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("mirror: reading the server version: %w", err)
 	}
@@ -141,7 +137,7 @@ func Sync(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opti
 		ScenesSeen:   len(seen.ids),
 		FilesSeen:    seen.files,
 		ScenesGone:   goneScenes,
-		StashVersion: version,
+		StashVersion: version.Version,
 		Notes:        notes,
 		// Only a run that reached everything it asked for may move the
 		// mark: what a failed one did not reach can be older than what it
@@ -192,26 +188,13 @@ type highWater struct {
 // observe raises the mark to updatedAt if that is newer. A timestamp that
 // cannot be read is skipped: a lower mark only re-fetches.
 func (h *highWater) observe(updatedAt string) {
-	at, _, ok := parseStashTime(updatedAt)
-	if !ok {
+	at, err := time.Parse(time.RFC3339, updatedAt)
+	if err != nil {
 		return
 	}
 	if h.raw == "" || at.After(h.at) {
 		h.raw, h.at = updatedAt, at
 	}
-}
-
-// parseStashTime reads a timestamp in either notation Stash uses and
-// returns the layout to write it back in. The zone-less one is read as UTC:
-// it is only ever shifted by a duration and formatted again, never compared
-// with the workstation's clock.
-func parseStashTime(s string) (at time.Time, layout string, ok bool) {
-	for _, layout := range []string{time.RFC3339, stashLocalLayout} {
-		if at, err := time.Parse(layout, s); err == nil {
-			return at, layout, true
-		}
-	}
-	return time.Time{}, "", false
 }
 
 // start is how one Sync call begins.
@@ -263,8 +246,8 @@ func resolveStart(ctx context.Context, l *ledger.Ledger, full bool) (start, erro
 // length is taken from the workstation's clock, never a point in time: the
 // two clocks need not agree.
 func sinceFor(run *ledger.Run) (string, bool) {
-	mark, layout, ok := parseStashTime(run.HighWater)
-	if !ok {
+	mark, err := time.Parse(time.RFC3339, run.HighWater)
+	if err != nil {
 		return "", false
 	}
 	started, err := time.Parse(time.RFC3339, run.StartedAt)
@@ -278,7 +261,7 @@ func sinceFor(run *ledger.Run) (string, bool) {
 	// Both are stored in whole seconds, so the run may have been up to a
 	// second longer than their difference.
 	took := finished.Sub(started) + time.Second
-	return mark.Add(-took - sinceOverlap).Format(layout), true
+	return mark.Add(-took - sinceOverlap).Format(time.RFC3339), true
 }
 
 // tally is what one run's pages added up to.

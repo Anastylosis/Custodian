@@ -186,7 +186,7 @@ func phashReachable(ctx context.Context, gens []evidence.Generator, client serve
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if _, err := client.Version(ctx); err != nil {
+	if _, err := client.ServerVersion(ctx); err != nil {
 		name := "Stash"
 		if _, ok := client.(*coveserver.Server); ok {
 			name = "Cove"

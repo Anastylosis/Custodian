@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +27,7 @@ type creators struct {
 // read from Cove on page 1 and served from it after. Only the empty filter
 // is supported.
 func (s *Server) FindPerformers(ctx context.Context, filter stash.PerformerFilter, page, perPage int) ([]stash.Performer, int, error) {
-	if filter != (stash.PerformerFilter{}) {
+	if !reflect.ValueOf(filter).IsZero() {
 		return nil, 0, errors.New("cove: a performer filter is not supported")
 	}
 	s.creators.mu.Lock()
@@ -45,8 +46,11 @@ func (s *Server) FindPerformers(ctx context.Context, filter stash.PerformerFilte
 	return pageOf(s.creators.performers, page, perPage), len(s.creators.performers), nil
 }
 
-// Studios pages through every studio, as FindPerformers does.
-func (s *Server) Studios(ctx context.Context, page, perPage int) ([]stash.Studio, int, error) {
+// FindStudios pages through every studio, as FindPerformers does.
+func (s *Server) FindStudios(ctx context.Context, filter stash.StudioFilter, page, perPage int) ([]stash.Studio, int, error) {
+	if !reflect.ValueOf(filter).IsZero() {
+		return nil, 0, errors.New("cove: a studio filter is not supported")
+	}
 	s.creators.mu.Lock()
 	defer s.creators.mu.Unlock()
 	if page <= 1 || s.creators.studios == nil {

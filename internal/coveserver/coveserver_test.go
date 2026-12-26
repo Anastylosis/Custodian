@@ -377,13 +377,13 @@ func TestFindTag(t *testing.T) {
 	defer srv.Close()
 	s := New(Options{URL: srv.URL})
 	ctx := context.Background()
-	if id, ok, err := s.FindTag(ctx, "Quarantine"); err != nil || !ok || id != "9" {
+	if id, ok, err := s.FindTagIDByName(ctx, "Quarantine"); err != nil || !ok || id != "9" {
 		t.Errorf("FindTag = %q %v %v, want 9 (case-insensitive exact)", id, ok, err)
 	}
-	if id, ok, err := s.FindTag(ctx, "missing"); err != nil || ok || id != "" {
+	if id, ok, err := s.FindTagIDByName(ctx, "missing"); err != nil || ok || id != "" {
 		t.Errorf("FindTag(missing) = %q %v %v", id, ok, err)
 	}
-	if id, ok, err := s.FindTagByAlias(ctx, "old name"); err != nil || !ok || id != "4" {
+	if id, ok, err := s.FindTagIDByAlias(ctx, "old name"); err != nil || !ok || id != "4" {
 		t.Errorf("FindTagByAlias = %q %v %v", id, ok, err)
 	}
 }
@@ -419,7 +419,7 @@ func TestFindDuplicateScenes(t *testing.T) {
 	f.addPlain(4)
 	f.add(5, video5)
 	f.groups = [][]int{{1, 5}, {3, 404}, {2, 4}}
-	groups, err := s.FindDuplicateScenes(context.Background(), 4, 1)
+	groups, err := s.FindDuplicateScenes(context.Background(), 4, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestFindDuplicateScenes(t *testing.T) {
 	if len(f.searches) != 1 || f.searches[0] != `{"matchType":"phash","distance":4,"durationDiff":1}` {
 		t.Errorf("search = %v", f.searches)
 	}
-	if _, err := s.FindDuplicateScenes(context.Background(), 0, 0); err != nil {
+	if _, err := s.FindDuplicateScenes(context.Background(), 0, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if f.searches[1] != `{"matchType":"phash","distance":0,"durationDiff":0}` {
@@ -457,7 +457,7 @@ func TestFindDuplicateScenes(t *testing.T) {
 func TestFindDuplicateScenesDeletesAFailedSearch(t *testing.T) {
 	f, s := newFake(t)
 	f.jobFails = true
-	_, err := s.FindDuplicateScenes(context.Background(), 4, 1)
+	_, err := s.FindDuplicateScenes(context.Background(), 4, 1, nil)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("err = %v", err)
 	}
@@ -469,7 +469,7 @@ func TestFindDuplicateScenesDeletesAFailedSearch(t *testing.T) {
 func TestFindDuplicateScenesRefusesDistancesCoveCaps(t *testing.T) {
 	f, s := newFake(t)
 	for _, d := range []int{17, -1} {
-		_, err := s.FindDuplicateScenes(context.Background(), d, 1)
+		_, err := s.FindDuplicateScenes(context.Background(), d, 1, nil)
 		if err == nil || !strings.Contains(err.Error(), "16") {
 			t.Errorf("distance %d: err = %v", d, err)
 		}
@@ -482,7 +482,7 @@ func TestFindDuplicateScenesRefusesDistancesCoveCaps(t *testing.T) {
 func TestVersionStatsAndBoxes(t *testing.T) {
 	_, s := newFake(t)
 	ctx := context.Background()
-	if v, err := s.Version(ctx); err != nil || v != "cove 1.8.0" {
+	if v, err := s.ServerVersion(ctx); err != nil || v.Version != "cove 1.8.0" {
 		t.Errorf("Version = %q %v", v, err)
 	}
 	st, err := s.LibraryStats(ctx)

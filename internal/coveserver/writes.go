@@ -462,10 +462,10 @@ func (s *Server) eachVideo(tagIDs, sceneIDs []string, do func(int, []int) error)
 // finds one.
 func (s *Server) EnsureTag(ctx context.Context, name string) (string, error) {
 	for range 2 {
-		if id, ok, err := s.FindTag(ctx, name); err != nil || ok {
+		if id, ok, err := s.FindTagIDByName(ctx, name); err != nil || ok {
 			return id, err
 		}
-		if id, ok, err := s.FindTagByAlias(ctx, name); err != nil || ok {
+		if id, ok, err := s.FindTagIDByAlias(ctx, name); err != nil || ok {
 			return id, err
 		}
 		t, err := s.c.CreateTag(ctx, cove.TagCreate{Name: name})

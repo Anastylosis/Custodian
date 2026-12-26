@@ -30,7 +30,7 @@ func (g PhashGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, er
 		return nil, nil
 	}
 
-	found, err := g.Client.FindDuplicateScenes(ctx, g.Distance, g.DurationDiff)
+	found, err := g.Client.FindDuplicateScenes(ctx, g.Distance, g.DurationDiff, nil)
 	if err != nil {
 		return nil, fmt.Errorf("evidence: phash: %w", err)
 	}

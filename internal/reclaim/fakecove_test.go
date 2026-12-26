@@ -998,7 +998,9 @@ func (a *coveAdapter) ServerBackup(ctx context.Context) (server.BackupInfo, erro
 	return a.s.ServerBackup(ctx)
 }
 
-func (a *coveAdapter) Version(ctx context.Context) (string, error) { return a.s.Version(ctx) }
+func (a *coveAdapter) ServerVersion(ctx context.Context) (stash.ServerVersion, error) {
+	return a.s.ServerVersion(ctx)
+}
 
 func (a *coveAdapter) LibraryStats(ctx context.Context) (stash.LibraryStats, error) {
 	return a.s.LibraryStats(ctx)
@@ -1021,8 +1023,8 @@ func (a *coveAdapter) FindScenes(ctx context.Context, filter stash.SceneFilter, 
 	return scs, n, err
 }
 
-func (a *coveAdapter) FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64) ([][]stash.Scene, error) {
-	gs, err := a.s.FindDuplicateScenes(ctx, distance, durationDiff)
+func (a *coveAdapter) FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64, filter *stash.SceneFilter) ([][]stash.Scene, error) {
+	gs, err := a.s.FindDuplicateScenes(ctx, distance, durationDiff, filter)
 	for _, g := range gs {
 		for i := range g {
 			g[i] = a.back(g[i])
@@ -1035,8 +1037,8 @@ func (a *coveAdapter) FindPerformers(ctx context.Context, f stash.PerformerFilte
 	return a.s.FindPerformers(ctx, f, page, perPage)
 }
 
-func (a *coveAdapter) Studios(ctx context.Context, page, perPage int) ([]stash.Studio, int, error) {
-	return a.s.Studios(ctx, page, perPage)
+func (a *coveAdapter) FindStudios(ctx context.Context, f stash.StudioFilter, page, perPage int) ([]stash.Studio, int, error) {
+	return a.s.FindStudios(ctx, f, page, perPage)
 }
 
 func (a *coveAdapter) MoveFiles(ctx context.Context, fileIDs []string, to stash.MoveTarget) error {
@@ -1076,13 +1078,13 @@ func (a *coveAdapter) EnsureTag(ctx context.Context, name string) (string, error
 	return a.model("tag", id), err
 }
 
-func (a *coveAdapter) FindTag(ctx context.Context, name string) (string, bool, error) {
-	id, ok, err := a.s.FindTag(ctx, name)
+func (a *coveAdapter) FindTagIDByName(ctx context.Context, name string) (string, bool, error) {
+	id, ok, err := a.s.FindTagIDByName(ctx, name)
 	return a.model("tag", id), ok, err
 }
 
-func (a *coveAdapter) FindTagByAlias(ctx context.Context, alias string) (string, bool, error) {
-	id, ok, err := a.s.FindTagByAlias(ctx, alias)
+func (a *coveAdapter) FindTagIDByAlias(ctx context.Context, alias string) (string, bool, error) {
+	id, ok, err := a.s.FindTagIDByAlias(ctx, alias)
 	return a.model("tag", id), ok, err
 }
 

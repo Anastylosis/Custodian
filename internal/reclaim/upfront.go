@@ -45,7 +45,7 @@ func PlannedStashIDDrops(ctx context.Context, l *ledger.Ledger, groups []ledger.
 				losers = append(losers, scene(id))
 			}
 		}
-		_, conflicts := stash.Union(scene(g.Keeper), losers, stash.DefaultUnionPolicy())
+		_, conflicts := stash.Union(scene(g.Keeper), losers, unionPolicy())
 		for _, c := range conflicts {
 			out = append(out, StashIDDrop{Signature: g.Signature, Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
 		}

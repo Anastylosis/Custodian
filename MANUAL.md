@@ -105,7 +105,8 @@ few scenes to reappear in every incremental count.
 When no completed sync has a mark to offer, a plain `sync` is a full one and
 says why (`why full:`). That is the case for a new ledger, and once for a
 ledger written before the mark was recorded: the old mark could already have
-been pushed past scenes a failed sync never reached, so it is not trusted.
+been pushed past scenes a failed sync never reached, so it is not trusted. A
+mark without a time zone gets the same treatment, as Stash cannot compare it.
 
 Incremental sync cannot see a scene that was deleted from Stash outright —
 there is no `updated_at` event for "this row is gone". Run `--full`

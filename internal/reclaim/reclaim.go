@@ -733,7 +733,7 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 		return err
 	}
 
-	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
+	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), unionPolicy())
 	fields := unionFields(update)
 	step := &UnionStep{
 		Scene: keeper.ID, Fields: fields,
@@ -798,9 +798,9 @@ func (a *applier) ownTags(ctx context.Context) (*ownTags, error) {
 
 // tagID finds a tag by name, else by alias; "" when there is none.
 func tagID(ctx context.Context, c server.Server, name string) (string, error) {
-	id, found, err := c.FindTag(ctx, name)
+	id, found, err := c.FindTagIDByName(ctx, name)
 	if err == nil && !found {
-		id, _, err = c.FindTagByAlias(ctx, name)
+		id, _, err = c.FindTagIDByAlias(ctx, name)
 	}
 	if err != nil {
 		return "", fmt.Errorf("reclaim: looking up tag %s: %w", name, err)

@@ -133,9 +133,8 @@ func TestSyncIncrementalPassesUpdatedAfter(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed a complete sync so there is a high-water mark, forcing
-	// incremental mode. The mark is in Stash's zone-less notation here, and
-	// must go back in the same one.
-	seedCompleteSync(t, l, "2024-06-15 00:00:00", 9)
+	// incremental mode.
+	seedCompleteSync(t, l, "2024-06-15T00:00:00Z", 9)
 
 	client := stash.NewClient(srv.URL)
 	report, err := Sync(ctx, client, l, Options{PerPage: 100})
@@ -148,7 +147,7 @@ func TestSyncIncrementalPassesUpdatedAfter(t *testing.T) {
 	}
 	// The mark less the seeded run's 9s (+1s, its clock is whole seconds)
 	// and the one-minute overlap.
-	const wantSince = "2024-06-14 23:58:50"
+	const wantSince = "2024-06-14T23:58:50Z"
 	if report.Since != wantSince {
 		t.Errorf("Since = %q, want %q", report.Since, wantSince)
 	}

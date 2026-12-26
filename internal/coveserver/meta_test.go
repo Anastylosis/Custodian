@@ -97,7 +97,7 @@ func TestPerformersAndStudiosPageThroughOneRead(t *testing.T) {
 	if _, _, err := s.FindPerformers(ctx, stash.PerformerFilter{NameContains: "x"}, 1, 2); err == nil {
 		t.Error("a performer filter was dropped silently")
 	}
-	ss, total, err := s.Studios(ctx, 1, 1000)
+	ss, total, err := s.FindStudios(ctx, stash.StudioFilter{}, 1, 1000)
 	if err != nil || total != 1 || ss[0].Name != "S" || ss[0].Aliases[0] != "T" {
 		t.Errorf("studios = %+v, %d, %v", ss, total, err)
 	}

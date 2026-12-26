@@ -310,7 +310,6 @@ func TestSinceFor(t *testing.T) {
 		{"five-minute run", "2024-06-15T10:00:00Z", "2024-07-01T00:00:00Z", "2024-07-01T00:05:00Z", "2024-06-15T09:53:59Z"},
 		{"offset kept", "2024-06-15T10:00:00+02:00", "2024-07-01T00:00:00Z", "2024-07-01T00:00:00Z", "2024-06-15T09:58:59+02:00"},
 		{"fraction floored", "2024-06-15T10:00:00.75Z", "2024-07-01T00:00:00Z", "2024-07-01T00:00:00Z", "2024-06-15T09:58:59Z"},
-		{"zone-less notation kept", "2024-06-15 00:00:30", "2024-07-01T00:00:00Z", "2024-07-01T00:00:00Z", "2024-06-14 23:59:29"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,5 +318,26 @@ func TestSinceFor(t *testing.T) {
 				t.Errorf("sinceFor = %q, %v, want %q", got, ok, tc.want)
 			}
 		})
+	}
+}
+
+// Stash compares updated_at as text, so a mark without a zone selects the
+// wrong scenes: it is not sent, and the full sync replaces it.
+func TestZoneLessMarkGivesAFullSyncOnce(t *testing.T) {
+	f := &fakeStash{pages: []string{pageOf(1, datedScene("5", "2024-06-16T10:00:00Z"))}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	l := newTestLedger(t)
+	ctx := context.Background()
+	seedCompleteSync(t, l, "2024-06-15 00:00:00", 9)
+
+	for i, want := range []string{"full", "incremental"} {
+		report, err := Sync(ctx, stash.NewClient(srv.URL), l, Options{PerPage: 100})
+		if err != nil {
+			t.Fatalf("Sync %d: %v", i+1, err)
+		}
+		if report.Kind != want {
+			t.Errorf("sync %d is %q (%s), want %q", i+1, report.Kind, report.FullReason, want)
+		}
 	}
 }

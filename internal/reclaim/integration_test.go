@@ -470,6 +470,8 @@ func TestIntegrationApplyThenPrune(t *testing.T) {
 
 	// --- 3. Apply again: nothing left at verdict `certain`, so it is a
 	// no-op — the idempotency Apply promises. -----------------------------
+	// Stash names a backup by the second, and one is never overwritten.
+	applyOpts.BackupDir = t.TempDir()
 	rep2, err := Apply(ctx, client, l, applyOpts)
 	if err != nil {
 		t.Fatalf("Apply (second run): %v", err)

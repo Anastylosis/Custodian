@@ -24,6 +24,10 @@ func TestChangesJSONIsAppendOnlyAcrossRuns(t *testing.T) {
 		t.Fatalf("Apply 1: %v", err)
 	}
 
+	// The fake names every backup alike, and a backup is never overwritten.
+	if err := os.Remove(rep1.Backup.File); err != nil {
+		t.Fatal(err)
+	}
 	scenes2 := []stash.Scene{
 		scene("20", "/data/b/keep.mp4", 4<<30),
 		scene("21", "/data/b/clip.mp4", 2<<30, withTitle("Second")),

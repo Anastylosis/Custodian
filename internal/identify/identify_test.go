@@ -206,7 +206,7 @@ func TestIdentifyByURLRemoteSiteIDHandsSceneToMetadataIdentify(t *testing.T) {
 	l := newLedger(t)
 	seedScenes(t, l, sc)
 
-	rep, err := Identify(context.Background(), c, l, Options{Via: "url", Commit: true, Delay: -1})
+	rep, err := Identify(context.Background(), c, l, Options{Via: "url", Endpoint: "https://box.test/graphql", Commit: true, Delay: -1})
 	if err != nil {
 		t.Fatalf("Identify: %v", err)
 	}

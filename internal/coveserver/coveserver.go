@@ -96,12 +96,12 @@ func New(o Options) *Server {
 func (s *Server) FullSyncOnly() string { return fullSyncReason }
 
 // Version is Cove's version, prefixed "cove " so a run record reads as Cove.
-func (s *Server) Version(ctx context.Context) (string, error) {
+func (s *Server) ServerVersion(ctx context.Context) (stash.ServerVersion, error) {
 	st, err := s.c.Status(ctx)
 	if err != nil {
-		return "", err
+		return stash.ServerVersion{}, err
 	}
-	return "cove " + st.Version, nil
+	return stash.ServerVersion{Version: "cove " + st.Version}, nil
 }
 
 // LibraryStats maps Cove's library totals onto Stash's.
@@ -284,8 +284,12 @@ feed:
 
 // FindDuplicateScenes runs Cove's phash duplicate search, waits for it and
 // returns its groups, each video read in full. Cove groups transitively and
-// never farther apart than MaxPhashDistance.
-func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64) (_ [][]stash.Scene, err error) {
+// never farther apart than MaxPhashDistance. Only the whole library can be
+// searched: a filter is refused.
+func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, durationDiff float64, filter *stash.SceneFilter) (_ [][]stash.Scene, err error) {
+	if filter != nil {
+		return nil, errors.New("cove: a duplicate search over a scene filter is not supported")
+	}
 	if distance < 0 || distance > MaxPhashDistance {
 		return nil, fmt.Errorf("cove: phash distance %d is outside what Cove's duplicate search allows (0 to %d)", distance, MaxPhashDistance)
 	}
@@ -343,13 +347,13 @@ func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, duration
 	return out, nil
 }
 
-// FindTag finds a tag by name, case-insensitively.
-func (s *Server) FindTag(ctx context.Context, name string) (string, bool, error) {
+// FindTagIDByName finds a tag by name, case-insensitively.
+func (s *Server) FindTagIDByName(ctx context.Context, name string) (string, bool, error) {
 	return tagID(s.c.FindTagByName(ctx, name))
 }
 
-// FindTagByAlias finds the tag carrying alias.
-func (s *Server) FindTagByAlias(ctx context.Context, alias string) (string, bool, error) {
+// FindTagIDByAlias finds the tag carrying alias.
+func (s *Server) FindTagIDByAlias(ctx context.Context, alias string) (string, bool, error) {
 	return tagID(s.c.FindTagByAlias(ctx, alias))
 }
 
