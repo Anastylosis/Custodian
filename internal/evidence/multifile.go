@@ -175,10 +175,11 @@ func differingFingerprints(a, b ledger.SceneFile) string {
 // chooseMultifileWinner picks which of a scene's byte-equivalent files to
 // keep: filed beats not filed, by the configured keeper rules' own test;
 // among files tied on that, a structured basename (stash.ParseFilename ok)
-// beats one that doesn't parse; the remaining tie falls to the lowest file
-// id, for a deterministic pick. Quality never enters into it because the
-// files are the same bytes — which is why this is only ever called on files
-// allSameBytes has passed.
+// beats one that doesn't parse, and a readable one beats a hash or a counter
+// (readableName); the remaining tie falls to the lowest file id, for a
+// deterministic pick. Quality never enters into it because the files are the
+// same bytes — which is why this is only ever called on files allSameBytes
+// has passed.
 func chooseMultifileWinner(files []ledger.SceneFile, filed func(string) bool) (ledger.SceneFile, string) {
 	best := files[0]
 	for _, f := range files[1:] {
@@ -186,7 +187,7 @@ func chooseMultifileWinner(files []ledger.SceneFile, filed func(string) bool) (l
 			best = f
 		}
 	}
-	return best, multifileWinReason(best, filed)
+	return best, multifileWinReason(best, files, filed)
 }
 
 // betterMultifileFile reports whether a should be preferred over b.
@@ -204,6 +205,9 @@ func betterMultifileFile(a, b ledger.SceneFile, filed func(string) bool) bool {
 	if pa != pb {
 		return pa
 	}
+	if ra, rb := readableName(a.Basename), readableName(b.Basename); ra != rb {
+		return ra
+	}
 	return lowerFileID(a.ID, b.ID)
 }
 
@@ -220,12 +224,19 @@ func lowerFileID(a, b string) bool {
 	return a < b
 }
 
-func multifileWinReason(f ledger.SceneFile, filed func(string) bool) string {
+func multifileWinReason(f ledger.SceneFile, files []ledger.SceneFile, filed func(string) bool) string {
 	if filed(f.Path) {
 		return "filed"
 	}
 	if _, ok := stash.ParseFilename(f.Basename); ok {
 		return "structured basename"
+	}
+	if readableName(f.Basename) {
+		for _, o := range files {
+			if (o.Duration > 0) == (f.Duration > 0) && !readableName(o.Basename) {
+				return "readable basename"
+			}
+		}
 	}
 	return "tie: lowest file id"
 }

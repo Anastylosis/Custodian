@@ -216,7 +216,8 @@ the file you do not want — and `sync`.
 Among files that *are* the same bytes, the one kept is the filed one (by the
 same test `plan`'s location rule uses — the organize template's base, never
 a staging prefix, never `quarantine.dir`), then the one with a structured
-basename, then the lowest file id.
+basename, then one with a readable name (at least one real word, unlike a
+hash, `1080p` or `IMG_0042`), then the lowest file id.
 
 `partial` and `mistag` come from a canonical runtime, and `scan` reaches them
 itself for every group whose scenes all have one on file: the generators'
