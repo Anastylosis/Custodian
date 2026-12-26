@@ -130,7 +130,7 @@ func TestIntegrationCoveApplyPruneUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(k.Files) != 1 || k.Files[0].Path != "/media/a/alpha.mp4" || len(k.RemoteIDs) != 1 || slices.ContainsFunc(k.Tags, func(t cove.TagRef) bool { return t.Name == "_custodian_quarantine" }) {
+	if len(k.Files) != 1 || k.Files[0].Path != "/media/a/alpha.mp4" || len(k.RemoteIDs) != 1 || slices.ContainsFunc(k.Tags, func(t cove.Tag) bool { return t.Name == "_custodian_quarantine" }) {
 		t.Errorf("keeper after prune: files %+v remote ids %v tags %+v", k.Files, k.RemoteIDs, k.Tags)
 	}
 	if !strings.Contains(out, "/media/q/alpha-low.en.srt stays — following the keeper would rename it alpha.en.srt") || !strings.Contains(out, "reclaimed: 1 groups") {

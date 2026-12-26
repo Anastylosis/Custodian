@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,7 +96,7 @@ func New(o Options) *Server {
 // FullSyncOnly says why a sync from Cove is always full.
 func (s *Server) FullSyncOnly() string { return fullSyncReason }
 
-// Version is Cove's version, prefixed "cove " so a run record reads as Cove.
+// ServerVersion is Cove's version, prefixed "cove " so a run record reads as Cove.
 func (s *Server) ServerVersion(ctx context.Context) (stash.ServerVersion, error) {
 	st, err := s.c.Status(ctx)
 	if err != nil {
@@ -161,7 +162,7 @@ func (s *Server) FindScenes(ctx context.Context, filter stash.SceneFilter, page,
 	var ids []int
 	total := 0
 	for i := range per {
-		vs, t, err := s.c.FindVideos(ctx, f, (page-1)*per+i+1, sub)
+		vs, t, err := s.c.FindVideos(ctx, f, cove.ListOptions{Page: (page-1)*per + i + 1, PerPage: sub})
 		if err != nil {
 			return nil, 0, fmt.Errorf("cove: listing videos: %w", err)
 		}
@@ -216,7 +217,12 @@ func videoFilter(f stash.SceneFilter) (cove.VideoFilter, error) {
 	if len(refused) > 0 {
 		return cove.VideoFilter{}, fmt.Errorf("cove: scene filter on %s is not supported yet", strings.Join(refused, ", "))
 	}
-	return cove.VideoFilter{PathIncludes: f.PathContains, HasRemoteID: f.HasStashID}, nil
+	out := cove.VideoFilter{PathIncludes: f.PathContains, HasRemoteID: f.HasStashID}
+	f.PathContains, f.HasStashID = "", nil
+	if !reflect.ValueOf(f).IsZero() {
+		return cove.VideoFilter{}, fmt.Errorf("cove: scene filter %+v is not supported", f)
+	}
+	return out, nil
 }
 
 // scenes reads the videos with ids concurrently, in order. One that Cove no
@@ -298,7 +304,7 @@ func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, duration
 		// Stash's "leave duration out"; Cove has no such switch.
 		durationDiff = 1e6
 	}
-	started, err := s.c.StartDuplicateSearch(ctx, cove.DuplicateSearch{
+	started, err := s.c.StartDuplicateSearch(ctx, cove.DuplicateSearchOptions{
 		MatchType:    cove.MatchPhash,
 		Distance:     distance,
 		DurationDiff: durationDiff,
@@ -317,7 +323,7 @@ func (s *Server) FindDuplicateScenes(ctx context.Context, distance int, duration
 	if _, err := s.c.WaitJob(wctx, started.JobID, s.poll); err != nil {
 		return nil, fmt.Errorf("cove: waiting for the duplicate search: %w", err)
 	}
-	groups, err := s.c.DuplicateGroups(ctx, started.SearchID)
+	groups, err := s.c.DuplicateGroups(ctx, started.SearchID, "")
 	if err != nil {
 		return nil, fmt.Errorf("cove: reading duplicate groups: %w", err)
 	}

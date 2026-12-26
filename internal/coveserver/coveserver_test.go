@@ -404,6 +404,8 @@ func TestFindScenesFilters(t *testing.T) {
 		{TagNames: []string{"x"}},
 		{MultiFile: &yes},
 		{PerformerName: "Ann"},
+		{TitleContains: "x"},
+		{Criteria: map[string]any{"title": "x"}},
 	} {
 		if _, _, err := s.FindScenes(context.Background(), bad, 1, 10); err == nil {
 			t.Errorf("filter %+v was accepted; an ignored filter would match everything", bad)

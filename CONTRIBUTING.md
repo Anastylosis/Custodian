@@ -135,7 +135,7 @@ set and watch them fail.
 ### Cove integration
 
 The Cove tests (`cove_*integration_test.go` in `internal/cli`) run against a
-throwaway Cove 1.8.0 that `dev/cove` boots in Docker, the way CI's
+throwaway Cove 1.9.0 that `dev/cove` boots in Docker, the way CI's
 `Cove integration` job does:
 
 ```sh

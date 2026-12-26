@@ -160,7 +160,7 @@ func (fz *fuzz) reset() {
 		t.Fatal(err)
 	}
 	for _, v := range vs {
-		if err := fz.c.DeleteVideo(fz.ctx(), v.ID, true); err != nil && !errors.Is(err, cove.ErrNotFound) {
+		if err := fz.c.DeleteVideo(fz.ctx(), v.ID, cove.VideoDeletion{Files: true}); err != nil && !errors.Is(err, cove.ErrNotFound) {
 			t.Fatal(err)
 		}
 	}
@@ -393,7 +393,7 @@ func (fz *fuzz) link() {
 		if m == nil {
 			continue
 		}
-		if _, err := fz.c.SetVideoRemoteIDs(fz.ctx(), v.ID, []cove.RemoteID{{Endpoint: fuzzEndpoint, RemoteID: "content-" + m[1]}}); err != nil {
+		if _, err := fz.c.UpdateVideo(fz.ctx(), v.ID, cove.VideoUpdate{RemoteIDs: []cove.RemoteID{{Endpoint: fuzzEndpoint, RemoteID: "content-" + m[1]}}}); err != nil {
 			fz.t.Fatal(err)
 		}
 	}

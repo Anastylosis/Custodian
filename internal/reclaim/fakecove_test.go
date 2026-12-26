@@ -326,7 +326,7 @@ func (fc *fakeCove) video(sc stash.Scene) cove.Video {
 		if name == "" {
 			name = t.Name
 		}
-		v.Tags = append(v.Tags, cove.TagRef{ID: fc.ids["tag"].num(t.ID), Name: name, Aliases: []string{}})
+		v.Tags = append(v.Tags, cove.Tag{ID: fc.ids["tag"].num(t.ID), Name: name, Aliases: []string{}})
 	}
 	for _, pf := range sc.Performers {
 		v.Performers = append(v.Performers, cove.PerformerRef{ID: fc.ids["performer"].num(pf.ID), Name: pf.Name})

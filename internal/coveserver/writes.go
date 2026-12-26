@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -558,6 +559,8 @@ func refuseUnrepresentable(u stash.SceneUpdate) error {
 		return errors.New("cove: galleries are not supported")
 	case u.CoverImage != nil:
 		return errors.New("cove: setting a cover image is not supported")
+	case u.ProductionDate != nil, u.Groups != nil, u.CustomFields != nil, u.PlayDuration != nil:
+		return errors.New("cove: production date, groups, custom fields and play duration are not supported")
 	}
 	return nil
 }
@@ -741,7 +744,7 @@ func (s *Server) write(ctx context.Context, id int, have, want videoState) error
 		o := want.organized
 		u.Organized = &o
 	}
-	if u != (cove.VideoUpdate{}) {
+	if !reflect.ValueOf(u).IsZero() {
 		if _, err := s.c.UpdateVideo(ctx, id, u); err != nil {
 			return fmt.Errorf("cove: updating video %d: %w", id, err)
 		}
@@ -768,7 +771,7 @@ func (s *Server) write(ctx context.Context, id int, have, want videoState) error
 		}
 	}
 	if !sameSet(have.remoteIDs, want.remoteIDs) {
-		if _, err := s.c.SetVideoRemoteIDs(ctx, id, want.remoteIDs); err != nil {
+		if _, err := s.c.UpdateVideo(ctx, id, cove.VideoUpdate{RemoteIDs: append([]cove.RemoteID{}, want.remoteIDs...)}); err != nil {
 			return fmt.Errorf("cove: setting the remote ids of video %d: %w", id, err)
 		}
 	}

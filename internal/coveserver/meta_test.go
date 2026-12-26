@@ -147,7 +147,7 @@ func TestIdentifyAndGenerateOnCove(t *testing.T) {
 	if err != nil || id != "j1" {
 		t.Fatalf("identify = %q, %v", id, err)
 	}
-	if m.count(`POST /api/metadata/identify {"videoIds":[7],"sources":["https://box/graphql"]}`) != 1 {
+	if m.count(`POST /api/metadata/identify {"videoIds":[7],"sources":["https://box/graphql"],"fieldStrategies":{}}`) != 1 {
 		t.Errorf("identify sent as %v", m.reqs)
 	}
 	if _, err := s.MetadataGenerate(ctx, stash.GenerateOptions{SceneIDs: []string{"7"}, Phashes: true, Covers: true}); err == nil {
@@ -156,7 +156,7 @@ func TestIdentifyAndGenerateOnCove(t *testing.T) {
 	if id, err := s.MetadataGenerate(ctx, stash.GenerateOptions{SceneIDs: []string{"7"}, Phashes: true}); err != nil || id != "j1" {
 		t.Fatalf("generate = %q, %v", id, err)
 	}
-	if m.count(`POST /api/metadata/generate {"videoIds":[7],"phashes":true,"md5":false,"thumbnails":false,"overwrite":false}`) != 1 {
+	if m.count(`POST /api/metadata/generate {"videoIds":[7],"thumbnails":false,"previews":false,"sprites":false,"vrStereo":false,"segmentCovers":false,"phashes":true,"md5":false,"imageThumbnails":false,"imagePhashes":false,"galleryThumbnails":false,"audioPhashes":false,"textPhashes":false,"overwrite":false}`) != 1 {
 		t.Errorf("generate sent as %v", m.reqs)
 	}
 	j, ok, err := s.FindJob(ctx, "j1")

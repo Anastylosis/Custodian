@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Anastylosis/Custodian/internal/server"
 	cove "github.com/Anastylosis/cove-go"
@@ -23,7 +24,7 @@ type creators struct {
 	studios    []stash.Studio
 }
 
-// FindPerformers pages through every performer, in id order. The list is
+// FindPerformers pages through every performer, oldest first. The list is
 // read from Cove on page 1 and served from it after. Only the empty filter
 // is supported.
 func (s *Server) FindPerformers(ctx context.Context, filter stash.PerformerFilter, page, perPage int) ([]stash.Performer, int, error) {
@@ -33,7 +34,7 @@ func (s *Server) FindPerformers(ctx context.Context, filter stash.PerformerFilte
 	s.creators.mu.Lock()
 	defer s.creators.mu.Unlock()
 	if page <= 1 || s.creators.performers == nil {
-		ps, err := s.c.FindAllPerformers(ctx)
+		ps, err := s.c.FindAllPerformers(ctx, cove.PerformerFilter{})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -54,7 +55,7 @@ func (s *Server) FindStudios(ctx context.Context, filter stash.StudioFilter, pag
 	s.creators.mu.Lock()
 	defer s.creators.mu.Unlock()
 	if page <= 1 || s.creators.studios == nil {
-		ss, err := s.c.FindAllStudios(ctx)
+		ss, err := s.c.FindAllStudios(ctx, cove.StudioFilter{})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -130,9 +131,9 @@ func (s *Server) ScrapeMultiScenes(ctx context.Context, endpoint string, sceneID
 			}
 		}
 	}
-	byID := map[string]cove.MetadataServerMatch{}
+	byID := map[string]cove.MetadataServerVideo{}
 	if len(remote) > 0 {
-		ms, err := s.c.FindVideosByRemoteIDs(ctx, endpoint, remote)
+		ms, err := s.c.FetchMetadataServerVideos(ctx, endpoint, remote)
 		if err != nil {
 			return nil, fmt.Errorf("cove: looking up %d entries on %s: %w", len(remote), endpoint, err)
 		}
@@ -166,7 +167,7 @@ func (s *Server) ScrapeMultiScenes(ctx context.Context, endpoint string, sceneID
 	return out, nil
 }
 
-func scrapedFromMatch(m cove.MetadataServerMatch) stash.ScrapedScene {
+func scrapedFromMatch(m cove.MetadataServerVideo) stash.ScrapedScene {
 	sc := stash.ScrapedScene{
 		Title: deref(m.Title), Code: deref(m.Code), Date: deref(m.Date), Details: deref(m.Details),
 		Director: deref(m.Director), Image: deref(m.ImageURL), URLs: m.URLs, RemoteSiteID: m.ID,
@@ -262,20 +263,28 @@ func (s *Server) MetadataGenerate(ctx context.Context, opts stash.GenerateOption
 func generateEmpty(o stash.GenerateOptions) bool {
 	return !o.Covers && !o.Sprites && !o.Previews && !o.ImagePreviews && !o.Markers && !o.Transcodes &&
 		!o.ForceTranscodes && !o.InteractiveHeatmapsSpeeds && !o.ImagePhashes && !o.ImageThumbnails &&
-		!o.ClipPreviews && len(o.Paths) == 0
+		!o.ClipPreviews && !o.Overwrite && len(o.Paths) == 0
+}
+
+func stamp(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.Format(time.RFC3339)
+	return &s
 }
 
 // FindJob reads a Cove job in Stash's terms. The description carries Cove's
-// summary of the outcome ("Identified 1 of 2 videos, 1 unmatched.").
+// summary of the outcome ("Researched 2 videos: 1 applied, …").
 func (s *Server) FindJob(ctx context.Context, id string) (*stash.Job, bool, error) {
-	j, err := s.c.Job(ctx, id)
+	j, err := s.c.GetJob(ctx, id)
 	if errors.Is(err, cove.ErrNotFound) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	out := &stash.Job{ID: j.ID, Description: j.Description, Error: j.Error, StartTime: j.StartedAt, EndTime: j.CompletedAt}
+	out := &stash.Job{ID: j.ID, Description: j.Description, Error: j.Error, StartTime: stamp(j.StartedAt), EndTime: stamp(j.CompletedAt)}
 	if j.SubTask != "" {
 		out.Description = strings.TrimSpace(strings.TrimSuffix(j.Description, ":") + ": " + j.SubTask)
 	}

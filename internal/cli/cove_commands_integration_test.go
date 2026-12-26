@@ -125,7 +125,7 @@ func TestIntegrationCoveCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.SetVideoRemoteIDs(ctx, v, append(vid.RemoteIDs, cove.RemoteID{Endpoint: box, RemoteID: vid.RemoteIDs[0].RemoteID})); err != nil {
+		if _, err := c.UpdateVideo(ctx, v, cove.VideoUpdate{RemoteIDs: append(vid.RemoteIDs, cove.RemoteID{Endpoint: box, RemoteID: vid.RemoteIDs[0].RemoteID})}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -191,7 +191,7 @@ func TestIntegrationCoveCommands(t *testing.T) {
 		t.Errorf("identify --via stash-box dry run:\n%s", out)
 	}
 	out = run("identify", "--via", "stash-box", "--endpoint", box, "--commit", "--yes")
-	if !strings.Contains(out, "Identified 1 of 1 videos") || !strings.Contains(out, "1 scene(s) gained a stash_id") {
+	if !strings.Contains(out, "Researched 1 video: 1 applied") || !strings.Contains(out, "1 scene(s) gained a stash_id") {
 		t.Errorf("identify --via stash-box:\n%s", out)
 	}
 

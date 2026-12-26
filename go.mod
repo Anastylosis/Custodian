@@ -3,7 +3,7 @@ module github.com/Anastylosis/Custodian
 go 1.26.12
 
 require (
-	github.com/Anastylosis/cove-go v0.2.0
+	github.com/Anastylosis/cove-go v1.0.0
 	github.com/Anastylosis/stash-go v1.1.0
 	github.com/Anastylosis/subtitlematch v0.4.0
 	github.com/pkg/sftp v1.13.13

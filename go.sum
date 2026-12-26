@@ -1,5 +1,5 @@
-github.com/Anastylosis/cove-go v0.2.0 h1:XS5+ikCkq4SyuKWrYWH1I5OrFYMdUrNv7TJTqWPSB7w=
-github.com/Anastylosis/cove-go v0.2.0/go.mod h1:Jna2jOmfJDF1NJXIdYmcfjUMDDy2vvPzpwSQQPjbBnk=
+github.com/Anastylosis/cove-go v1.0.0 h1:95W7Sq14SRu9G2JVlaiiuwaBPA6xWF9k6ZHQzRFVpFU=
+github.com/Anastylosis/cove-go v1.0.0/go.mod h1:5RqDrnRPsza3N2Wk8tPMTN+u1CgEXf01T7vVSNzvJd0=
 github.com/Anastylosis/stash-go v1.1.0 h1:vTAMrU+lYW4j4pLLDjQiKQB9KahBRtFHhou8pbHzSiY=
 github.com/Anastylosis/stash-go v1.1.0/go.mod h1:KVTlDG99A9Hd6xenE1GWXdXmvZb2RniNSo5VyZ1Q1HI=
 github.com/Anastylosis/subtitlematch v0.4.0 h1:yCO48mnNWXQpN4jvkDy6J4/bxztDb/1GUzVTGXK8+TE=
@@ -34,6 +34,8 @@ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZN
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
+github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
+github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=
 github.com/spf13/pflag v1.0.9 h1:9exaQaMOCwffKiiiYk6/BndUBv+iRViNW+4lEMi0PvY=

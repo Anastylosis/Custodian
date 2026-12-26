@@ -60,7 +60,7 @@ func TestGeneratePhashesOnCove(t *testing.T) {
 	if rep.JobID != "g1" || rep.JobStatus != string(stash.JobFinished) || rep.Resynced != 1 {
 		t.Errorf("report = %+v", rep)
 	}
-	if len(sent) != 1 || !strings.Contains(sent[0], `"videoIds":[3],"phashes":true`) {
+	if len(sent) != 1 || !strings.Contains(sent[0], `"videoIds":[3]`) || !strings.Contains(sent[0], `"phashes":true`) || strings.Count(sent[0], "true") != 1 {
 		t.Errorf("generate sent %v", sent)
 	}
 	gap, err := l.PhashGapScenes(ctx)

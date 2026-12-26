@@ -1373,10 +1373,11 @@ Every command runs on Cove. Where Cove works differently from Stash:
   FSS works as on Stash.
 - `identify` — `--via stash-box` pre-screens with a fingerprint search
   through Cove's metadata server and hands the selected videos to Cove's own
-  identify job. Cove applies a match only within its identify settings (by
-  default at least four fingerprint matches and 5 s of duration), so a
+  identify job. Cove scores each candidate and applies one only at or above
+  the confidence its identify settings ask for (95% by default), so a
   selected video may stay unidentified; the report quotes Cove's own count
-  ("Identified 1 of 2 videos, 1 unmatched."). `--via url` asks Cove's video
+  ("Researched 2 videos: 1 applied, 1 below 95% confidence, …"). It fills
+  empty fields and leaves the ones already set. `--via url` asks Cove's video
   scrapers (Stash-format YAML scrapers in Cove's scraper folder work) about
   each URL; the empty fields are filled as on Stash. It needs no metadata
   server, unless a scrape names a stash-box entry, which is then handed to
