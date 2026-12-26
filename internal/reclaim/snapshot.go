@@ -25,14 +25,12 @@ type fieldSnapshot struct {
 	PerformerIDs []string        `json:"performer_ids,omitempty"`
 	GalleryIDs   []string        `json:"gallery_ids,omitempty"`
 	StashIDs     []stash.StashID `json:"stash_ids,omitempty"`
-}
 
-// unionPolicy is what apply carries from the losers onto the keeper: only
-// fields fieldSnapshot records, since undo can put back nothing else.
-func unionPolicy() stash.UnionPolicy {
-	p := stash.DefaultUnionPolicy()
-	p.Groups, p.ProductionDate, p.CustomFields = stash.Keep, stash.Keep, stash.Keep
-	return p
+	ProductionDate *string                 `json:"production_date,omitempty"`
+	Groups         []stash.SceneGroupInput `json:"groups,omitempty"`
+	// CustomFields holds the keys the union set. It only sets keys the
+	// keeper lacks, so the before-state never has any.
+	CustomFields map[string]any `json:"custom_fields,omitempty"`
 }
 
 // snapshotBefore reads the keeper's current values for exactly the named
@@ -91,18 +89,29 @@ func snapshotBefore(keeper *stash.Scene, fields []string) fieldSnapshot {
 	if has("stash_ids") {
 		s.StashIDs = append([]stash.StashID(nil), keeper.StashIDs...)
 	}
+	if has("production_date") {
+		v := keeper.ProductionDate
+		s.ProductionDate = &v
+	}
+	if has("groups") {
+		s.Groups = groupsOf(keeper.Groups)
+	}
 	return s
 }
 
 // snapshotAfter reads the union's new values straight off the SceneUpdate it
 // computed — every field there is already exactly what the union set.
 func snapshotAfter(u stash.SceneUpdate) fieldSnapshot {
-	return fieldSnapshot{
+	s := fieldSnapshot{
 		Title: u.Title, Code: u.Code, Date: u.Date, Details: u.Details, Director: u.Director,
 		StudioID: u.StudioID, Rating100: u.Rating100, Organized: u.Organized,
 		URLs: u.URLs, TagIDs: u.TagIDs, PerformerIDs: u.PerformerIDs, GalleryIDs: u.GalleryIDs,
-		StashIDs: u.StashIDs,
+		StashIDs: u.StashIDs, ProductionDate: u.ProductionDate, Groups: u.Groups,
 	}
+	if u.CustomFields != nil {
+		s.CustomFields = u.CustomFields.Partial
+	}
+	return s
 }
 
 // fieldValue reads one named field out of a snapshot as a plain value, for
@@ -141,6 +150,12 @@ func fieldValue(s fieldSnapshot, name string) any {
 		return s.GalleryIDs
 	case "stash_ids":
 		return s.StashIDs
+	case "production_date":
+		return derefStr(s.ProductionDate)
+	case "groups":
+		return s.Groups
+	case "custom_fields":
+		return s.CustomFields
 	default:
 		return nil
 	}
@@ -173,6 +188,14 @@ func galleryIDsOf(galleries []stash.Gallery) []string {
 	out := make([]string, len(galleries))
 	for i, g := range galleries {
 		out[i] = g.ID
+	}
+	return out
+}
+
+func groupsOf(groups []stash.SceneGroup) []stash.SceneGroupInput {
+	out := make([]stash.SceneGroupInput, len(groups))
+	for i, g := range groups {
+		out[i] = stash.SceneGroupInput{GroupID: g.Group.ID, SceneIndex: g.SceneIndex}
 	}
 	return out
 }

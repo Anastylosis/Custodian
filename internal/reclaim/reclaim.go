@@ -733,7 +733,7 @@ func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash
 		return err
 	}
 
-	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), unionPolicy())
+	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
 	fields := unionFields(update)
 	step := &UnionStep{
 		Scene: keeper.ID, Fields: fields,
@@ -1619,6 +1619,9 @@ func unionFields(u stash.SceneUpdate) []string {
 		{"performer_ids", len(u.PerformerIDs) > 0},
 		{"gallery_ids", len(u.GalleryIDs) > 0},
 		{"stash_ids", len(u.StashIDs) > 0},
+		{"production_date", u.ProductionDate != nil},
+		{"groups", len(u.Groups) > 0},
+		{"custom_fields", u.CustomFields != nil},
 	} {
 		if field.set {
 			f = append(f, field.name)

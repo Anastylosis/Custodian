@@ -65,16 +65,16 @@ func TestDiffRestoreRating100(t *testing.T) {
 			t.Errorf("notes = %v, want none", notes)
 		}
 	})
-	t.Run("noted, not restored, when it was unset before", func(t *testing.T) {
+	t.Run("cleared when it was unset before", func(t *testing.T) {
 		cur := &stash.Scene{Rating100: intPtr(80)}
 		before := fieldSnapshot{Rating100: nil}
 		after := fieldSnapshot{Rating100: intPtr(80)}
-		u, _, restored, notes := diffRestore(cur, before, after)
-		if len(restored) != 0 || u.Rating100 != nil {
-			t.Errorf("restored=%v u.Rating100=%v, want neither", restored, u.Rating100)
+		u, cleared, restored, notes := diffRestore(cur, before, after)
+		if !slices.Contains(restored, "rating100") || !slices.Contains(cleared, "rating100") || u.Rating100 != nil {
+			t.Errorf("restored=%v cleared=%v u.Rating100=%v, want it cleared", restored, cleared, u.Rating100)
 		}
-		if !containsSubstring(notes, "rating100") {
-			t.Errorf("notes = %v, want one about rating100", notes)
+		if len(notes) != 0 {
+			t.Errorf("notes = %v, want none", notes)
 		}
 	})
 	t.Run("skipped when edited since apply", func(t *testing.T) {
@@ -222,11 +222,13 @@ func TestFieldValueCoversEveryUnionField(t *testing.T) {
 		Title: strPtr("t"), Code: strPtr("c"), Date: strPtr("d"), Details: strPtr("de"),
 		Director: strPtr("di"), StudioID: strPtr("s1"), Rating100: intPtr(70), Organized: boolPtr(true),
 		URLs: []string{"u"}, TagIDs: []string{"tag"}, PerformerIDs: []string{"p"}, GalleryIDs: []string{"g"},
-		StashIDs: []stash.StashID{{Endpoint: "e", ID: "i"}},
+		StashIDs: []stash.StashID{{Endpoint: "e", ID: "i"}}, ProductionDate: strPtr("p"),
+		Groups: []stash.SceneGroupInput{{GroupID: "g"}}, CustomFields: map[string]any{"k": "v"},
 	}
 	for _, name := range []string{
 		"title", "code", "date", "details", "director", "studio_id",
 		"rating100", "organized", "urls", "tag_ids", "performer_ids", "gallery_ids", "stash_ids",
+		"production_date", "groups", "custom_fields",
 	} {
 		if fieldValue(s, name) == nil {
 			t.Errorf("fieldValue(%q) = nil, want a value", name)

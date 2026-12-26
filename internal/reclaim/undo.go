@@ -1,12 +1,15 @@
 package reclaim
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -1235,6 +1238,7 @@ func diffRestore(cur *stash.Scene, before, after fieldSnapshot) (u stash.SceneUp
 	str("date", cur.Date, after.Date, before.Date, func(v *string) { u.Date = v })
 	str("details", cur.Details, after.Details, before.Details, func(v *string) { u.Details = v })
 	str("director", cur.Director, after.Director, before.Director, func(v *string) { u.Director = v })
+	str("production_date", cur.ProductionDate, after.ProductionDate, before.ProductionDate, func(v *string) { u.ProductionDate = v })
 	str("studio_id", curStudio, after.StudioID, before.StudioID, func(v *string) { u.StudioID = v })
 
 	if after.Rating100 != nil {
@@ -1242,7 +1246,8 @@ func diffRestore(cur *stash.Scene, before, after fieldSnapshot) (u stash.SceneUp
 		case !equalIntPtr(cur.Rating100, after.Rating100):
 			notes = append(notes, "rating100: edited since apply — left alone")
 		case before.Rating100 == nil:
-			notes = append(notes, "rating100: was unset before the union — clearing it back to unset isn't supported, left as the union left it")
+			clearFields = append(clearFields, "rating100")
+			restored = append(restored, "rating100")
 		default:
 			u.Rating100 = before.Rating100
 			restored = append(restored, "rating100")
@@ -1291,7 +1296,55 @@ func diffRestore(cur *stash.Scene, before, after fieldSnapshot) (u stash.SceneUp
 		}
 	}
 
+	if after.Groups != nil {
+		switch {
+		case !sameGroups(groupsOf(cur.Groups), after.Groups):
+			notes = append(notes, "groups: edited since apply — left alone")
+		case len(before.Groups) == 0:
+			clearFields = append(clearFields, "groups")
+			restored = append(restored, "groups")
+		default:
+			u.Groups = before.Groups
+			restored = append(restored, "groups")
+		}
+	}
+
+	var added []string
+	for _, k := range slices.Sorted(maps.Keys(after.CustomFields)) {
+		if v, ok := cur.CustomFields[k]; ok && sameJSON(v, after.CustomFields[k]) {
+			added = append(added, k)
+		} else {
+			notes = append(notes, fmt.Sprintf("custom field %q: edited since apply — left alone", k))
+		}
+	}
+	if len(added) > 0 {
+		u.CustomFields = &stash.CustomFieldsUpdate{Remove: added}
+		restored = append(restored, "custom_fields")
+	}
+
 	return u, clearFields, restored, notes
+}
+
+// sameJSON compares two custom field values as Stash would send them: one
+// has been through the ledger, the other has not.
+func sameJSON(a, b any) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
+func sameGroups(a, b []stash.SceneGroupInput) bool {
+	keys := func(gs []stash.SceneGroupInput) []string {
+		out := make([]string, len(gs))
+		for i, g := range gs {
+			out[i] = g.GroupID + "\x00"
+			if g.SceneIndex != nil {
+				out[i] += strconv.Itoa(*g.SceneIndex)
+			}
+		}
+		return out
+	}
+	return sameSet(keys(a), keys(b))
 }
 
 func equalIntPtr(a, b *int) bool {

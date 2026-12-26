@@ -664,8 +664,10 @@ Acts on the plan. **Dry run by default.**
 
 1. Downloads a **verified** database backup and refuses to continue without
    one. The manifest is kept beside it.
-2. Unions each loser's metadata onto the keeper via `sceneUpdate`. The keeper
-   is complete from this point.
+2. Unions each loser's metadata onto the keeper via `sceneUpdate`: lists,
+   groups included, are joined, empty fields filled, and custom fields added
+   where the keeper has none by that name. The keeper is complete from this
+   point.
 3. Tags every loser `_custodian_quarantine`, moves its file into the
    quarantine directory with `moveFiles`, and moves its subtitles after it.
 
@@ -878,6 +880,8 @@ apply invocation quarantined — by reading what it wrote to the mutation log.
    different file now occupies it, and move its subtitles with it.
 3. Restore the keeper's recorded pre-union field values, skipping any field
    someone has changed since the apply rather than overwriting it.
+   Custom fields are taken one by one: those the union added come off, the
+   keeper's own stay.
 
 A loser whose tag will not come off is left in quarantine, exactly as `apply`
 left it, rather than moved home still marked for deletion. While any loser of

@@ -114,6 +114,7 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 		t.Fatalf("SetChoice: %v", err)
 	}
 	keeperID, loserID := choice.Keeper, choice.Losers[0]
+	giveLoserMore(ctx, t, client, loserID)
 
 	// Captured before Apply touches anything, so undo's restoration can
 	// be checked against ground truth rather than against Apply's own
@@ -147,6 +148,8 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 	if !strings.HasPrefix(quarantined.PrimaryFile().Path, applyOpts.QuarantineDir+"/") {
 		t.Fatalf("loser %s file path = %s after apply, want it under %s/", loserID, quarantined.PrimaryFile().Path, applyOpts.QuarantineDir)
 	}
+
+	assertCarried(ctx, t, client, keeperID, true)
 
 	undoRep, err := Undo(ctx, client, l, UndoOptions{Signature: group.Signature, Commit: true})
 	if err != nil {
@@ -187,6 +190,8 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 			struct{ Title, Director, Date string }{keeperPre.Title, keeperPre.Director, keeperPre.Date})
 	}
 
+	assertCarried(ctx, t, client, keeperID, false)
+
 	// Ledger verdict restored.
 	fresh, found, err := l.GroupBySignature(ctx, group.Signature)
 	if err != nil {
@@ -201,6 +206,53 @@ func testUndoRestoresTheStashdbPairToFresh(ctx context.Context, t *testing.T, cl
 	})
 
 	logAllMutations(t, l)
+}
+
+// giveLoserMore gives the loser what the seeded pair lacks and the union
+// carries: a group, a rating, a production date and custom fields. It takes
+// them off again afterwards, for the tests that follow.
+func giveLoserMore(ctx context.Context, t *testing.T, client *stash.Client, id string) {
+	t.Helper()
+	group, err := client.CreateGroup(ctx, stash.GroupInput{Name: "custodian undo test"})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	rating, index, made := 80, 2, "2019-12-01"
+	err = client.UpdateScene(ctx, stash.SceneUpdate{
+		ID: id, Rating100: &rating, ProductionDate: &made,
+		Groups:       []stash.SceneGroupInput{{GroupID: group, SceneIndex: &index}},
+		CustomFields: &stash.CustomFieldsUpdate{Partial: map[string]any{"source": "disc", "disc": 3, "speed": 1.5}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateScene(loser): %v", err)
+	}
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		if err := client.ClearSceneFields(ctx, id, "rating100", "production_date", "groups", "custom_fields"); err != nil {
+			t.Errorf("clearing the loser's extra fields: %v", err)
+		}
+		if err := client.DeleteGroups(ctx, group); err != nil {
+			t.Errorf("DeleteGroups: %v", err)
+		}
+	})
+}
+
+// assertCarried checks that the keeper has everything giveLoserMore gave the
+// loser, or none of it.
+func assertCarried(ctx context.Context, t *testing.T, client *stash.Client, keeperID string, want bool) {
+	t.Helper()
+	k, found, err := client.FindScene(ctx, keeperID)
+	if err != nil || !found {
+		t.Fatalf("FindScene(keeper %s): found=%v err=%v", keeperID, found, err)
+	}
+	date, groups, fields := "", 0, 0
+	if want {
+		date, groups, fields = "2019-12-01", 1, 3
+	}
+	if k.ProductionDate != date || (k.Rating100 != nil) != want || len(k.Groups) != groups || len(k.CustomFields) != fields {
+		t.Errorf("keeper %s: production date %q rating %v groups %v custom fields %v; the loser's wanted: %v",
+			keeperID, k.ProductionDate, k.Rating100, k.Groups, k.CustomFields, want)
+	}
 }
 
 // testMultifileApplyThenPruneReachesReclaimed is Phase B of

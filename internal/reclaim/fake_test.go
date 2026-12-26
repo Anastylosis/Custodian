@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -285,6 +286,36 @@ func (f *fakeStash) applySceneUpdate(vars map[string]any) {
 	if v, ok := input["rating100"].(float64); ok {
 		r := int(v)
 		sc.Rating100 = &r
+	} else if v, ok := input["rating100"]; ok && v == nil {
+		sc.Rating100 = nil
+	}
+	if v, ok := input["production_date"].(string); ok {
+		sc.ProductionDate = v
+	}
+	if v, ok := input["groups"].([]any); ok {
+		sc.Groups = nil
+		for _, g := range v {
+			m, _ := g.(map[string]any)
+			id, _ := m["group_id"].(string)
+			sg := stash.SceneGroup{Group: stash.Group{ID: id}}
+			if n, ok := m["scene_index"].(float64); ok {
+				i := int(n)
+				sg.SceneIndex = &i
+			}
+			sc.Groups = append(sc.Groups, sg)
+		}
+	}
+	if v, ok := input["custom_fields"].(map[string]any); ok {
+		fields := maps.Clone(sc.CustomFields)
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		partial, _ := v["partial"].(map[string]any)
+		maps.Copy(fields, partial)
+		for _, k := range toStrings(v["remove"]) {
+			delete(fields, k)
+		}
+		sc.CustomFields = fields
 	}
 	if v, ok := input["studio_id"].(string); ok {
 		if v == "" {
