@@ -32,7 +32,7 @@ func newGroupsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&flagGroupsLimit, "limit", 0, "limit the number of groups printed (0 = no limit)")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 
-	cmd.AddCommand(newDismissCmd(), newConfirmCmd(), newRestoreCmd(), newCompleteCmd())
+	cmd.AddCommand(newReviewCmd(), newDismissCmd(), newConfirmCmd(), newRestoreCmd(), newCompleteCmd())
 	return cmd
 }
 

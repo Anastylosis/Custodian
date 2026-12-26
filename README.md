@@ -154,7 +154,7 @@ custodian prune --commit    # weeks later: delete them for good
 | `file` | move and rename files to match your folder template |
 | `captions` | match loose subtitle files to their videos |
 | `identify` | link scenes to a stash-box, only when you ask |
-| `groups` | list, confirm or dismiss duplicate groups |
+| `groups` | list, review side by side, confirm or dismiss duplicate groups |
 | `status` | summarize the library and what can be reclaimed |
 | `log` | show every change Custodian has made |
 | `doctor` | check the setup |

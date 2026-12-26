@@ -990,7 +990,7 @@ Commands that may write the ledger take a run lock (`<ledger>.lock` beside
 it — beside the real file, when the ledger path is a symlink), so a second
 custodian run against the same ledger is refused until the first finishes;
 `status`, `log`, `doctor` (except `--generate-phashes --commit`) and `groups`
-(listing) only read and take none: they leave an upgrade's seeding to the
+(listing and `review`) only read and take none: they leave an upgrade's seeding to the
 next locked run (`status` says when one is pending), and open a ledger they
 cannot write — another user's, or one in a read-only folder or mount —
 read-only, reading its WAL too, without leaving files beside it. Such a copy
@@ -1178,6 +1178,37 @@ The signature argument accepts the truncated prefix `groups` prints, ellipsis
 and all, as long as it is unique; an ambiguous prefix is refused rather than
 guessed at.
 
+#### `custodian groups review`
+
+An optional web page for the groups you have to judge by eye:
+
+```sh
+custodian groups review                      # prints the address to open
+custodian groups review --verdict probable --port 8077
+```
+
+It shows each group's scenes side by side with cover, runtime, picture,
+bitrate and size, a link to each scene on your media server, and the
+`confirm` and `dismiss` commands for the group. The page changes nothing and
+takes no run lock: run the command in a terminal and reload, and the next
+group takes its place. A scene the server has no cover for shows an empty
+frame. Pass the same `--ledger` or `--config` to that command
+if you gave one to `review`. Ctrl-C stops the page.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--verdict NAMES` | `probable,conflicted` | comma-separated verdicts to show |
+| `--limit N` | 50 | cap how many groups are on the page (0 = all) |
+| `--port N` | 0 | port to serve on (0 = any free one) |
+
+The page listens on `127.0.0.1` only and has no login, so anyone with an
+account on this machine can open it while it runs. Custodian fetches the
+covers itself: your API key or password never reaches the browser. From
+another machine, use an SSH tunnel with a fixed `--port`
+(`ssh -L 8077:127.0.0.1:8077 host`). In the Docker image it needs
+`--network host`, since the container's own `127.0.0.1` is not reachable from
+outside.
+
 ### `custodian log`
 
 Prints the mutation log, newest first: every write Custodian made, recorded
@@ -1362,7 +1393,7 @@ Every command runs on Cove. Where Cove works differently from Stash:
 - `scan` — every generator. `phash` runs Cove's own duplicate search, which
   never groups past a phash distance of 16, so a larger
   `scan.phash_distance` is refused.
-- `plan`, `rejudge`, `status`, `groups` (with `dismiss` and `confirm`),
+- `plan`, `rejudge`, `status`, `groups` (with `review`, `dismiss` and `confirm`),
   `log`, `doctor` — as on Stash.
 - `apply`, `prune` and `undo`, multifile groups included, with the
   differences below.

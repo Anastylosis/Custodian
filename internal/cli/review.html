@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Custodian review</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --dim: #888; }
+body { font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1500px; padding: 1rem; }
+h1 { font-size: 1.3rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+p { margin: .3rem 0; }
+section { border: 1px solid var(--line); border-radius: 8px; margin: 1.2rem 0; padding: 1rem; }
+.verdict { border: 1px solid var(--line); border-radius: 4px; font-weight: normal; padding: 0 .4rem; }
+.dim, dt { color: var(--dim); }
+.scenes { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin: .8rem 0; }
+.scene { min-width: 0; }
+.scene img { aspect-ratio: 16/9; background: #8882; display: block; object-fit: contain; width: 100%; }
+.name { overflow-wrap: anywhere; }
+dl { display: grid; gap: 0 .8rem; grid-template-columns: max-content 1fr; margin: .4rem 0; }
+dd { margin: 0; }
+code { background: #8882; border-radius: 4px; display: block; margin: .3rem 0; overflow-wrap: anywhere; padding: .3rem .5rem; user-select: all; }
+</style>
+</head>
+<body>
+<h1>Groups to review</h1>
+<p class="dim">{{if .Groups}}Showing {{len .Groups}} of {{.Total}} ({{.Verdicts}}). This page changes nothing: run a group's command in a terminal, then reload.{{else}}Nothing to review ({{.Verdicts}}).{{end}}</p>
+{{range .Groups}}
+<section>
+<h2>{{.Short}} <span class="verdict">{{.Verdict}}</span></h2>
+<p>{{.Reason}}</p>
+{{range .Evidence}}<p class="dim">{{.}}</p>
+{{end}}
+<div class="scenes">
+{{range .Scenes}}<div class="scene">
+<a href="{{.URL}}" target="_blank" rel="noopener noreferrer"><img src="/cover/{{.ID}}" loading="lazy" alt="Cover of scene {{.ID}}"></a>
+<p class="name"><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.ID}}</a> · {{if .Known}}{{.Basename}}{{else}}no live file{{end}}</p>
+{{if .Known}}<dl>
+<dt>Runtime</dt><dd>{{.Duration}}</dd>
+<dt>Picture</dt><dd>{{.Picture}}</dd>
+<dt>Bitrate</dt><dd>{{.Bitrate}}</dd>
+<dt>Size</dt><dd>{{.Size}}</dd>
+</dl>{{end}}
+</div>
+{{end}}</div>
+{{with .Note}}<p>{{.}}</p>
+{{end}}{{with .Confirm}}<p>Same scene:</p><code>{{.}}</code>
+{{end}}{{with .Dismiss}}<p>Not duplicates:</p><code>{{.}}</code>
+{{end}}</section>
+{{end}}
+</body>
+</html>
