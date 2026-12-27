@@ -189,6 +189,8 @@ it: what the groups are, why, and what to run next. It cannot change anything. S
   reference, how the safety checks work, and what is different on Cove
 - [internal/config/default.yaml](internal/config/default.yaml): the default
   config, with every setting explained
+- [llm/](llm/README.md): a skill so Claude, Codex, Grok or a local model can run
+  custodian for you
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, and running the
   integration tests against a real Stash or Cove
 

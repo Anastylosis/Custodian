@@ -1319,7 +1319,7 @@ DRY RUN — nothing was sent to Stash. Re-run with --commit to act.
 Lets an AI app such as Claude Desktop answer questions about your library:
 "where does it stand?", "why are these two a group?", "what should I run next?".
 It is a [Model Context Protocol](https://modelcontextprotocol.io) server over
-stdio.
+stdio. Agents with a shell can use the skill in [llm/](llm/README.md).
 
 | Tool | What it answers |
 |---|---|
