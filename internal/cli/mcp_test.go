@@ -1022,6 +1022,21 @@ func TestMCPSetupWithTheServerDown(t *testing.T) {
 	}
 }
 
+// With names hidden, what is wrong with the server is still said.
+func TestMCPSetupHidingNames(t *testing.T) {
+	lab := newMCPLab(t, func(c *mcpConfig) { c.cfg.Stash.URL, c.hideNames = "http://127.0.0.1:1", true })
+	lab.ledger(t, func(l *ledger.Ledger) {
+		if err := l.StampServer(context.Background(), "stash", "http://namemarker.test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out := callInto[mcpSetup](t, lab, toolSetup, toolArgs{})
+	if len(out.Checks) != 2 || !strings.Contains(out.Checks[0].Detail, "does not answer") || !strings.Contains(out.Checks[1].Detail, "another server") ||
+		strings.Contains(mustJSON(out), "namemarker") {
+		t.Errorf("got %+v", out.Checks)
+	}
+}
+
 func TestMCPNeverTrustsANewHost(t *testing.T) {
 	var got *config.Config
 	lab := newMCPLab(t, func(c *mcpConfig) {

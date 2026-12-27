@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -719,7 +720,12 @@ func (m *mcpServer) setup(ctx context.Context, _ mcpNoArgs) (mcpSetup, error) {
 	asking, answered := context.WithTimeout(ctx, mcpAnswerWait)
 	defer answered()
 	if v, err := srv.ServerVersion(asking); err != nil {
-		add("server", false, "no answer: "+err.Error())
+		var down *url.Error
+		if m.hideNames && errors.As(err, &down) {
+			say("server", false, false, "it does not answer; it may be down, or its address in the config may be wrong")
+		} else {
+			add("server", false, "no answer: "+err.Error())
+		}
 	} else {
 		up = true
 		add("server", true, serverName(m.cfg)+" "+v.Version)
@@ -737,6 +743,8 @@ func (m *mcpServer) setup(ctx context.Context, _ mcpNoArgs) (mcpSetup, error) {
 		var e *mcpError
 		if errors.As(err, &e) {
 			say("ledger", false, false, e.Message)
+		} else if errors.Is(err, errOtherServer) && m.hideNames {
+			say("ledger", false, false, "it is of another server than the config points at; `custodian doctor` in a terminal says which")
 		} else {
 			add("ledger", false, err.Error())
 		}

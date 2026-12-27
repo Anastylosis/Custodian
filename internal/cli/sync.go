@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -172,6 +173,9 @@ func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *led
 	return cfg, l, srv, cleanup, nil
 }
 
+// errOtherServer is a ledger made from another server than the config names.
+var errOtherServer = errors.New("it mirrors")
+
 // checkServer refuses a ledger stamped with another server, and stamps an
 // unstamped one when the command may write.
 func checkServer(l *ledger.Ledger, cfg *config.Config, write bool) error {
@@ -195,7 +199,7 @@ func checkServer(l *ledger.Ledger, cfg *config.Config, write bool) error {
 		if hadKind == kind {
 			fix += ", or `custodian sync --rebind-server` if it is the same server at a new address"
 		}
-		return fmt.Errorf("it mirrors %s at %s, but the config points at %s at %s — %s", hadKind, hadURL, kind, url, fix)
+		return fmt.Errorf("%w %s at %s, but the config points at %s at %s — %s", errOtherServer, hadKind, hadURL, kind, url, fix)
 	}
 	return nil
 }
