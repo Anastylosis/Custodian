@@ -84,8 +84,8 @@ sudo rpm -i custodian-*.x86_64.rpm      # Fedora / RHEL
 ```
 
 **Other systems**: download the archive for your platform from
-[Releases](https://github.com/Anastylosis/Custodian/releases) (Linux, macOS
-and Windows, amd64 and arm64) and extract the `custodian` binary.
+[Releases](https://github.com/Anastylosis/Custodian/releases) (Linux and
+macOS on amd64 and arm64, Windows on amd64) and extract the `custodian` binary.
 
 **Docker**
 

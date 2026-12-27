@@ -1221,7 +1221,8 @@ mid-way still shows what it was attempting. A dry run writes nothing here.
 
 ### `custodian status`
 
-The headline numbers. See the [README](README.md#status) for a full example.
+The headline numbers: the library, the groups by verdict, and what can be
+reclaimed.
 
 `--json` emits the same figures as a JSON object.
 
@@ -1698,9 +1699,9 @@ file, so a typo two or three characters off still gets named correctly.
 
 ## Reviewing in Stash
 
-Custodian has no review UI. Review happens in Stash's own interface, through
-tags, because that is where the video player, the metadata and the muscle
-memory already are.
+`custodian groups review` shows the groups side by side in a browser. Beyond
+that, review happens in Stash's own interface, through tags, because that is
+where the video player, the metadata and the muscle memory already are.
 
 | Tag | On | Means |
 |---|---|---|
