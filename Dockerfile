@@ -17,7 +17,7 @@ RUN CGO_ENABLED=0 go build \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o /custodian ./cmd/custodian/
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=builder /custodian /usr/local/bin/custodian
 # Config in /config/custodian/config.yaml, ledger and backups in
