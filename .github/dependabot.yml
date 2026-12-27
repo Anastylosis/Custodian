@@ -8,3 +8,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Follows go.mod; CI checks that the two agree.
+      - dependency-name: golang
