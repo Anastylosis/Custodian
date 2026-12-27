@@ -162,6 +162,12 @@ custodian prune --commit    # weeks later: delete them for good
 
 `custodian <command> --help` lists each command's flags.
 
+## With an AI app
+
+`custodian mcp` lets an AI app such as Claude Desktop read the ledger and explain
+it: what the groups are, why, and what to run next. It cannot change anything. See
+[the manual](MANUAL.md#custodian-mcp) for the setup and `--hide-names`.
+
 ## Safety
 
 - Nothing is deleted until you run `prune --commit`, and only for

@@ -42,6 +42,7 @@ var chain = []struct{ name, what string }{
 	{"status", "print where the library stands"},
 	{"config", "manage the config file"},
 	{"doctor", "check Stash, the ledger and access to the library"},
+	{"mcp", "let an AI app read the ledger; it changes nothing"},
 }
 
 // NewRootCmd builds the root cobra command and attaches all subcommands.
@@ -98,6 +99,7 @@ Run the commands in the order below.`,
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newConfigCmd())
 	root.AddCommand(newDoctorCmd())
+	root.AddCommand(newMCPCmd(version))
 
 	return root
 }

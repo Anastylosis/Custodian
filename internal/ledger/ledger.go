@@ -355,6 +355,47 @@ func OpenForReading(path string) (*Ledger, error) {
 	return &Ledger{db: db}, nil
 }
 
+// ErrOldLedger is a file OpenNoUpgrade will not read: an empty one, or a
+// ledger at an older schema than this build's.
+var ErrOldLedger = errors.New("ledger: not at this build's schema")
+
+// OpenNoUpgrade opens a ledger for reading and leaves its contents alone
+// whatever they are, where OpenForReading would upgrade or fill it. For a
+// reader nobody started for the purpose, such as an AI's call, which must not
+// change the schema beside a command that holds the run lock.
+func OpenNoUpgrade(path string) (*Ledger, error) {
+	if fi, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("ledger: %w", err)
+	} else if fi.Size() == 0 {
+		return nil, ErrOldLedger
+	}
+	if err := refuseForeign(path); err != nil {
+		return nil, err
+	}
+	if !writable(path) {
+		return OpenForReading(path) // cannot write there, and checks the version
+	}
+	// Not mode=ro, which cannot read a write-ahead log whose -shm is gone.
+	db, err := sql.Open("sqlite", "file:"+URIPath(path)+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=query_only(on)")
+	if err != nil {
+		return nil, fmt.Errorf("ledger: opening %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	var v, tables int
+	err = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (` + schemaTableList + `)`).Scan(&tables)
+	if err == nil && tables == schemaTableCount {
+		err = db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
+	}
+	if err == nil && v < currentSchemaVersion {
+		err = ErrOldLedger
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ledger: reading %s: %w", path, err)
+	}
+	return &Ledger{db: db, reader: true}, nil
+}
+
 // writable reports whether this user can open the ledger for writing; a
 // ledger not there yet is created by the ordinary open.
 func writable(path string) bool {

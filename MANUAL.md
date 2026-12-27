@@ -1314,6 +1314,73 @@ DRY RUN — nothing was sent to Stash. Re-run with --commit to act.
 | `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
 | `--limit N` | 0 | with `--generate-phashes`, cap how many files are acted on |
 
+### `custodian mcp`
+
+Lets an AI app such as Claude Desktop answer questions about your library:
+"where does it stand?", "why are these two a group?", "what should I run next?".
+It is a [Model Context Protocol](https://modelcontextprotocol.io) server over
+stdio.
+
+| Tool | What it answers |
+|---|---|
+| `library_status` | scenes, files, groups by verdict, space to free, age of the last sync and scan |
+| `list_duplicates` | groups with their files, the most space to free first |
+| `explain_group` | one group: files, evidence, known runtimes, why the keeper was chosen |
+| `pending_effects` | what `apply` would quarantine, tag and drop |
+| `check_setup` | whether the server, the ledger and the library's files can be reached |
+| `next_step` | which commands to run next, and why |
+
+It changes nothing: not your library, not the media server, not the plan. It
+cannot sync, scan, plan, rule on a group, apply or prune; it names the command
+for you to run. Like `status`, it takes no run lock, so it can stay open while
+you work in a terminal, and it sees the result at the next question.
+
+**What the AI sees leaves your computer** when the AI runs in the cloud: file
+names, folders and titles go to the company behind it. With `--hide-names` it
+gets numbers and made-up group ids instead, without names, folders, titles, file
+hashes or the notes that may quote them. Scene ids stay the media server's own.
+It can then no longer give you a command for one group; it names the
+`custodian groups review` page that shows the group. Group ids last until the
+server restarts.
+
+Claude Desktop, in `claude_desktop_config.json` (Settings → Developer → Edit
+Config), then restart the app:
+
+```json
+{
+  "mcpServers": {
+    "custodian": {
+      "command": "/full/path/to/custodian",
+      "args": ["mcp"],
+      "env": { "STASH_API_KEY": "your key" }
+    }
+  }
+}
+```
+
+Claude Code:
+
+```sh
+claude mcp add custodian -- custodian mcp
+```
+
+Apps started from a menu do not see variables set in your shell, so the API key
+goes in `env`, under the name `stash.api_key_env` gives (on Cove, those under
+`cove`). Only `check_setup` needs it. The app may also start in another folder:
+if your config or ledger lies beside your work instead of in its usual place, pass
+`--config` and `--ledger` with full paths.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--ledger PATH` | | as for every command |
+| `--hide-names` | off | keep names, folders, titles and hashes from the AI |
+| `--disable NAMES` | | comma-separated tools to leave out |
+
+It never upgrades a ledger from an older version: run `custodian status` once
+after updating Custodian. An SSH host it has not met yet is refused here, whatever
+`accept_new_host_key` says: connect to it once with `ssh`, or with that setting on
+run `custodian doctor` in a terminal.
+
 ## Configuration reference
 
 `custodian config init` writes a fully commented file; every field is

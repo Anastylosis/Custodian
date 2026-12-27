@@ -33,6 +33,11 @@ stash-box lookups (the orphan-linking workflow) are proxied through your
 Stash instance's own configured stash-box endpoints; custodian itself never
 holds a stash-box API key.
 
+`custodian mcp` opens no port and only answers the app that started it. What it
+answers goes wherever that app sends it, which for a cloud AI means its provider;
+`--hide-names` keeps file names, folders and titles out. It never answers with a
+credential.
+
 ## Untrusted input and mutation safety
 
 Custodian mutates a Stash library: it merges duplicate scenes, deletes files,

@@ -458,6 +458,9 @@ func canonicalMayDecide(g *Group, confirmed bool) bool {
 	return confirmed || hasEvidenceKind(g, "shared_stash_id") || hasEvidenceKind(g, "stash_id_conflict")
 }
 
+// CanonicalMayDecide is canonicalMayDecide for a group nobody confirmed.
+func CanonicalMayDecide(g ledger.Group) bool { return canonicalMayDecide(&g, false) }
+
 // confirmedVerdict keeps a confirmed group a duplicate without letting a cut
 // win: a shorter copy beside complete ones makes it `partial`; a shorter copy
 // with none complete, or beside a longer one, goes to review.
