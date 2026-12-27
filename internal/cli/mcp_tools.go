@@ -470,6 +470,9 @@ func (m *mcpServer) explainGroup(ctx context.Context, in mcpExplainArgs) (mcpExp
 		row := mcpEvidence{From: e.Generator, Kind: e.Kind, Value: e.Value}
 		if !m.hideNames {
 			row.Detail = m.text(e.Detail, mcpText)
+			if e.Kind == "phash_group" {
+				row.Detail += " (the most the scan allows, not what was measured)"
+			}
 		}
 		if e.Kind == "multifile_mismatch" {
 			out.Notes = append(out.Notes, "one scene holds different videos: split it or delete one in the media server, then sync")

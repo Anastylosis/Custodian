@@ -1029,6 +1029,19 @@ func TestMCPSaysWhatItDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestMCPPhashLimitIsNoMeasurement(t *testing.T) {
+	for _, hide := range []bool{false, true} {
+		lab := newMCPLab(t, func(c *mcpConfig) { c.hideNames = hide })
+		lab.regroup(t, ledger.Group{Signature: "a+b", SceneIDs: []string{"3", "4"}, Verdict: ledger.VerdictCertain,
+			Evidence: []ledger.Evidence{{Generator: "phash", Kind: "phash_group", Detail: "distance 4, duration_diff 1s"}}})
+		id := callInto[mcpGroupsOut](t, lab, toolGroups, toolArgs{"verdict": "certain"}).Groups[0].ID
+		out := callInto[mcpExplained](t, lab, toolExplain, toolArgs{"id": id})
+		if strings.Contains(out.Evidence[0].Detail, "not what was measured") == hide {
+			t.Errorf("hide %v: evidence %+v", hide, out.Evidence)
+		}
+	}
+}
+
 // With names hidden, what is wrong with the server is still said.
 func TestMCPSetupHidingNames(t *testing.T) {
 	lab := newMCPLab(t, func(c *mcpConfig) { c.cfg.Stash.URL, c.hideNames = "http://127.0.0.1:1", true })
