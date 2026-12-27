@@ -894,6 +894,7 @@ func (m *mcpServer) next(ctx context.Context, _ mcpNoArgs) (mcpNext, error) {
 	case perr == nil && time.Since(at) > staleSync:
 		add("custodian sync", "the last sync was %s ago", ageText(time.Since(at)))
 	}
+	out.Notes = append(out.Notes, "it cannot see files added since the last sync at "+synced.StartedAt+"; if there are any, `custodian sync`, `custodian scan` and `custodian plan` come before these steps")
 	scanned, err := l.LastFinishedRunOfKind(ctx, "scan")
 	if err != nil {
 		return mcpNext{}, err

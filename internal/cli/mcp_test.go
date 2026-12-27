@@ -1022,6 +1022,13 @@ func TestMCPSetupWithTheServerDown(t *testing.T) {
 	}
 }
 
+func TestMCPSaysWhatItDoesNotKnow(t *testing.T) {
+	lab := newMCPLab(t, nil)
+	if n := callInto[mcpNext](t, lab, toolNext, toolArgs{}); !strings.Contains(strings.Join(n.Notes, " "), "added since the last sync at 20") {
+		t.Errorf("notes %q", n.Notes)
+	}
+}
+
 // With names hidden, what is wrong with the server is still said.
 func TestMCPSetupHidingNames(t *testing.T) {
 	lab := newMCPLab(t, func(c *mcpConfig) { c.cfg.Stash.URL, c.hideNames = "http://127.0.0.1:1", true })
