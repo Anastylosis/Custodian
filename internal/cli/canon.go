@@ -28,8 +28,8 @@ func newCanonCmd() *cobra.Command {
 		Use:   "canon",
 		Short: "Fetch canonical runtimes from a stash-box or an FSS catalogue",
 		Long: `Finds scenes belonging to a live group with one of the given verdicts
-(conflicted, rejected and quarantined by default) that carry no usable canonical duration,
-asks the configured source(s) about them, and stores whatever each source
+(conflicted, rejected, quarantined and probable by default) that carry no
+usable canonical duration, asks the configured source(s) about them, and stores whatever each source
 found.
 
 A stored duration is usable only while it can be tied to the scene as it is
