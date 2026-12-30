@@ -594,10 +594,13 @@ rule's threshold is a tie that falls through to the next rule:
    where the legacy codec is the worse picture
 5. **file size**, above a threshold
 6. **filed location** — the file already under the organize template's base
-7. **older scene id** — the terminal tiebreak
+7. **identified** — the copy whose scene carries a `stash_id`
+8. **older scene id** — the terminal tiebreak
 
-Metadata richness is deliberately not a rule: `apply` unions the losers'
-metadata onto the keeper first, so the richer copy loses nothing by losing.
+Metadata richness is otherwise not a rule: `apply` unions the losers'
+metadata onto the keeper first, so the richer copy loses nothing by losing. A
+file's name and folder do not follow, which is why the identified copy, as a rule
+the named and filed one, wins a tie.
 
 A copy whose file sits inside the quarantine directory is never the keeper,
 whatever its quality; a group with every copy there gets none. `apply` and

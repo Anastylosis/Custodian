@@ -125,8 +125,8 @@ func TestFormatPlan(t *testing.T) {
 		"  reclaimable: 1.00 GiB\n\n" +
 		"planned: 2 groups, 2.00 GiB reclaimable\n" +
 		"decided by:\n" +
-		"  tier:     1\n" +
-		"  size:     1\n"
+		"  tier:       1\n" +
+		"  size:       1\n"
 	if got != want {
 		t.Errorf("formatPlan =\n%q\nwant\n%q", got, want)
 	}

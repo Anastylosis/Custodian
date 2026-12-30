@@ -241,8 +241,8 @@ func TestChooseBothStagingFallsThroughToSceneID(t *testing.T) {
 	if last.Rule != "scene_id" {
 		t.Errorf("deciding step = %+v, want scene_id (both staging tied)", last)
 	}
-	// The location rule immediately before it should record the tie.
-	loc := got.Steps[len(got.Steps)-2]
+	// The location rule before it should record the tie.
+	loc := got.Steps[len(got.Steps)-3]
 	if loc.Rule != "location" || loc.Detail != "both not filed" || loc.Outcome != "tie" {
 		t.Errorf("location step = %+v, want both not filed/tie", loc)
 	}
@@ -570,5 +570,24 @@ func TestChooseKeepsCompletenessFirstBesideAnExclusion(t *testing.T) {
 	got := Choose(group("1", "2", "3"), map[string]ledger.PrimaryFile{"1": out, "2": in, "3": out}, r)
 	if len(got.Steps) == 0 || got.Steps[0].Rule != "completeness" {
 		t.Errorf("steps = %+v, want completeness first", got.Steps)
+	}
+}
+
+// Between equal copies the matched one stays, not the one with the lower id.
+func TestChooseKeepsTheIdentifiedCopyOnATie(t *testing.T) {
+	same := ledger.PrimaryFile{Path: "/data/a/x.mp4", Width: 3840, Height: 2160, BitRate: 33_000_000, Size: 5 << 30, VideoCodec: "h264", Duration: 1260}
+	matched := same
+	matched.Identified = true
+	files := map[string]ledger.PrimaryFile{"100": same, "200": matched}
+	got := Choose(group("100", "200"), files, DefaultRules())
+	if last := got.Steps[len(got.Steps)-1]; got.Keeper != "200" || last.Rule != "identified" {
+		t.Errorf("keeper %s by %+v, want 200 by identified", got.Keeper, last)
+	}
+
+	better := same
+	better.BitRate *= 2
+	files["100"] = better
+	if got := Choose(group("100", "200"), files, DefaultRules()); got.Keeper != "100" {
+		t.Errorf("keeper %s, want the better picture (100) whatever is identified", got.Keeper)
 	}
 }

@@ -172,6 +172,9 @@ func (r Rules) quarantineNames(files map[string]ledger.PrimaryFile, ids []string
 	return strings.Join(dirs, ", ")
 }
 
+// Quarantined reports whether p sits in the quarantine dir, current or earlier.
+func (r Rules) Quarantined(p string) bool { return r.quarantineOf(p) != "" }
+
 // quarantineOf is the quarantine dir, current or earlier, holding p, or "".
 func (r Rules) quarantineOf(p string) string {
 	if insideDir(p, r.QuarantineDir) {
@@ -212,7 +215,7 @@ func hasStagingPrefix(path string, prefixes []string) bool {
 }
 
 // Choose picks the keeper in g by folding the rule chain — tier, bitrate,
-// codec, size, filed location, older scene id (final, always decides) —
+// codec, size, filed location, identified, older scene id (final, always decides) —
 // pairwise over every scene. Every scene but the keeper is a loser.
 //
 // Completeness is not a rule among those: for a `certain` group, whose
@@ -418,6 +421,18 @@ func compare(aID, bID string, files map[string]ledger.PrimaryFile, r Rules) (str
 		return locWinner, append(steps, Step{Rule: "location", Detail: locDetail, Outcome: locWinner + " wins"})
 	}
 	steps = append(steps, Step{Rule: "location", Detail: locDetail, Outcome: "tie"})
+
+	// Equally good copies: the one with a stash_id is the one someone matched
+	// and, as a rule, named and filed.
+	if a.Identified != b.Identified {
+		winner := bID
+		detail := "no stash_id vs stash_id"
+		if a.Identified {
+			winner, detail = aID, "stash_id vs no stash_id"
+		}
+		return winner, append(steps, Step{Rule: "identified", Detail: detail, Outcome: winner + " wins"})
+	}
+	steps = append(steps, Step{Rule: "identified", Detail: "both alike", Outcome: "tie"})
 
 	winner, detail := olderSceneID(aID, bID)
 	return winner, append(steps, Step{Rule: "scene_id", Detail: detail, Outcome: winner + " wins (final)"})

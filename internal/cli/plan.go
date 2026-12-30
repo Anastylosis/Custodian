@@ -30,7 +30,7 @@ var (
 // reads the same way the rules run rather than in map-iteration order.
 // "completeness" leads a `partial` group's Steps but is never itself the
 // last (deciding) step unless it was the group's only eligible scene.
-var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "scene_id", "completeness", "cut", "overlap"}
+var planRuleOrder = []string{"tier", "bitrate", "codec", "size", "location", "identified", "scene_id", "completeness", "cut", "overlap"}
 
 func newPlanCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -191,7 +191,7 @@ func formatPlan(groups []ledger.Group, files map[string]ledger.PrimaryFile, mult
 		b.WriteString("decided by:\n")
 		for _, rule := range planRuleOrder {
 			if n, ok := histogram[rule]; ok {
-				fmt.Fprintf(&b, "  %-9s %d\n", rule+":", n)
+				fmt.Fprintf(&b, "  %-11s %d\n", rule+":", n)
 			}
 		}
 	}

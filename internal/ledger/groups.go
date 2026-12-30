@@ -604,7 +604,8 @@ func (l *Ledger) groupSteps(ctx context.Context, signature string) ([]Step, erro
 
 // SetChoice records phase 3a's pick for signature: the keeper scene id and
 // the steps that decided it. Reclaimable is recomputed from losers' primary
-// file sizes and stored on the group, so status and groups reflect it.
+// file sizes and stored on the group, so status and groups reflect it; a loser
+// already in quarantine is left out by the caller, being no new saving.
 //
 // Takes keeper/losers/steps rather than a keeper.Choice to avoid a ledger →
 // keeper import cycle (keeper already imports ledger for Group/PrimaryFile).
@@ -865,6 +866,8 @@ type PrimaryFile struct {
 	// Oshash is empty when the file carries none — the evidence generators'
 	// group-signature fallback ("scene:<id>") applies in that case.
 	Oshash string
+	// Identified: the scene carries a stash_id.
+	Identified bool
 }
 
 // PrimaryFiles returns the live primary file metadata for each of the given
@@ -882,7 +885,8 @@ func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[strin
 	// longer has, and the keeper rules would score it as if it did. Ordered
 	// so that where a ledger from before UpsertScenes retired files still
 	// holds two live primaries for a scene, the one seen last wins the map.
-	query := fmt.Sprintf(`SELECT scene_id, path, basename, size, width, height, duration, video_codec, bit_rate, oshash FROM file
+	query := fmt.Sprintf(`SELECT scene_id, path, basename, size, width, height, duration, video_codec, bit_rate, oshash,
+			EXISTS (SELECT 1 FROM scene_stash_id s WHERE s.scene_id = file.scene_id) FROM file
 		WHERE is_primary = 1 AND gone_run IS NULL AND scene_id IN (%s)
 		ORDER BY seen_run, id`, placeholders)
 
@@ -897,7 +901,7 @@ func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[strin
 		var pf PrimaryFile
 		var oshash sql.NullString
 		if err := rows.Scan(&sceneID, &pf.Path, &pf.Basename, &pf.Size, &pf.Width, &pf.Height,
-			&pf.Duration, &pf.VideoCodec, &pf.BitRate, &oshash); err != nil {
+			&pf.Duration, &pf.VideoCodec, &pf.BitRate, &oshash, &pf.Identified); err != nil {
 			return nil, fmt.Errorf("ledger: scanning primary file row: %w", err)
 		}
 		pf.Oshash = oshash.String
