@@ -12,6 +12,7 @@ h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
 p { margin: .3rem 0; }
 section { border: 1px solid var(--line); border-radius: 8px; margin: 1.2rem 0; padding: 1rem; }
 .verdict { border: 1px solid var(--line); border-radius: 4px; font-weight: normal; padding: 0 .4rem; }
+iframe { border: 0; width: 100%; }
 .dim, dt { color: var(--dim); }
 .scenes { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); margin: .8rem 0; }
 .scene { min-width: 0; }
@@ -41,10 +42,12 @@ code { background: #8882; border-radius: 4px; display: block; margin: .3rem 0; o
 <dt>Bitrate</dt><dd>{{.Bitrate}}</dd>
 <dt>Size</dt><dd>{{.Size}}</dd>
 </dl>{{end}}
-</div>
+{{with .Keep}}<p>Same scene, keep this one:</p><code>{{.}}</code>
 {{end}}</div>
-{{with .Note}}<p>{{.}}</p>
-{{end}}{{with .Confirm}}<p>Same scene:</p><code>{{.}}</code>
+{{end}}</div>
+{{if .Frames}}<iframe src="{{.Frames}}" height="{{.FramesHeight}}" loading="lazy" title="The same moments in each copy"></iframe>
+{{end}}{{with .Note}}<p>{{.}}</p>
+{{end}}{{with .Confirm}}<p>Same scene, let <code style="display:inline">plan</code> choose the copy to keep:</p><code>{{.}}</code>
 {{end}}{{with .Dismiss}}<p>Not duplicates:</p><code>{{.}}</code>
 {{end}}</section>
 {{end}}

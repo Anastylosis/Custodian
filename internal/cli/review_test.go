@@ -43,12 +43,14 @@ func reviewFixture(t *testing.T, verdicts []string, limit int) (http.Handler, *l
 
 	base := srv.URL + "/stash"
 	cfg := &config.Config{Stash: config.Stash{URL: strings.Replace(base, "http://", "http://user:hunter2@", 1)}}
-	h, err := newReviewHandler(cfg, l, stash.NewClient(base, stash.WithAPIKey("topsecret")), verdicts, limit)
+	h, err := newReviewHandler(cfg, l, stash.NewClient(base, stash.WithAPIKey("topsecret")), verdicts, limit, bareCommand)
 	if err != nil {
 		t.Fatalf("newReviewHandler: %v", err)
 	}
 	return h, l
 }
+
+func bareCommand(args ...string) string { return "custodian " + strings.Join(args, " ") }
 
 func reviewGet(h http.Handler, method, host, path string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://"+host+path, nil)
@@ -121,7 +123,7 @@ func TestReviewCoverAndGuards(t *testing.T) {
 
 // A scene holding different files has no keeper to confirm.
 func TestReviewSingleSceneGroupOffersNoConfirm(t *testing.T) {
-	h := &reviewHandler{sceneURL: func(id string) string { return id }}
+	h := &reviewHandler{command: bareCommand, sceneURL: func(id string) string { return id }}
 	one := ledger.Group{Signature: "h9", SceneIDs: []string{"9"}, Verdict: ledger.VerdictConflicted,
 		Evidence: []ledger.Evidence{{Generator: "multifile", Kind: "multifile_mismatch"}}}
 	g := h.group(one, nil)
@@ -136,7 +138,7 @@ func TestReviewSingleSceneGroupOffersNoConfirm(t *testing.T) {
 }
 
 func TestReviewSettledGroupOffersNoCommands(t *testing.T) {
-	h := &reviewHandler{sceneURL: func(id string) string { return id }}
+	h := &reviewHandler{command: bareCommand, sceneURL: func(id string) string { return id }}
 	g := h.group(ledger.Group{Signature: "h1+h2", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictQuarantined}, nil)
 	if g.Confirm != "" || g.Dismiss != "" || !strings.Contains(g.Note, "custodian undo h1+h2") {
 		t.Errorf("Confirm = %q, Dismiss = %q, Note = %q", g.Confirm, g.Dismiss, g.Note)

@@ -1283,11 +1283,13 @@ custodian groups review --verdict probable --port 8077
 
 It shows each group's scenes side by side with cover, runtime, picture,
 bitrate and size, a link to each scene on your media server, and the
-`confirm` and `dismiss` commands for the group. The page changes nothing and
+`confirm` and `dismiss` commands for the group, with one per scene to keep that
+copy. Below them are frames of the same moments in each copy, with what
+`groups compare` says of them. The page changes nothing and
 takes no run lock: run the command in a terminal and reload, and the next
 group takes its place. A scene the server has no cover for shows an empty
-frame. Pass the same `--ledger` or `--config` to that command
-if you gave one to `review`. Ctrl-C stops the page.
+frame. The commands carry the `--ledger` and `--config` you gave to `review`, so
+they can be pasted as they are. Ctrl-C stops the page.
 
 | Flag | Default | Meaning |
 |---|---|---|

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The same moments</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 13px/1.4 system-ui, sans-serif; margin: 0; }
+p { margin: .4rem 0; }
+.row { display: grid; gap: .3rem; grid-template-columns: repeat(8, minmax(110px, 1fr)); }
+figure { margin: 0 0 .3rem; }
+img { aspect-ratio: 16/9; background: #8882; display: block; object-fit: contain; width: 100%; }
+figcaption { color: #888; }
+</style>
+</head>
+<body>
+{{range .}}<p><b>{{.A}} and {{.B}}: {{.Found}}</b>{{with .More}} — {{.}}{{end}}</p>
+{{with .Rows}}{{range .}}<div class="row">
+{{range .}}<figure><img src="/frame/{{.ID}}/{{.N}}" loading="lazy" alt="Scene {{.ID}} at {{.At}}"><figcaption>{{.ID}} at {{.At}}</figcaption></figure>
+{{end}}</div>
+{{end}}{{end}}{{end}}
+</body>
+</html>

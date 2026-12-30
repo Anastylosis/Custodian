@@ -40,10 +40,12 @@ var (
 func newReviewCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "review",
-		Short: "Show groups side by side, with covers, on a local web page",
+		Short: "Show groups side by side, with pictures, on a local web page",
 		Long: `Serves a page on this machine only (127.0.0.1) that shows each group's
 scenes side by side: cover, runtime, picture, bitrate and size, a link to each
 scene on your media server, and the commands that confirm or dismiss the group.
+Below them are frames of the same moments in both copies, and whether they look
+like the same footage ("custodian groups compare" prints only that).
 
 The page is read-only. Run the command you want in a terminal and reload: a
 group you ruled on leaves the page and the next one takes its place. Ctrl-C
@@ -65,7 +67,7 @@ func runReview(cmd *cobra.Command, _ []string) error {
 	}
 	defer cleanup()
 
-	h, err := newReviewHandler(cfg, l, srv, splitVerdicts(flagReviewVerdict), flagReviewLimit)
+	h, err := newReviewHandler(cfg, l, srv, splitVerdicts(flagReviewVerdict), flagReviewLimit, sameSetup(flagGroupsLedger))
 	if err != nil {
 		return err
 	}
@@ -107,11 +109,13 @@ type reviewHandler struct {
 	l        *ledger.Ledger
 	cover    coverFunc
 	sceneURL func(id string) string
+	command  func(args ...string) string
+	sheets   *sheets
 	verdicts []string
 	limit    int
 }
 
-func newReviewHandler(cfg *config.Config, l *ledger.Ledger, srv server.Server, verdicts []string, limit int) (http.Handler, error) {
+func newReviewHandler(cfg *config.Config, l *ledger.Ledger, srv server.Server, verdicts []string, limit int, command func(args ...string) string) (http.Handler, error) {
 	if len(verdicts) == 0 {
 		return nil, errors.New("review: --verdict names no verdict")
 	}
@@ -122,7 +126,7 @@ func newReviewHandler(cfg *config.Config, l *ledger.Ledger, srv server.Server, v
 	}
 	base.User = nil
 
-	r := &reviewHandler{l: l, verdicts: verdicts, limit: limit}
+	r := &reviewHandler{l: l, verdicts: verdicts, limit: limit, command: command, sheets: newSheets(srv)}
 	page := "scenes"
 	if kind == "cove" {
 		page = "video"
@@ -146,6 +150,8 @@ func newReviewHandler(cfg *config.Config, l *ledger.Ledger, srv server.Server, v
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", r.servePage)
 	mux.HandleFunc("GET /cover/{id}", r.serveCover)
+	mux.HandleFunc("GET /frames/{signature}", r.serveFrames)
+	mux.HandleFunc("GET /frame/{id}/{n}", r.serveFrame)
 	return localOnly(mux), nil
 }
 
@@ -161,8 +167,12 @@ func localOnly(next http.Handler) http.Handler {
 			http.Error(w, "open this page as http://127.0.0.1", http.StatusForbidden)
 			return
 		}
+		ancestors := "'none'"
+		if strings.HasPrefix(r.URL.Path, "/frames/") {
+			ancestors = "'self'" // the review page shows it
+		}
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors "+ancestors)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -214,11 +224,14 @@ type reviewGroup struct {
 	Evidence               []string
 	Scenes                 []reviewScene
 	Note, Confirm, Dismiss string
+	Frames                 string // address of the pictures, "" for one scene
+	FramesHeight           int
 }
 
 type reviewScene struct {
 	ID, URL, Basename, Duration, Picture, Bitrate, Size string
 	Known                                               bool
+	Keep                                                string
 }
 
 func (h *reviewHandler) page(ctx context.Context) (reviewData, error) {
@@ -254,10 +267,14 @@ func (h *reviewHandler) group(g ledger.Group, files map[string]ledger.PrimaryFil
 	if err := refuseSettled(g); err != nil {
 		out.Note = err.Error()
 	} else {
-		out.Dismiss = "custodian groups dismiss " + g.Signature
+		out.Dismiss = h.command("groups", "dismiss", g.Signature)
 		if len(g.SceneIDs) > 1 {
-			out.Confirm = "custodian groups confirm " + g.Signature
+			out.Confirm = h.command("groups", "confirm", g.Signature)
 		}
+	}
+	if n := len(pairsOf(g.SceneIDs)); n > 0 {
+		out.Frames = "/frames/" + url.PathEscape(g.Signature)
+		out.FramesHeight = min(300*n, 900)
 	}
 	for _, e := range g.Evidence {
 		if e.Kind == "multifile_mismatch" {
@@ -267,6 +284,9 @@ func (h *reviewHandler) group(g ledger.Group, files map[string]ledger.PrimaryFil
 	}
 	for _, id := range g.SceneIDs {
 		s := reviewScene{ID: id, URL: h.sceneURL(id)}
+		if out.Confirm != "" {
+			s.Keep = h.command("groups", "confirm", g.Signature, "--keep", id)
+		}
 		if f, ok := files[id]; ok {
 			s.Known = true
 			s.Basename = f.Basename
