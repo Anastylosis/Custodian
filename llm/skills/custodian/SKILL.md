@@ -96,7 +96,13 @@ groups again.
 
 **Review by eye.** `custodian groups review` prints the address of a local page
 that shows groups side by side. It runs until it is stopped, so start it in the
-background or let the user run it.
+background or let the user run it. `custodian groups compare` prints whether the
+copies look like the same footage; it is a hint to pass on, not a ruling.
+
+**Rule on what the user decided.** `custodian groups confirm <signature> --keep <scene>`
+keeps the copy the user named. `--only <scene>,<scene>` confirms just those copies
+and rules the others apart; run `custodian scan` and `custodian plan` after it. Then
+`custodian apply <signature>... --no-mistag` acts on those groups and nothing else.
 
 **Quarantine the extra copies.** Run `custodian plan`, and
 `custodian plan --verdict partial` if there are partial groups. Then run

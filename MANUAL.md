@@ -1242,6 +1242,36 @@ The signature argument accepts the truncated prefix `groups` prints, ellipsis
 and all, as long as it is unique; an ambiguous prefix is refused rather than
 guessed at.
 
+#### `custodian groups compare`
+
+Says whether the copies in a group look like the same footage:
+
+```sh
+custodian groups compare                     # every group left to judge
+custodian groups compare 0039ef80a339
+```
+
+```
+group 0039ef80a339… (probable)
+  101 and 102: same footage
+  101 and 103: same footage, one runs longer — 103 has 15m1s more: a longer cut, or another video joined on
+  102 and 103: no shared footage found
+```
+
+It reads the sheets of small frames your media server makes for its seek bar
+(sprites) and looks for a run of moments both videos show in the same order. An
+intro, a different cut or another resolution does not hide that, as it does from a
+phash. In a group of more than four scenes each is compared with the first only.
+
+It is a hint: it changes nothing, and no verdict follows from it. A mirrored,
+cropped or very dark copy can look like another video, and the frames are many
+seconds apart, so a small cut goes unseen. Where the server has no sprites for a
+scene it says so; have the server generate them.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--verdict NAMES` | `probable,conflicted,mistag,rejected` | comma-separated verdicts to compare |
+
 #### `custodian groups review`
 
 An optional web page for the groups you have to judge by eye:
