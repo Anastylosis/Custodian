@@ -24,7 +24,7 @@ func (FilenameGenerator) Name() string { return "filename" }
 // names), and emits one
 // group per bucket with two or more scenes.
 func (FilenameGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, error) {
-	scenes, err := l.LiveSceneSignals(ctx)
+	scenes, err := liveCopies(ctx, l)
 	if err != nil {
 		return nil, fmt.Errorf("evidence: filename: %w", err)
 	}

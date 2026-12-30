@@ -557,6 +557,10 @@ is unsettled. A multifile group whose quarantined twin is gone, or whose
 scene another group merged away, is settled by `prune`, naming any twin
 still in quarantine.
 
+A copy already in quarantine is settled and `scan` no longer groups it. When
+another copy of the same scene turns up later, it is judged against the one that
+was kept, without waiting for `prune`. A copy that is moved back counts again.
+
 A scene can sit in two groups (it carries two endpoints' stash_ids). Groups
 sharing two or more scenes decide the same copies: `plan` lets the larger
 one choose and gives the other no keeper (rule `overlap`); a group already
@@ -707,7 +711,8 @@ something it did not judge:
   group — is not one of the copies whose runtime matches the canonical one.
   Everything that is not the keeper is quarantined, so `apply` does not take
   the keeper on trust: run `plan` again.
-- a loser's file is already inside the quarantine directory. `apply` never
+- a loser's file is already inside the quarantine directory and this ledger did
+  not put it there (`scan` leaves out copies it did). `apply` never
   moves a file a second time — the move it logs is where `undo` takes the
   file back to — so run `custodian undo <signature>` first.
 - the keeper or a loser is a loser in another `quarantined` group. This goes

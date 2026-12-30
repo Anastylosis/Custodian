@@ -459,6 +459,32 @@ func (l *Ledger) AppliedFiles(ctx context.Context, signature string) ([]AppliedF
 	return out, rows.Err()
 }
 
+// SetAside returns the scenes a quarantined group holds as losers, whose file
+// is still where apply put it, each with that group's signature. They are
+// settled: no longer copies for another group to weigh. One moved back, by
+// undo or by hand, counts again.
+func (l *Ledger) SetAside(ctx context.Context) (map[string]string, error) {
+	// A multifile group sets aside spare files, never the scene.
+	rows, err := l.db.QueryContext(ctx, `SELECT a.scene_id, a.signature FROM applied_file a
+		JOIN candidate_group g ON g.signature = a.signature
+		JOIN file f ON f.id = a.file_id AND f.scene_id = a.scene_id AND f.path = a.path
+		WHERE g.verdict = '`+VerdictQuarantined+`' AND a.scene_id != g.keeper AND f.gone_run IS NULL AND f.is_primary = 1
+			AND (SELECT COUNT(*) FROM candidate_scene c WHERE c.signature = a.signature) > 1`)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading the quarantined copies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]string{}
+	for rows.Next() {
+		var scene, sig string
+		if err := rows.Scan(&scene, &sig); err != nil {
+			return nil, fmt.Errorf("ledger: scanning a quarantined copy: %w", err)
+		}
+		out[scene] = sig
+	}
+	return out, rows.Err()
+}
+
 // QuarantinedWith returns the signature of another quarantined group holding
 // sceneID as a loser, or "".
 func (l *Ledger) QuarantinedWith(ctx context.Context, sceneID, signature string) (string, error) {

@@ -3,11 +3,25 @@ package evidence
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 )
+
+// liveCopies is every live scene but those set aside in quarantine.
+func liveCopies(ctx context.Context, l *ledger.Ledger) ([]ledger.SceneSignals, error) {
+	scenes, err := l.LiveSceneSignals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	aside, err := l.SetAside(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(scenes, func(sc ledger.SceneSignals) bool { return aside[sc.SceneID] != "" }), nil
+}
 
 // groupSignature is the signature rule every generator shares: sorted
 // primary-file oshashes, "scene:<id>" when a scene's primary file carries

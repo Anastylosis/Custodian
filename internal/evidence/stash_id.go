@@ -3,6 +3,7 @@ package evidence
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 )
@@ -21,8 +22,17 @@ func (StashIDGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, er
 		return nil, fmt.Errorf("evidence: stash_id: %w", err)
 	}
 
+	aside, err := l.SetAside(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("evidence: stash_id: %w", err)
+	}
+
 	groups := make([]Group, 0, len(clusters))
 	for _, c := range clusters {
+		c.Scenes = slices.DeleteFunc(c.Scenes, func(sc ledger.ClusterScene) bool { return aside[sc.SceneID] != "" })
+		if len(c.Scenes) < 2 {
+			continue
+		}
 		g := stashIDGroup(c)
 		// Sharing one endpoint's id does not outweigh another endpoint giving
 		// the scenes different ids: that is a rejection's doubt.

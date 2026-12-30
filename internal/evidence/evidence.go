@@ -307,10 +307,19 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 
 	vetoed := map[string]bool{}
 	groups := make([]Group, 0, len(order))
-	var settledCount int
+	// The generators leave quarantined copies out, so their groups are counted
+	// from the ledger, with those found again whole.
+	aside, err := l.SetAside(ctx)
+	if err != nil {
+		return Summary{}, fmt.Errorf("evidence: %w", err)
+	}
+	settledSeen := map[string]bool{}
+	for _, sig := range aside {
+		settledSeen[sig] = true
+	}
 	for _, sig := range order {
 		if settled[sig] {
-			settledCount++
+			settledSeen[sig] = true
 			continue
 		}
 		groups = append(groups, *index[sig])
@@ -347,7 +356,7 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 			summary.VetoDismissedBytes += g.Reclaimable
 		}
 	}
-	summary.Settled = settledCount
+	summary.Settled = len(settledSeen)
 	summary.Generators = genSummaries
 	summary.Duration = time.Since(start)
 

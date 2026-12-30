@@ -35,6 +35,11 @@ func (g PhashGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, er
 		return nil, fmt.Errorf("evidence: phash: %w", err)
 	}
 
+	aside, err := l.SetAside(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("evidence: phash: %w", err)
+	}
+
 	var groups []Group
 	for _, cluster := range found {
 		if len(cluster) < 2 {
@@ -51,7 +56,7 @@ func (g PhashGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, er
 		}
 		live := make([]string, 0, len(sceneIDs))
 		for _, id := range sceneIDs {
-			if _, ok := primaries[id]; ok {
+			if _, ok := primaries[id]; ok && aside[id] == "" {
 				live = append(live, id)
 			}
 		}

@@ -28,7 +28,7 @@ func (TitleDateGenerator) Name() string { return "title_date" }
 // leading studio or performer name of the scene's own ("Name - Title"), the
 // prefix some stores add.
 func (TitleDateGenerator) Find(ctx context.Context, l *ledger.Ledger) ([]Group, error) {
-	scenes, err := l.LiveSceneSignals(ctx)
+	scenes, err := liveCopies(ctx, l)
 	if err != nil {
 		return nil, fmt.Errorf("evidence: title_date: %w", err)
 	}
