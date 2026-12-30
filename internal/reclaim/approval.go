@@ -23,9 +23,9 @@ type Approval struct {
 	Names map[string]string
 }
 
-// changedReason is why a group approved in a dry run is left alone when it is
-// not the same group any more.
-const changedReason = "it is not what the preview showed any more: something about the group, its scenes or its files has changed since — nothing was touched; preview it again"
+// ChangedReason is the reason given for leaving alone a group approved in a dry
+// run that is not the same any more.
+const ChangedReason = "it is not what the preview showed any more: something about the group, its scenes or its files has changed since — nothing was touched; preview it again"
 
 // planDigest names a plan: two plans with the same digest do the same.
 func planDigest(plan any) string {

@@ -62,6 +62,8 @@ type Options struct {
 	Endpoint string
 	// Limit caps how many candidate scenes are considered (0 = no limit).
 	Limit int
+	// Skip passes over that many of the candidates, which Limit does not count.
+	Skip int
 	// Commit sends writes. Without it Identify only scrapes (read-only) and
 	// reports what it would do.
 	Commit bool
@@ -82,13 +84,22 @@ type Options struct {
 // left reports whether a run over approved scenes only leaves this one out.
 func (o Options) left(id string) bool { return o.Approved != nil && o.Approved[id] == "" }
 
+func (o Options) fetch() int {
+	if o.Limit == 0 {
+		return 0
+	}
+	return o.Limit + o.Skip
+}
+
 func (o Options) progress(done, total int) {
 	if o.Progress != nil {
 		o.Progress(done, total)
 	}
 }
 
-const changedReason = "it is not what the preview showed any more: the scene or the answer has changed since — left alone; preview it again"
+// ChangedReason is why a scene approved in a dry run was left alone when it, or
+// the answer about it, is not the same any more.
+const ChangedReason = "it is not what the preview showed any more: the scene or the answer has changed since — left alone; preview it again"
 
 func planDigest(plan ...any) string {
 	b, err := json.Marshal(plan)
@@ -104,6 +115,11 @@ func planDigest(plan ...any) string {
 // FillEmpty.
 type Scalars struct {
 	Title, Code, Date, Details, Director string
+}
+
+// Field is the value of a field as URLResult.Wrote names it.
+func (s Scalars) Field(name string) string {
+	return map[string]string{"title": s.Title, "code": s.Code, "date": s.Date, "details": s.Details, "director": s.Director}[name]
 }
 
 // URLResult is one scene identify --via url looked at.
@@ -153,6 +169,8 @@ type Report struct {
 	Via      string
 	Endpoint string
 	DryRun   bool
+	// RunID is the run in the ledger's log, 0 when nothing was to be written.
+	RunID int64
 
 	// Considered is the size of the population identify looked at, before
 	// any scrape or screen.
@@ -200,11 +218,11 @@ func Identify(ctx context.Context, client server.Server, l *ledger.Ledger, opts 
 func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (rep Report, err error) {
 	rep = Report{Via: "url", Endpoint: opts.Endpoint, DryRun: !opts.Commit}
 
-	ids, err := l.ScenesWithURLNoStashID(ctx, opts.Limit)
+	ids, err := l.ScenesWithURLNoStashID(ctx, opts.fetch())
 	if err != nil {
 		return rep, err
 	}
-	ids = slices.DeleteFunc(ids, opts.left)
+	ids = slices.DeleteFunc(ids[min(opts.Skip, len(ids)):], opts.left)
 	rep.Considered = len(ids)
 	if len(ids) == 0 {
 		return rep, nil
@@ -214,6 +232,7 @@ func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, 
 	if err != nil {
 		return rep, err
 	}
+	rep.RunID = runID
 	defer func() { finishRunIfCommit(ctx, l, runID, rep.Summary()) }()
 
 	var identifyIDs []string
@@ -253,7 +272,7 @@ func fillScene(ctx context.Context, client server.Server, l *ledger.Ledger, runI
 	res, scraped := scrapeURLsForScene(ctx, client, sc)
 	if scraped == nil {
 		if opts.Approved != nil && res.Err == "" {
-			res.Err = changedReason
+			res.Err = ChangedReason
 		}
 		return res
 	}
@@ -263,7 +282,7 @@ func fillScene(ctx context.Context, client server.Server, l *ledger.Ledger, runI
 		res.Plan = planDigest(sc.ID, res.URL, update, fields, res.RemoteSiteID, opts.Endpoint)
 	}
 	if opts.Approved != nil && opts.Approved[sc.ID] != res.Plan {
-		res.Err = changedReason
+		res.Err = ChangedReason
 		return res
 	}
 	res.Wrote = fields
@@ -316,11 +335,11 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 		return rep, fmt.Errorf("identify: --via stash-box needs --endpoint")
 	}
 
-	ids, err := l.ScenesWithoutStashID(ctx, opts.Limit)
+	ids, err := l.ScenesWithoutStashID(ctx, opts.fetch())
 	if err != nil {
 		return rep, err
 	}
-	ids = slices.DeleteFunc(ids, opts.left)
+	ids = slices.DeleteFunc(ids[min(opts.Skip, len(ids)):], opts.left)
 	rep.Considered = len(ids)
 	if len(ids) == 0 {
 		return rep, nil
@@ -339,6 +358,7 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 	if err != nil {
 		return rep, err
 	}
+	rep.RunID = runID
 
 	defer func() { finishRunIfCommit(ctx, l, runID, rep.Summary()) }()
 
@@ -362,7 +382,7 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 				sr.Plan = planDigest(sceneID, opts.Endpoint, c.RemoteSiteID, c.Title, c.Date, c.Duration, sr.Duration)
 			}
 			if opts.Approved != nil && opts.Approved[sceneID] != sr.Plan {
-				sr.Selected, sr.Reason = false, changedReason
+				sr.Selected, sr.Reason = false, ChangedReason
 			}
 			if sr.Selected {
 				if err := stillUnlinked(ctx, client, &sr); err != nil {

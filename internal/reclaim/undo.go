@@ -360,13 +360,13 @@ func Undo(ctx context.Context, client server.Server, l *ledger.Ledger, opts Undo
 		asked := opts.Commit && opts.Approved != nil
 		if IsMultifileGroup(g) {
 			if asked && (approved == "" || u.dry().multifileGroup(ctx, g).Plan != approved) {
-				rep.Multifiles = append(rep.Multifiles, MultifileUndoReport{Signature: g.Signature, Skipped: true, Reason: changedReason})
+				rep.Multifiles = append(rep.Multifiles, MultifileUndoReport{Signature: g.Signature, Skipped: true, Reason: ChangedReason})
 			} else {
 				rep.Multifiles = append(rep.Multifiles, u.multifileGroup(ctx, g))
 			}
 		} else {
 			if asked && (approved == "" || u.dry().group(ctx, g).Plan != approved) {
-				rep.Groups = append(rep.Groups, UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper, Skipped: true, Reason: changedReason})
+				rep.Groups = append(rep.Groups, UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper, Skipped: true, Reason: ChangedReason})
 			} else {
 				rep.Groups = append(rep.Groups, u.group(ctx, g))
 			}

@@ -460,7 +460,7 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 	}
 	gr.Plan = groupDigest(fresh.keeper, union, plans)
 	if a.opts.differs(g.Signature, gr.Plan) {
-		gr.Skipped, gr.Reason = true, changedReason
+		gr.Skipped, gr.Reason = true, ChangedReason
 		return gr
 	}
 	gr.Union = union.step
@@ -1300,7 +1300,7 @@ func mistagGroups(ctx context.Context, l *ledger.Ledger, limit int) ([]ledger.Gr
 func (a *applier) mistag(ctx context.Context, g ledger.Group) MistagReport {
 	mr := MistagReport{Signature: g.Signature, SceneIDs: g.SceneIDs, Reason: g.Reason, Plan: mistagDigest(a.opts.MistagTag, g.SceneIDs)}
 	if a.opts.differs(g.Signature, mr.Plan) {
-		mr.Err = changedReason
+		mr.Err = ChangedReason
 		return mr
 	}
 
@@ -1525,7 +1525,7 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 	}
 	mr.Plan = multifileDigest(sceneID, chosenFile, primary, plans)
 	if a.opts.differs(g.Signature, mr.Plan) {
-		mr.Skipped, mr.Reason = true, changedReason
+		mr.Skipped, mr.Reason = true, ChangedReason
 		return mr
 	}
 

@@ -11,6 +11,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
+	"golang.org/x/text/unicode/norm"
 )
 
 // FilePreview is one file's move in full, as Execute would make it now.
@@ -103,6 +104,13 @@ func (a *applier) preview(ctx context.Context, e Entry) (FilePreview, error) {
 		if a.watch.Observe(sideErr) {
 			p.Blocked = sideErr.Error()
 			return p, nil
+		}
+		if sideErr == nil && norm.NFC.String(e.TargetPath) != norm.NFC.String(e.CurrentPath) {
+			// The server refuses to overwrite it; better to know before.
+			if st, err := a.mover.Find(ctx, e.TargetPath, 0); err == nil && st != sidecar.FileAbsent {
+				p.Blocked = "a file of that name is at the target already"
+				return p, nil
+			}
 		}
 		if sideErr != nil {
 			p.Note = fmt.Sprintf("could not look for subtitles beside it: %v", sideErr)

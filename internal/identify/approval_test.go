@@ -73,7 +73,7 @@ func TestIdentifyByURLDoesWhatWasApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.URLResults) != 3 || rep.URLResults[0].Err != "" || rep.URLResults[1].Err != changedReason || !strings.Contains(rep.URLResults[2].Err, "stash_id") {
+	if len(rep.URLResults) != 3 || rep.URLResults[0].Err != "" || rep.URLResults[1].Err != ChangedReason || !strings.Contains(rep.URLResults[2].Err, "stash_id") {
 		t.Errorf("%s", rep)
 	}
 	if f.sent("sceneUpdate") != 1 || rep.SelectedCount != 1 {
@@ -123,7 +123,7 @@ func TestIdentifyByStashBoxDoesWhatWasApproved(t *testing.T) {
 	title = "Night Market"
 	opts.Commit = true
 	rep, err := Identify(context.Background(), c, l, opts)
-	if err != nil || rep.SelectedCount != 1 || rep.Screened[0].Reason != changedReason {
+	if err != nil || rep.SelectedCount != 1 || rep.Screened[0].Reason != ChangedReason {
 		t.Fatalf("%v\n%s", err, rep)
 	}
 	for _, call := range f.calls {
@@ -166,5 +166,29 @@ func TestIdentifyStopped(t *testing.T) {
 	rep, err = Identify(ctx, c, l, Options{Via: "url", Endpoint: "https://box.example", Commit: true, PollInterval: 10 * time.Millisecond})
 	if err == nil || rep.JobID == "" || !strings.Contains(rep.JobErr, "goes on in the server") {
 		t.Errorf("%v\n%s", err, rep)
+	}
+}
+
+func TestIdentifySkipGoesOnAfterTheFirst(t *testing.T) {
+	var scenes []stash.Scene
+	for _, n := range []string{"1", "2", "3"} {
+		scenes = append(scenes, urlScene(n, "https://shop.example/"+n, "", ""))
+	}
+	_, c := newFakeStash(t, scenes...)
+	l := newLedger(t)
+	seedScenes(t, l, scenes...)
+	var seen []string
+	for skip := range 5 {
+		rep, err := Identify(context.Background(), c, l, Options{Via: "url", Limit: 1, Skip: skip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rep.URLResults {
+			seen = append(seen, r.SceneID)
+		}
+	}
+	slices.Sort(seen)
+	if !slices.Equal(seen, []string{"1", "2", "3"}) {
+		t.Errorf("%v", seen)
 	}
 }
