@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,8 @@ var (
 	flagGroupsLedger  string
 	flagDismissReason string
 	flagConfirmReason string
+	flagConfirmKeep   string
+	flagConfirmOnly   []string
 )
 
 func newGroupsCmd() *cobra.Command {
@@ -86,6 +90,11 @@ rescan keeps it. "custodian groups restore" undoes either one. Unlike a
 dismissal it covers exactly these files: once a copy joins or leaves, the new
 group is judged on its own evidence.
 
+--keep names the scene to keep, whatever plan would choose; a copy shorter than
+the others is still not kept unless "custodian groups complete" says it is
+whole. --only confirms some of a group's scenes: the next scan lists them as a
+group of their own, and the ones left out are ruled apart from them.
+
 A group holding two files an earlier dismissal ruled apart is refused; restore
 that dismissal first.
 
@@ -95,6 +104,8 @@ long as it is unique.`,
 		RunE: runConfirm,
 	}
 	cmd.Flags().StringVar(&flagConfirmReason, "reason", "", "why, recorded with the decision")
+	cmd.Flags().StringVar(&flagConfirmKeep, "keep", "", "id of the scene to keep")
+	cmd.Flags().StringSliceVar(&flagConfirmOnly, "only", nil, "comma-separated ids of the scenes that are duplicates, when not all of the group are")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
@@ -115,12 +126,15 @@ func runConfirm(cmd *cobra.Command, args []string) error {
 	if reason == "" {
 		reason = "confirmed by the operator"
 	}
-	if err := confirmGroup(ctx, l, g, reason); err != nil {
+	sig, err := confirmGroup(ctx, l, g, reason, confirmPick{keep: flagConfirmKeep, only: flagConfirmOnly})
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(),
-		"confirmed %s: %s — run `custodian plan` to choose its keeper\n",
-		shortSignature(g.Signature), reason)
+	next := "run `custodian plan` to choose its keeper"
+	if sig != g.Signature {
+		next = "run `custodian scan`, then `custodian plan`; `custodian groups restore " + sig + "` takes it back"
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "confirmed %s: %s — %s\n", shortSignature(sig), reason, next)
 	return nil
 }
 
@@ -132,30 +146,102 @@ func runConfirm(cmd *cobra.Command, args []string) error {
 // accepting it would only open a window in which `plan` and `apply` act on a
 // group the ledger already says no to. A dismissal of g itself is not in the
 // way: confirming is how the operator changes their mind about it.
-func confirmGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) error {
+//
+// It returns the signature confirmed: g's own, or that of the part pick names.
+func confirmGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string, pick confirmPick) (string, error) {
 	if err := refuseSettled(g); err != nil {
-		return err
+		return "", err
 	}
 	if len(g.SceneIDs) < 2 {
-		return fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
+		return "", fmt.Errorf("%s holds %d scene(s) — nothing to choose a keeper from",
 			shortSignature(g.Signature), len(g.SceneIDs))
 	}
-	if veto, vetoed, err := l.VetoedPair(ctx, g.Signature); err != nil {
-		return err
-	} else if vetoed {
-		return fmt.Errorf("%s holds two files already ruled not duplicates of each other (%s) — `custodian groups restore %s` first if that no longer holds",
-			shortSignature(g.Signature), decisionNote(veto), veto.Key)
-	}
-
-	if err := l.PutDecision(ctx, ledger.Decision{
+	d := ledger.Decision{
 		Key:       g.Signature,
 		Kind:      "duplicate",
 		DecidedAt: time.Now().UTC().Format(time.RFC3339),
 		Notes:     reason,
-	}); err != nil {
-		return err
 	}
-	return l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil)
+	apart, err := pick.into(ctx, l, g, &d)
+	if err != nil {
+		return "", err
+	}
+	if veto, vetoed, err := l.VetoedPair(ctx, d.Key); err != nil {
+		return "", err
+	} else if vetoed {
+		return "", fmt.Errorf("%s holds two files already ruled not duplicates of each other (%s) — `custodian groups restore %s` first if that no longer holds",
+			shortSignature(d.Key), decisionNote(veto), veto.Key)
+	}
+
+	if err := l.PutDecision(ctx, d, apart...); err != nil {
+		return "", err
+	}
+	if d.Key != g.Signature {
+		// The whole holds a pair ruled apart now; the scan lists the part.
+		_, err := l.DismissVetoedGroups(ctx)
+		return d.Key, err
+	}
+	if err := l.ClearChoice(ctx, g.Signature); err != nil {
+		return "", err
+	}
+	return d.Key, l.UpdateVerdict(ctx, g.Signature, ledger.VerdictCertain, reason, nil)
+}
+
+// confirmPick is what `groups confirm` was told besides the group.
+type confirmPick struct {
+	keep string   // the scene to keep
+	only []string // the scenes confirmed, when not all of the group
+}
+
+// into writes the pick into the decision on g, and returns the tokens of the
+// copies it leaves out.
+func (p confirmPick) into(ctx context.Context, l *ledger.Ledger, g ledger.Group, d *ledger.Decision) (apart []string, err error) {
+	if p.keep == "" && len(p.only) == 0 {
+		return nil, nil
+	}
+	files, err := l.PrimaryFiles(ctx, g.SceneIDs)
+	if err != nil {
+		return nil, err
+	}
+	in := g.SceneIDs
+	if len(p.only) > 0 {
+		in = nil
+		for _, id := range p.only {
+			if !slices.Contains(g.SceneIDs, id) {
+				return nil, fmt.Errorf("scene %s is not in %s (%s)", id, shortSignature(g.Signature), strings.Join(g.SceneIDs, ", "))
+			}
+			if !slices.Contains(in, id) {
+				in = append(in, id)
+			}
+		}
+		if len(in) < 2 {
+			return nil, errors.New("--only needs at least two scenes")
+		}
+	}
+	if p.keep != "" {
+		if !slices.Contains(in, p.keep) {
+			return nil, fmt.Errorf("scene %s is not among the scenes confirmed (%s)", p.keep, strings.Join(in, ", "))
+		}
+		d.Keeper = ledger.KeeperRef(ledger.SceneToken(p.keep, files[p.keep].Oshash), files[p.keep].Path)
+	}
+	if len(in) == len(g.SceneIDs) {
+		return nil, nil
+	}
+	var tokens []string
+	for _, id := range g.SceneIDs {
+		if t := ledger.SceneToken(id, files[id].Oshash); slices.Contains(in, id) {
+			tokens = append(tokens, t)
+		} else {
+			apart = append(apart, t)
+		}
+	}
+	for _, t := range apart {
+		if slices.Contains(tokens, t) {
+			return nil, errors.New("a scene left out has the same file, byte for byte, as one confirmed")
+		}
+	}
+	d.Key, d.Value = ledger.Signature(tokens), ledger.DecisionPart
+	return apart, nil
 }
 
 // refuseSettled stops a ruling on a group apply or prune acted on, before any
@@ -250,7 +336,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	g, err := resolveSignature(ctx, l, args[0])
+	g, err := decidedGroup(ctx, l, args[0])
 	if err != nil {
 		return err
 	}
@@ -277,7 +363,23 @@ func restoreGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group) error {
 		}
 		return fmt.Errorf("%s carries no decision to restore", shortSignature(g.Signature))
 	}
-	return l.DeleteDecision(ctx, g.Signature)
+	if err := l.DeleteDecision(ctx, g.Signature); err != nil {
+		return err
+	}
+	// What was planned on the ruling must not be applied without it.
+	return l.ClearChoice(ctx, g.Signature)
+}
+
+// decidedGroup is resolveSignature, and for a part confirmed since the last
+// scan, which no group stands for yet, the bare signature.
+func decidedGroup(ctx context.Context, l *ledger.Ledger, arg string) (ledger.Group, error) {
+	g, err := resolveSignature(ctx, l, arg)
+	if err != nil {
+		if _, ok, derr := l.GetDecision(ctx, arg); derr == nil && ok {
+			return ledger.Group{Signature: arg}, nil
+		}
+	}
+	return g, err
 }
 
 // resolveSignature accepts either a full signature or the truncated prefix

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,9 +23,70 @@ type Decision struct {
 	Key       string
 	Kind      string
 	Value     string
-	Keeper    string
+	Keeper    string // the copy the operator chose to keep: KeeperRef, or ""
 	DecidedAt string
 	Notes     string
+}
+
+// DecisionPart is the Value of a confirmation that covers part of a group.
+const DecisionPart = "part"
+
+// KeeperRef names a copy in a decision: its signature token, and its path for
+// when another copy in the group is byte-identical.
+func KeeperRef(token, path string) string { return token + "@" + path }
+
+// KeeperIn is the scene ref names among a group's, or "".
+func KeeperIn(ref string, sceneIDs []string, files map[string]PrimaryFile) string {
+	token, path, _ := strings.Cut(ref, "@")
+	var same []string
+	for _, id := range sceneIDs {
+		if SceneToken(id, files[id].Oshash) == token {
+			same = append(same, id)
+		}
+	}
+	if len(same) == 1 {
+		return same[0]
+	}
+	for _, id := range same {
+		if files[id].Path == path {
+			return id
+		}
+	}
+	return ""
+}
+
+// SceneToken is what a scene adds to its group's signature: its primary file's
+// oshash, or "scene:<id>" where that has none.
+func SceneToken(sceneID, oshash string) string {
+	if oshash != "" {
+		return oshash
+	}
+	return "scene:" + sceneID
+}
+
+// Signature joins members' tokens the way every group's key is made.
+func Signature(tokens []string) string {
+	tokens = slices.Clone(tokens)
+	slices.Sort(tokens)
+	return strings.Join(tokens, "+")
+}
+
+// ConfirmedParts are the token sets confirmed as part of a larger group.
+func (l *Ledger) ConfirmedParts(ctx context.Context) ([][]string, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT key FROM decision WHERE kind = 'duplicate' AND value = ? ORDER BY key`, DecisionPart)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading confirmed parts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out [][]string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("ledger: scanning a confirmed part: %w", err)
+		}
+		out = append(out, SignatureTokens(key))
+	}
+	return out, rows.Err()
 }
 
 // Vetoes reports whether d rules the members of its group apart — "not a
@@ -51,6 +113,9 @@ func SignatureTokens(signature string) []string {
 // an earlier decision ruled apart rather than for a decision of its own: the
 // operator's words, and the key to hand `groups restore` to lift it.
 func VetoReason(d Decision) string {
+	if d.Value == DecisionPart {
+		return fmt.Sprintf("holds a copy left out when part of its group was confirmed (decision %s; `custodian groups restore` it to judge this group again)", d.Key)
+	}
 	why := d.Notes
 	if why == "" {
 		why = d.Value
@@ -65,7 +130,10 @@ func VetoReason(d Decision) string {
 // it the pairs it rules apart: all of them when d.Vetoes(), none otherwise —
 // so confirming a group that was once dismissed withdraws the old pairs in
 // the same transaction.
-func (l *Ledger) PutDecision(ctx context.Context, d Decision) error {
+//
+// apart are tokens outside d.Key to rule apart from every one in it: the rest
+// of a group only part of which was confirmed.
+func (l *Ledger) PutDecision(ctx context.Context, d Decision, apart ...string) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("ledger: beginning PutDecision transaction: %w", err)
@@ -87,6 +155,14 @@ func (l *Ledger) PutDecision(ctx context.Context, d Decision) error {
 	if d.Vetoes() {
 		if err := putDecisionPairs(ctx, tx, d.Key); err != nil {
 			return err
+		}
+	}
+	for _, out := range apart {
+		for _, in := range SignatureTokens(d.Key) {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO decision_pair(a, b, decision_key) VALUES(?, ?, ?)`,
+				min(in, out), max(in, out), d.Key); err != nil {
+				return fmt.Errorf("ledger: storing a pair of decision %s: %w", d.Key, err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

@@ -23,6 +23,85 @@ func liveCopies(ctx context.Context, l *ledger.Ledger) ([]ledger.SceneSignals, e
 	return slices.DeleteFunc(scenes, func(sc ledger.SceneSignals) bool { return aside[sc.SceneID] != "" }), nil
 }
 
+// splitConfirmedParts puts a part the operator confirmed on its own in place of
+// the group that holds it, and the copies left out in another. What was left
+// out is ruled apart from the part, so the whole would only be dismissed.
+func splitConfirmedParts(ctx context.Context, l *ledger.Ledger, groups []Group) ([]Group, error) {
+	parts, err := l.ConfirmedParts(ctx)
+	if err != nil || len(parts) == 0 {
+		return groups, err
+	}
+	var out []Group
+	for _, g := range groups {
+		tokens := ledger.SignatureTokens(g.Signature)
+		var files map[string]ledger.PrimaryFile
+		rest := slices.Clone(g.SceneIDs)
+		for _, part := range parts {
+			if len(part) >= len(tokens) || slices.ContainsFunc(part, func(t string) bool { return !slices.Contains(tokens, t) }) {
+				continue
+			}
+			if files == nil {
+				if files, err = l.PrimaryFiles(ctx, g.SceneIDs); err != nil {
+					return nil, fmt.Errorf("evidence: %w", err)
+				}
+			}
+			in := func(id string) bool { return slices.Contains(part, ledger.SceneToken(id, files[id].Oshash)) }
+			ids := slices.DeleteFunc(slices.Clone(g.SceneIDs), func(id string) bool { return !in(id) })
+			if len(ids) != len(part) || len(ids) == len(g.SceneIDs) {
+				continue // a byte-identical copy joined: not the files confirmed
+			}
+			sub, err := subgroup(ctx, l, g, ids, files)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub)
+			rest = slices.DeleteFunc(rest, in)
+		}
+		switch {
+		case files == nil || len(rest) == len(g.SceneIDs):
+			out = append(out, g)
+		case len(rest) > 1:
+			sub, err := subgroup(ctx, l, g, rest, files)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
+// subgroup is g narrowed to some of its scenes: what ties them together stays,
+// what compares them is made again.
+func subgroup(ctx context.Context, l *ledger.Ledger, g Group, ids []string, files map[string]ledger.PrimaryFile) (Group, error) {
+	out := Group{SceneIDs: ids}
+	generator := ""
+	for _, e := range g.Evidence {
+		generator = e.Generator
+		if e.Kind != "duration_spread" && e.Kind != "stash_id_conflict" {
+			out.Evidence = append(out.Evidence, e)
+		}
+	}
+	var tokens []string
+	var sizes []int64
+	for i, id := range ids {
+		tokens = append(tokens, ledger.SceneToken(id, files[id].Oshash))
+		sizes = append(sizes, files[id].Size)
+		for _, other := range ids[i+1:] {
+			out.Evidence = append(out.Evidence, durationSpreadEvidenceFor(generator, files[id].Duration, files[other].Duration))
+		}
+	}
+	conflicts, err := stashIDConflictEvidence(ctx, l, generator, ids)
+	if err != nil {
+		return Group{}, err
+	}
+	out.Evidence = append(out.Evidence, conflicts...)
+	out.Signature = ledger.Signature(tokens)
+	total, largest := sumAndLargest(sizes)
+	out.Reclaimable = total - largest
+	return out, nil
+}
+
 // groupSignature is the signature rule every generator shares: sorted
 // primary-file oshashes, "scene:<id>" when a scene's primary file carries
 // none, joined by "+". Two generators that find the same scenes always

@@ -735,6 +735,30 @@ func (l *Ledger) UpdateVerdict(ctx context.Context, signature, verdict, reason s
 	return nil
 }
 
+// ClearChoice forgets the keeper planned for a group, so that apply waits for a
+// new plan. A group apply or prune acted on keeps its keeper.
+func (l *Ledger) ClearChoice(ctx context.Context, signature string) error {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("ledger: beginning ClearChoice transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE candidate_group SET keeper = NULL WHERE signature = ? AND verdict NOT IN (`+terminalVerdictList+`)`, signature)
+	if err != nil {
+		return fmt.Errorf("ledger: clearing the choice for %s: %w", signature, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM candidate_step WHERE signature = ?`, signature); err != nil {
+		return fmt.Errorf("ledger: clearing the steps for %s: %w", signature, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("ledger: committing ClearChoice: %w", err)
+	}
+	return nil
+}
+
 // staleUnderUpdate is UpdateVerdict's half of staleChoice: the verdict is
 // changing, or the group stays `partial` on different complete copies. It
 // reads the group before anything is written, while the old verdict and the

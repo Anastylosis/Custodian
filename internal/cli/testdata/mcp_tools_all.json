@@ -586,6 +586,20 @@
           "description": "the group's id, from list_duplicates",
           "type": "string"
         },
+        "keep": {
+          "description": "confirm only: the scene the user wants kept, instead of the one plan would choose",
+          "type": "string"
+        },
+        "only": {
+          "description": "confirm only: the scenes that are duplicates, when not all of the group are; the others are ruled apart from them",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
         "reason": {
           "description": "why, in the user's words; kept with the ruling",
           "type": "string"

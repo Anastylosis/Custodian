@@ -239,7 +239,7 @@ func TestDismissReachesEveryGroupHoldingThePair(t *testing.T) {
 		t.Errorf("h3+h4 = %q, want it untouched", g.Verdict)
 	}
 
-	err = confirmGroup(ctx, l, larger, "checked by hand")
+	_, err = confirmGroup(ctx, l, larger, "checked by hand", confirmPick{})
 	if err == nil || !strings.Contains(err.Error(), "groups restore h1+h2") || !strings.Contains(err.Error(), "two takes") {
 		t.Errorf("confirmGroup on a group holding a vetoed pair = %v, want a refusal naming the decision", err)
 	}
@@ -261,7 +261,7 @@ func TestDismissReachesEveryGroupHoldingThePair(t *testing.T) {
 	if _, ok, _ := l.GetDecision(ctx, "h1+h2"); ok {
 		t.Error("restoreGroup left the decision behind")
 	}
-	if err := confirmGroup(ctx, l, larger, "checked by hand"); err != nil {
+	if _, err := confirmGroup(ctx, l, larger, "checked by hand", confirmPick{}); err != nil {
 		t.Errorf("confirmGroup after the restore: %v", err)
 	}
 	if g := mustGroup(t, l, "h0+h1+h2"); g.Verdict != ledger.VerdictCertain || g.Reason != "checked by hand" {
@@ -279,7 +279,7 @@ func TestConfirmReplacesTheGroupsOwnDismissal(t *testing.T) {
 		t.Fatalf("dismissGroup: %v", err)
 	}
 
-	if err := confirmGroup(ctx, l, mustGroup(t, l, "h3+h4"), "looked again"); err != nil {
+	if _, err := confirmGroup(ctx, l, mustGroup(t, l, "h3+h4"), "looked again", confirmPick{}); err != nil {
 		t.Fatalf("confirmGroup: %v", err)
 	}
 	if d, ok, _ := l.GetDecision(ctx, "h3+h4"); !ok || d.Kind != "duplicate" {
@@ -301,7 +301,7 @@ func TestRestoreRefusesAGroupWithNoDecision(t *testing.T) {
 
 func TestConfirmGroupRefusesASingleScene(t *testing.T) {
 	l := newPlanTestLedger(t)
-	err := confirmGroup(context.Background(), l, ledger.Group{Signature: "solo", SceneIDs: []string{"9904"}}, "why")
+	_, err := confirmGroup(context.Background(), l, ledger.Group{Signature: "solo", SceneIDs: []string{"9904"}}, "why", confirmPick{})
 	if err == nil || !strings.Contains(err.Error(), "nothing to choose a keeper from") {
 		t.Errorf("confirmGroup = %v, want the single-scene refusal", err)
 	}
@@ -329,7 +329,7 @@ func TestDecisionCommandsReportLedgerFailures(t *testing.T) {
 	if _, err := l.DB().ExecContext(ctx, `DROP TABLE decision_pair`); err != nil {
 		t.Fatalf("dropping decision_pair: %v", err)
 	}
-	if err := confirmGroup(ctx, l, g, "why"); err == nil {
+	if _, err := confirmGroup(ctx, l, g, "why", confirmPick{}); err == nil {
 		t.Error("confirmGroup should fail when vetoed pairs cannot be read")
 	}
 	if _, err := dismissGroup(ctx, l, g, "why"); err == nil {
@@ -346,7 +346,7 @@ func TestDecisionCommandsReportLedgerFailures(t *testing.T) {
 	if err := restoreGroup(ctx, l, g); err == nil {
 		t.Error("restoreGroup should fail when the decision cannot be read")
 	}
-	if err := confirmGroup(ctx, l, g, "why"); err == nil {
+	if _, err := confirmGroup(ctx, l, g, "why", confirmPick{}); err == nil {
 		t.Error("confirmGroup should fail when the decision cannot be written")
 	}
 
@@ -376,7 +376,7 @@ func TestRulingsRefuseAQuarantinedGroup(t *testing.T) {
 	if _, err := dismissGroup(ctx, l, g, "not the same"); err == nil || !strings.Contains(err.Error(), "custodian undo") {
 		t.Errorf("dismissGroup error = %v, want a refusal naming undo", err)
 	}
-	if err := confirmGroup(ctx, l, g, "same"); err == nil || !strings.Contains(err.Error(), "custodian undo") {
+	if _, err := confirmGroup(ctx, l, g, "same", confirmPick{}); err == nil || !strings.Contains(err.Error(), "custodian undo") {
 		t.Errorf("confirmGroup error = %v, want a refusal naming undo", err)
 	}
 	if _, ok, err := l.GetDecision(ctx, "h1+h2"); err != nil || ok {

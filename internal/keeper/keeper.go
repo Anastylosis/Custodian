@@ -78,6 +78,9 @@ type Rules struct {
 	// means every scene is eligible, Choose's behaviour for `certain`
 	// groups.
 	Eligible []string
+	// Chosen is the scene the operator named to keep. It wins over quality, not
+	// over being short of the other copies or sitting in quarantine.
+	Chosen string
 }
 
 // defaultCodecPreference ranks every codec Stash reports in this library,
@@ -338,6 +341,15 @@ func Choose(g ledger.Group, files map[string]ledger.PrimaryFile, r Rules) Choice
 
 	best := pool[0]
 	var steps []Step
+	if r.Chosen != "" {
+		if !slices.Contains(pool, r.Chosen) {
+			return Choice{Steps: []Step{{Rule: "chosen", Outcome: "no keeper",
+				Detail: fmt.Sprintf("scene %s was chosen to be kept, but its file is in quarantine or shorter than another copy or a runtime on file — "+
+					"`custodian groups complete %s` if it is whole, or confirm the group again without --keep", r.Chosen, r.Chosen)}}}
+		}
+		best, pool = r.Chosen, pool[:1]
+		steps = []Step{{Rule: "chosen", Outcome: best + " wins", Detail: "named with `groups confirm --keep`"}}
+	}
 	for _, challenger := range pool[1:] {
 		winner, cmpSteps := compare(best, challenger, files, r)
 		steps = cmpSteps

@@ -490,9 +490,11 @@ func (m *mcpServer) how(tool, command, does string) string {
 }
 
 type mcpRuleArgs struct {
-	ID     string `json:"id" jsonschema:"the group's id, from list_duplicates"`
-	Ruling string `json:"ruling" jsonschema:"confirm, dismiss or restore"`
-	Reason string `json:"reason,omitempty" jsonschema:"why, in the user's words; kept with the ruling"`
+	ID     string   `json:"id" jsonschema:"the group's id, from list_duplicates"`
+	Ruling string   `json:"ruling" jsonschema:"confirm, dismiss or restore"`
+	Reason string   `json:"reason,omitempty" jsonschema:"why, in the user's words; kept with the ruling"`
+	Keep   string   `json:"keep,omitempty" jsonschema:"confirm only: the scene the user wants kept, instead of the one plan would choose"`
+	Only   []string `json:"only,omitempty" jsonschema:"confirm only: the scenes that are duplicates, when not all of the group are; the others are ruled apart from them"`
 }
 
 type mcpRuled struct {
@@ -513,6 +515,9 @@ func (m *mcpServer) rule(ctx context.Context, in mcpRuleArgs) (mcpJobOf[mcpRuled
 	}
 	if reason != "" && in.Ruling == "restore" {
 		return none, mcpInvalid("restore takes no reason: it forgets the ruling")
+	}
+	if in.Ruling != "confirm" && (in.Keep != "" || len(in.Only) > 0) {
+		return none, mcpInvalid("keep and only go with confirm")
 	}
 	return runMCPJob(ctx, m, toolRule, nil, func(ctx context.Context, j *job) (*mcpRuled, error) {
 		l, done, err := m.forWriting(false)
@@ -535,7 +540,12 @@ func (m *mcpServer) rule(ctx context.Context, in mcpRuleArgs) (mcpJobOf[mcpRuled
 		save := context.WithoutCancel(ctx) // a ruling is two or three writes
 		switch in.Ruling {
 		case "confirm":
-			err = confirmGroup(save, l, g, pick(reason, "confirmed by the user, through an AI app"))
+			var sig string
+			sig, err = confirmGroup(save, l, g, pick(reason, "confirmed by the user, through an AI app"), confirmPick{keep: in.Keep, only: in.Only})
+			if err == nil && sig != g.Signature {
+				out.Notes = append(out.Notes, "the scenes named are a group of their own after the next scan, which then has to be planned; the whole group is dismissed")
+				break
+			}
 			out.Notes = append(out.Notes, "it has to be planned before it can be applied")
 		case "dismiss":
 			out.Also, err = dismissGroup(save, l, g, pick(reason, "dismissed by the user, through an AI app"))

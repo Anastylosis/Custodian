@@ -74,6 +74,15 @@ func Choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 				}
 			}
 		}
+		d, ok, err := l.GetDecision(ctx, groups[i].Signature)
+		if err != nil {
+			return nil, 0, err
+		}
+		if ok && !d.Vetoes() && d.Keeper != "" {
+			if gr.Chosen = ledger.KeeperIn(d.Keeper, groups[i].SceneIDs, files); gr.Chosen == "" {
+				gr.Chosen = "?" // two byte-identical copies, both moved since
+			}
+		}
 		c := choices.Choose(groups[i], files, gr)
 
 		var reclaimable int64

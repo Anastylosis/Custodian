@@ -586,7 +586,10 @@ Read-only against Stash: `rejudge` only reads and writes the ledger.
 Chooses the keeper in every group and reports why.
 
 "Best copy" is decided pairwise, in this order, and a difference below a
-rule's threshold is a tie that falls through to the next rule:
+rule's threshold is a tie that falls through to the next rule. A copy you named
+with `groups confirm --keep` is kept before any of them, unless it is shorter
+than another copy or already in quarantine: then no keeper is chosen, and `plan`
+says why.
 
 1. **completeness** — a `partial` copy never competes on quality at all
 2. **resolution tier** — 1080-tier beats 720-tier; 1920×1080 and 1920×1088 tie
@@ -1181,6 +1184,8 @@ Three subcommands overrule the policy:
 ```sh
 custodian groups dismiss 00558d6a4f3a --reason "different scenes, same title"
 custodian groups confirm 0039ef80a339 --reason "same runtime, 9x size gap"
+custodian groups confirm 0039ef80a339 --keep 9904
+custodian groups confirm 7c1d20e4b9aa --only 101,102 --keep 101
 custodian groups restore 00558d6a4f3a
 ```
 
@@ -1214,8 +1219,17 @@ one holding two files an earlier dismissal ruled apart — `restore` that
 dismissal first. A confirmation covers exactly the files it was made on: once
 a copy joins or leaves, the new group is judged on its own evidence.
 
-`restore` clears either decision so the group is judged again on the next
-scan — and, for a dismissal, every group it had reached. Run it on the group
+`--keep <scene id>` names the copy to keep, instead of the one `plan` would
+choose. It is remembered by file, so it survives a rescan that changes scene ids.
+
+`--only <scene id>,<scene id>...` confirms part of a group: those scenes are the
+same video, the others are not. The whole group is dismissed, and the next `scan`
+lists the part as a group of its own, which `plan` and `apply` then treat like any
+other. The scenes left out are ruled apart from every scene in the part, but not
+from each other.
+
+`restore` clears either decision, and the keeper planned from it, so the group is
+judged again on the next scan — and, for a dismissal, every group it had reached. Run it on the group
 the decision was made on; a group dismissed for another group's pair has no
 decision of its own, and the refusal names the signature to restore instead.
 

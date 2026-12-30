@@ -591,3 +591,24 @@ func TestChooseKeepsTheIdentifiedCopyOnATie(t *testing.T) {
 		t.Errorf("keeper %s, want the better picture (100) whatever is identified", got.Keeper)
 	}
 }
+
+func TestChooseKeepsTheCopyTheOperatorNamed(t *testing.T) {
+	good := ledger.PrimaryFile{Path: "/data/a/x.mp4", Width: 3840, Height: 2160, BitRate: 33_000_000, Size: 5 << 30, VideoCodec: "h264", Duration: 1260}
+	poor := ledger.PrimaryFile{Path: "/data/b/y.mp4", Width: 1280, Height: 720, BitRate: 2_000_000, Size: 1 << 30, VideoCodec: "mpeg4", Duration: 1260}
+	short, aside := poor, poor
+	short.Duration = 300
+	aside.Path = "/data/_quarantine/y.mp4"
+
+	r := DefaultRules()
+	r.QuarantineDir, r.Chosen = "/data/_quarantine", "200"
+	got := Choose(group("100", "200"), map[string]ledger.PrimaryFile{"100": good, "200": poor}, r)
+	if got.Keeper != "200" || len(got.Losers) != 1 || got.Losers[0] != "100" || got.Steps[len(got.Steps)-1].Rule != "chosen" {
+		t.Errorf("Choose = %+v, want 200 by the operator's choice", got)
+	}
+	for name, f := range map[string]ledger.PrimaryFile{"shorter": short, "in quarantine": aside} {
+		got := Choose(group("100", "200"), map[string]ledger.PrimaryFile{"100": good, "200": f}, r)
+		if got.Keeper != "" || len(got.Losers) != 0 || got.Steps[0].Rule != "chosen" {
+			t.Errorf("%s: Choose = %+v, want no keeper", name, got)
+		}
+	}
+}

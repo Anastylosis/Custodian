@@ -280,6 +280,9 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if err != nil {
 			return Summary{}, fmt.Errorf("evidence: generator %s: %w", gen.Name(), err)
 		}
+		if found, err = splitConfirmedParts(ctx, l, found); err != nil {
+			return Summary{}, err
+		}
 		gs := GeneratorSummary{Found: len(found)}
 		for _, fg := range found {
 			if existing[fg.Signature] {
