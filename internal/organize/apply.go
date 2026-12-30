@@ -97,6 +97,12 @@ type Options struct {
 	// report and sends nothing — the ledger's mutation log stays empty,
 	// matching every other --commit-gated command's dry-run convention.
 	Commit bool
+	// Approved limits the run to files a person has seen in a Preview, each
+	// only if it would still show the same: its Plan there, by file id. nil
+	// limits nothing.
+	Approved map[string]string
+	// Each is called after every file.
+	Each func()
 }
 
 // ApplyReport summarizes one Execute call.
@@ -123,6 +129,9 @@ type ApplyReport struct {
 	// AlreadyThere counts files found at their target, not where the ledger
 	// had them: moved by an earlier run the ledger has not caught up with.
 	AlreadyThere int
+
+	// Files is what became of each file attempted.
+	Files []FileResult
 
 	// Stopped is why the run ended before every file was attempted, empty
 	// when it ran to the end.
@@ -174,14 +183,15 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 	}
 	report := &ApplyReport{DryRun: !opts.Commit}
 
-	all := make([]Entry, 0, len(plan.Moves)+len(plan.Renames))
-	all = append(all, plan.Moves...)
-	all = append(all, plan.Renames...)
+	all := plan.all()
+	if opts.Approved != nil {
+		all = slices.DeleteFunc(all, func(e Entry) bool { return opts.Approved[e.FileID] == "" })
+	}
 	if len(all) == 0 {
 		return report, nil
 	}
 
-	a := &applier{client: client, l: l, mover: mover, commit: opts.Commit}
+	a := &applier{client: client, l: l, mover: mover, commit: opts.Commit, approved: opts.Approved}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "file", "")
 		if err != nil {
@@ -203,6 +213,9 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 		// together, and the ledger hears of both.
 		a.one(context.WithoutCancel(ctx), e, report)
 		attempted++
+		if opts.Each != nil {
+			opts.Each()
+		}
 	}
 	// The last entry can be the one that trips the watch.
 	if stop == nil {
@@ -233,9 +246,37 @@ type applier struct {
 	// watch reads the sidecar plans' errors across the run: it is what knows
 	// one stale path from a library that is not there.
 	watch sidecar.Watch
+	// approved is Options.Approved.
+	approved map[string]string
 }
 
+// one files e and notes in report.Files how that went.
 func (a *applier) one(ctx context.Context, e Entry, report *ApplyReport) {
+	moved, there, failed := report.Succeeded, report.AlreadyThere, len(report.Failures)
+	res := FileResult{Entry: e}
+	if err := a.stillApproved(ctx, e); err != nil {
+		res.Outcome, res.Detail = "failed", err.Error()
+		if errors.Is(err, errChanged) {
+			res.Outcome = "changed"
+		}
+		report.Failed++
+		report.Failures = append(report.Failures, fmt.Sprintf("file %s: %v", e.FileID, err))
+		report.Files = append(report.Files, res)
+		return
+	}
+	a.file(ctx, e, report)
+	switch {
+	case len(report.Failures) > failed:
+		res.Outcome, res.Detail = "failed", report.Failures[failed]
+	case report.Succeeded > moved:
+		res.Outcome = "moved"
+	case report.AlreadyThere > there:
+		res.Outcome = "already_there"
+	}
+	report.Files = append(report.Files, res)
+}
+
+func (a *applier) file(ctx context.Context, e Entry, report *ApplyReport) {
 	// e.TargetPath is a Stash path, always "/"-separated — split it with
 	// "path", not "path/filepath", which would use "\" on Windows and send
 	// moveFiles a folder Stash cannot resolve.
@@ -542,6 +583,13 @@ var HumanBytes = confirm.HumanBytes
 // whose place beside the video is taken, is settled and reported; a failure
 // stays pending. Without commit it only says what it would do.
 func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, commit bool, runID int64) (*ApplyReport, error) {
+	return RetryNamed(ctx, l, mover, commit, runID, nil)
+}
+
+// RetryNamed is RetryPending for the subtitles whose source path is in named
+// only; nil names them all.
+func RetryNamed(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, commit bool, runID int64, named map[string]bool) (*ApplyReport, error) {
+	other := func(p ledger.PendingSidecar) bool { return named != nil && !named[p.Src] }
 	report := &ApplyReport{DryRun: !commit, RunID: runID}
 	if l == nil {
 		return report, nil
@@ -554,7 +602,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 		}
 	}
 	a := &applier{l: l, mover: mover, commit: commit, runID: runID}
-	for _, p := range pending {
+	for _, p := range slices.DeleteFunc(pending, other) {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
@@ -619,7 +667,7 @@ func RetryPending(ctx context.Context, l *ledger.Ledger, mover *sidecar.Mover, c
 	if err != nil {
 		return report, err
 	}
-	for _, g := range gone {
+	for _, g := range slices.DeleteFunc(gone, other) {
 		report.SidecarsDropped++
 		report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("%s: left where it is — its file is no longer in the library", g.Src))
 		if commit {
