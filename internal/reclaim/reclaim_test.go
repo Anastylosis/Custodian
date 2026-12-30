@@ -1161,3 +1161,32 @@ func TestQuarantineNames(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAndNoMistagLimitTheTagging(t *testing.T) {
+	_, c := newFakeStash(t, scene("1", "/data/a.mp4", 1), scene("2", "/data/b.mp4", 1), scene("3", "/data/c.mp4", 1), scene("4", "/data/d.mp4", 1))
+	l := newLedger(t)
+	run, err := l.BeginRun(t.Context(), "scan", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReplaceGroups(t.Context(), run, []ledger.Group{
+		{Signature: "a+b", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictMistag},
+		{Signature: "c+d", SceneIDs: []string{"3", "4"}, Verdict: ledger.VerdictMistag},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		opts Options
+		want int
+	}{
+		"all":                 {Options{}, 2},
+		"none":                {Options{NoMistag: true}, 0},
+		"one by name":         {Options{Only: map[string]bool{"c+d": true}}, 1},
+		"one by name, capped": {Options{Only: map[string]bool{"c+d": true}, Limit: 1}, 1},
+	} {
+		rep, err := Apply(t.Context(), c, l, tc.opts)
+		if err != nil || len(rep.Mistags) != tc.want {
+			t.Errorf("%s: %d groups to tag, %v; want %d", name, len(rep.Mistags), err, tc.want)
+		}
+	}
+}

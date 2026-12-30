@@ -116,7 +116,7 @@ func TestConfirmApplySummarizesCertainAndPartialGroups(t *testing.T) {
 
 	flagApplyYes = true
 	cmd, out := newReclaimTestCmd()
-	ok, err := confirmApply(ctx, cmd, l, 0)
+	ok, err := confirmApply(ctx, cmd, l, reclaim.Options{})
 	if err != nil {
 		t.Fatalf("confirmApply: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestConfirmApplyRespectsLimit(t *testing.T) {
 
 	flagApplyYes = true
 	cmd, _ := newReclaimTestCmd()
-	if _, err := confirmApply(ctx, cmd, l, 1); err != nil {
+	if _, err := confirmApply(ctx, cmd, l, reclaim.Options{Limit: 1}); err != nil {
 		t.Fatalf("confirmApply: %v", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestConfirmApplyPropagatesLookupError(t *testing.T) {
 	}
 	flagApplyYes = true
 	cmd, _ := newReclaimTestCmd()
-	if _, err := confirmApply(context.Background(), cmd, l, 0); err == nil {
+	if _, err := confirmApply(context.Background(), cmd, l, reclaim.Options{}); err == nil {
 		t.Fatal("confirmApply should propagate a lookup error from a closed ledger")
 	}
 }

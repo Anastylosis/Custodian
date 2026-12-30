@@ -22,11 +22,12 @@ var (
 	flagApplyQuarantine string
 	flagApplyBackupDir  string
 	flagApplyLedger     string
+	flagApplyNoMistag   bool
 )
 
 func newApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "apply",
+		Use:   "apply [signature...]",
 		Short: "Quarantine the losers of every planned duplicate group",
 		Long: `Acts on what "custodian plan" chose, in the order REBUILD.md §4.4 lays down:
 
@@ -52,6 +53,10 @@ so a group with a loser whose name is already taken in the quarantine
 directory, or shared with another loser, is skipped with the reason. The
 quarantine directory must exist inside one of Cove's library folders.
 
+With signatures (or the prefixes "custodian groups" prints), only those groups
+are acted on. Every scene of a mistag group is tagged for review as well,
+unless --no-mistag is given.
+
 Dry run by default: the plan above is computed in full — including the exact
 mutations that would be sent — and nothing is written anywhere.`,
 		RunE: runApply,
@@ -62,10 +67,11 @@ mutations that would be sent — and nothing is written anywhere.`,
 	cmd.Flags().StringVar(&flagApplyQuarantine, "quarantine-dir", "", "where losers' files go, in the server's path notation")
 	cmd.Flags().StringVar(&flagApplyBackupDir, "backup-dir", "", "where the verified database backup is written")
 	cmd.Flags().StringVar(&flagApplyLedger, "ledger", "", ledgerFlagUsage)
+	cmd.Flags().BoolVar(&flagApplyNoMistag, "no-mistag", false, "do not tag the scenes of mistag groups")
 	return cmd
 }
 
-func runApply(cmd *cobra.Command, _ []string) error {
+func runApply(cmd *cobra.Command, args []string) error {
 	cfg, l, client, cleanup, err := loadLedgerAndClient(flagApplyLedger)
 	if err != nil {
 		return err
@@ -76,7 +82,10 @@ func runApply(cmd *cobra.Command, _ []string) error {
 	opts := applyOptions(cfg)
 	opts.QuarantineDir = pick(flagApplyQuarantine, opts.QuarantineDir)
 	opts.BackupDir = pick(flagApplyBackupDir, opts.BackupDir)
-	opts.Commit, opts.Limit = flagApplyCommit, flagApplyLimit
+	opts.Commit, opts.Limit, opts.NoMistag = flagApplyCommit, flagApplyLimit, flagApplyNoMistag
+	if opts.Only, err = namedGroups(ctx, l, args, opts.NoMistag); err != nil {
+		return err
+	}
 
 	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
@@ -86,7 +95,7 @@ func runApply(cmd *cobra.Command, _ []string) error {
 	opts.Sidecars = mover
 
 	if flagApplyCommit {
-		ok, err := confirmApply(ctx, cmd, l, opts.Limit)
+		ok, err := confirmApply(ctx, cmd, l, opts)
 		if err != nil {
 			return err
 		}
@@ -106,6 +115,35 @@ func runApply(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
+// namedGroups is the groups named on the command line, nil for none named. A
+// name apply could do nothing for is an error, not a run that does nothing.
+func namedGroups(ctx context.Context, l *ledger.Ledger, args []string, noMistag bool) (map[string]bool, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	only := map[string]bool{}
+	for _, a := range args {
+		g, err := resolveSignature(ctx, l, a)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseSettled(g); err != nil {
+			return nil, err
+		}
+		switch short := shortSignature(g.Signature); {
+		case g.Verdict == ledger.VerdictMistag && noMistag:
+			return nil, fmt.Errorf("%s is a mistag group: apply would only tag it, and --no-mistag says not to", short)
+		case g.Verdict == ledger.VerdictMistag, reclaim.IsMultifileGroup(g):
+		case g.Verdict != ledger.VerdictCertain && g.Verdict != ledger.VerdictPartial:
+			return nil, fmt.Errorf("%s is %s: `custodian groups confirm` it first, then plan", short, g.Verdict)
+		case g.Keeper == "":
+			return nil, fmt.Errorf("%s has no keeper: run `custodian plan` first", short)
+		}
+		only[g.Signature] = true
+	}
+	return only, nil
+}
+
 // applyOptions is a dry run of apply as the config has it.
 func applyOptions(cfg *config.Config) reclaim.Options {
 	return reclaim.Options{
@@ -116,8 +154,8 @@ func applyOptions(cfg *config.Config) reclaim.Options {
 
 // confirmApply reads the plan out of the ledger — no Stash calls — so the
 // YES gate can say how many groups and how many bytes are at stake.
-func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, limit int) (bool, error) {
-	summary := confirm.Summary{Action: "quarantine", Limit: limit, Server: serverLabel}
+func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, opts reclaim.Options) (bool, error) {
+	summary := confirm.Summary{Action: "quarantine", Limit: opts.Limit, Server: serverLabel}
 	for _, verdict := range []string{ledger.VerdictCertain, ledger.VerdictPartial} {
 		groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: verdict})
 		if err != nil {
@@ -125,7 +163,7 @@ func confirmApply(ctx context.Context, cmd *cobra.Command, l *ledger.Ledger, lim
 		}
 		for _, g := range groups {
 			multifile := reclaim.IsMultifileGroup(g)
-			if !multifile && g.Keeper == "" {
+			if (!multifile && g.Keeper == "") || (opts.Only != nil && !opts.Only[g.Signature]) {
 				continue
 			}
 			summary.GroupCount++

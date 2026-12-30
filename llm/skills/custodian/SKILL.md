@@ -27,7 +27,7 @@ Some tools exist only when the user has allowed their group in the config:
 - `sync_library`, `scan_library`, `fetch_runtimes`, `rejudge_groups` and
   `plan_groups` write to the ledger only. Run them when the task needs them. Give
   `plan_groups` only the `groups` the user agreed to, as `custodian apply` in a terminal
-  acts on every planned one.
+  acts on every planned one unless it is given signatures.
 - `rule_on_group` and `mark_complete` record a decision of the user's. Call them
   only for one the user has made about that group or file.
 - `apply_groups`, `undo_groups`, `file_apply`, `captions_apply` and

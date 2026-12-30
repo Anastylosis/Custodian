@@ -634,7 +634,7 @@ stash_ids:  would drop 1, where a group joined two entries of one stash-box — 
 ```
 
 The `mistag` line counts every live `mistag` group, whatever `--verdict` is
-planned: `apply` tags them all. The `stash_ids` line lists the ids the planned
+planned: `apply` tags them all, unless it is given signatures or `--no-mistag`. The `stash_ids` line lists the ids the planned
 unions drop: a scene holds one id per stash-box, so when a group joined two
 scenes carrying different ones (a `rejected` group the stash-box settled, or
 one you confirmed) the keeper keeps its own and the loser's is dropped. Both
@@ -776,6 +776,11 @@ mutation log is untouched. Re-run with --commit to act on this plan.
 | `--quarantine-dir PATH` | `quarantine.dir` | where losers' files go, in the server's path notation |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
 | `--limit N` | 0 | cap how many groups are quarantined from, scene and multifile groups together; held groups do not count; mistag tagging is capped at N on its own |
+| `--no-mistag` | off | leave the `mistag` groups untagged |
+
+`custodian apply <signature>...` acts on the groups named and nothing else. It
+refuses one it could not act on, such as a group with no keeper yet, and says
+what to run first.
 
 The quarantine directory is flat, so a loser keeps its own filename there only
 while no other file in it has the same name **without the extension**,

@@ -68,6 +68,8 @@ type Options struct {
 	Approved map[string]Approval
 	// Only limits a run to these signatures; nil limits nothing.
 	Only map[string]bool
+	// NoMistag leaves the `mistag` groups untagged.
+	NoMistag bool
 	// Each is called after every group the run looked at.
 	Each func()
 }
@@ -125,7 +127,7 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 	if err != nil {
 		return rep, err
 	}
-	mistags, err := mistagGroups(ctx, l, opts.Limit)
+	mistags, err := mistagGroups(ctx, l, opts)
 	if err != nil {
 		return rep, err
 	}
@@ -135,7 +137,6 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 	}
 	unapproved := func(g ledger.Group) bool { return opts.skips(g.Signature) }
 	groups = slices.DeleteFunc(groups, unapproved)
-	mistags = slices.DeleteFunc(mistags, unapproved)
 	multifiles = slices.DeleteFunc(multifiles, unapproved)
 
 	var names *quarantineNames
@@ -1280,16 +1281,21 @@ func plannedGroups(ctx context.Context, l *ledger.Ledger, limit int) ([]ledger.G
 	return out, nil
 }
 
-// mistagGroups returns the live `mistag` groups, capped at limit. Unlike
+// mistagGroups returns the live `mistag` groups the run is for, capped at the
+// limit. Unlike
 // plannedGroups these have no keeper — every scene in the group gets the
 // mistag tag, not just the losers.
-func mistagGroups(ctx context.Context, l *ledger.Ledger, limit int) ([]ledger.Group, error) {
+func mistagGroups(ctx context.Context, l *ledger.Ledger, opts Options) ([]ledger.Group, error) {
+	if opts.NoMistag {
+		return nil, nil
+	}
 	all, err := l.Groups(ctx, ledger.GroupFilter{Verdict: ledger.VerdictMistag})
 	if err != nil {
 		return nil, err
 	}
-	if limit > 0 && len(all) > limit {
-		all = all[:limit]
+	all = slices.DeleteFunc(all, func(g ledger.Group) bool { return opts.skips(g.Signature) })
+	if opts.Limit > 0 && len(all) > opts.Limit {
+		all = all[:opts.Limit]
 	}
 	return all, nil
 }
