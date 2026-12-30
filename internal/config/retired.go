@@ -68,6 +68,9 @@ func Check(path string) ([]Problem, error) {
 	if err := cfg.Validate(); err != nil {
 		problems = append(problems, Problem{Key: "config", Detail: err.Error()})
 	}
+	if err := cfg.MCP.Validate(); err != nil {
+		problems = append(problems, Problem{Key: "config", Detail: err.Error()})
+	}
 	return problems, nil
 }
 

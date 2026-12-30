@@ -40,6 +40,7 @@ type Config struct {
 	Sidecars   SidecarsConfig `yaml:"sidecars"`
 	Quarantine Quarantine     `yaml:"quarantine"`
 	Sources    Sources        `yaml:"sources"`
+	MCP        MCP            `yaml:"mcp"`
 }
 
 // Sources configures where `custodian canon` looks for canonical durations

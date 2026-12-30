@@ -267,3 +267,25 @@ sources:
     # every store a creator sells on: listings of one clip that agree on its
     # runtime settle a title several stores share (MANUAL.md, `canon`).
     json_dir: ""
+
+# === AI apps (`custodian mcp`, MANUAL.md) ===
+#
+# An AI app connected through `custodian mcp` can read and preview. What it may
+# change is listed here, and nothing is by default.
+mcp:
+  # Groups of tools to allow, any of:
+  #   ledger    sync, scan, look up runtimes, judge and plan; rulings on groups.
+  #             Writes only custodian's own ledger.
+  #   apply     quarantine duplicates, and undo that.
+  #   organize  move and rename files as `custodian file` does, and move
+  #             subtitles as `custodian captions apply` does.
+  #   identify  link scenes to a stash-box.
+  # Each of the last three shows a preview first and does only what it showed.
+  # `prune` is in no group: an AI app can never delete.
+  allow: []
+
+  # Folders with loose subtitles the AI app may match to videos, as
+  # name: folder on this computer. It is told the names, and chooses by name.
+  #   caption_dirs:
+  #     downloads: /home/me/subtitles
+  caption_dirs: {}
