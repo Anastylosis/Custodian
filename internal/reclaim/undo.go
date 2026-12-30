@@ -36,6 +36,12 @@ type UndoOptions struct {
 	// Sidecars moves subtitles back beside a restored video; nil skips them
 	// and says so per loser.
 	Sidecars *sidecar.Mover
+	// Approved limits the run to groups a person has seen in a dry run, each
+	// only if undo would still do exactly what the dry run showed: the group's
+	// Plan there, by signature. nil limits nothing.
+	Approved map[string]string
+	// Each is called after every group the run looked at.
+	Each func()
 }
 
 func (o UndoOptions) withDefaults() UndoOptions {
@@ -70,6 +76,11 @@ type UndoGroupReport struct {
 	RestoredVerdict string
 	Errs            []string
 	Done            bool
+	// KeeperEdits is KeeperFields with the values, in words.
+	KeeperEdits []FieldEdit
+	// Plan is a digest of everything undo does to the group in a dry run, for
+	// UndoOptions.Approved. Empty when it would do nothing.
+	Plan string
 }
 
 // UndoLoserReport is one loser scene undone: the tag removed, its file and
@@ -103,6 +114,10 @@ type MultifileUndoReport struct {
 	RestoredVerdict string
 	Errs            []string
 	Done            bool
+	// Primary is the file made primary again, "" when that stays as it is.
+	Primary string
+	// Plan is UndoGroupReport.Plan for the multifile shape.
+	Plan string
 }
 
 // UndoMovedFile is one multifile file moved back out of quarantine.
@@ -337,11 +352,28 @@ func Undo(ctx context.Context, client server.Server, l *ledger.Ledger, opts Undo
 		if u.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		if IsMultifileGroup(g) {
-			rep.Multifiles = append(rep.Multifiles, u.multifileGroup(ctx, g))
+		approved, ok := opts.Approved[g.Signature]
+		if opts.Approved != nil && !ok {
 			continue
 		}
-		rep.Groups = append(rep.Groups, u.group(ctx, g))
+		// Asked again right before the group is touched, not only in the preview.
+		asked := opts.Commit && opts.Approved != nil
+		if IsMultifileGroup(g) {
+			if asked && (approved == "" || u.dry().multifileGroup(ctx, g).Plan != approved) {
+				rep.Multifiles = append(rep.Multifiles, MultifileUndoReport{Signature: g.Signature, Skipped: true, Reason: changedReason})
+			} else {
+				rep.Multifiles = append(rep.Multifiles, u.multifileGroup(ctx, g))
+			}
+		} else {
+			if asked && (approved == "" || u.dry().group(ctx, g).Plan != approved) {
+				rep.Groups = append(rep.Groups, UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper, Skipped: true, Reason: changedReason})
+			} else {
+				rep.Groups = append(rep.Groups, u.group(ctx, g))
+			}
+		}
+		if opts.Each != nil {
+			opts.Each()
+		}
 	}
 	if u.runID != 0 {
 		_ = l.FinishRun(context.WithoutCancel(ctx), u.runID, ledger.RunSummary{Notes: rep.Summary()})
@@ -350,6 +382,13 @@ func Undo(ctx context.Context, client server.Server, l *ledger.Ledger, opts Undo
 		return rep, fmt.Errorf("reclaim: undo stopped early: %w", stop)
 	}
 	return rep, interruptedRun(ctx, "undo")
+}
+
+// dry is this run asking what it would do, having done what it has so far.
+func (u *undoer) dry() *undoer {
+	d := *u
+	d.opts.Commit = false
+	return &d
 }
 
 func undoGroups(ctx context.Context, l *ledger.Ledger, opts UndoOptions) ([]ledger.Group, error) {
@@ -505,8 +544,13 @@ const notRecordedNote = "this group was never put on record as quarantined — a
 // group reverses one candidate group, in the order REBUILD.md §4.4's
 // Reversal paragraph lists: untag, move, sidecars — then, last, the keeper's
 // fields, since union ran first in apply and so undoes last.
-func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
-	gr := UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper}
+func (u *undoer) group(ctx context.Context, g ledger.Group) (gr UndoGroupReport) {
+	gr = UndoGroupReport{Signature: g.Signature, Keeper: g.Keeper}
+	defer func() {
+		if gr.Done {
+			gr.Plan = planDigest(gr)
+		}
+	}()
 
 	stranded := u.strandedScenes(g)
 	switch {
@@ -560,8 +604,9 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) UndoGroupReport {
 		gr.KeeperNotes = append(gr.KeeperNotes, "no union mutation was logged — the keeper needed nothing restored")
 	}
 	for _, unionRow := range unions {
-		restored, notes, err := u.restoreKeeper(ctx, g.Keeper, unionRow)
+		restored, edits, notes, err := u.restoreKeeper(ctx, g.Keeper, unionRow)
 		gr.KeeperFields = append(gr.KeeperFields, restored...)
+		gr.KeeperEdits = append(gr.KeeperEdits, edits...)
 		gr.KeeperNotes = append(gr.KeeperNotes, notes...)
 		if err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
@@ -945,8 +990,13 @@ func (u *undoer) resolveSidecars(ctx context.Context, planned []sidecar.PlannedM
 // mutation recorded as From — the primary before that run touched it.
 // There is no tag to remove and no union to undo: multifile carries no
 // metadata onto anything, and the group's only scene is the one it acts on.
-func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUndoReport {
-	gr := MultifileUndoReport{Signature: g.Signature}
+func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) (gr MultifileUndoReport) {
+	gr = MultifileUndoReport{Signature: g.Signature}
+	defer func() {
+		if gr.Done {
+			gr.Plan = planDigest(gr)
+		}
+	}()
 	if len(g.SceneIDs) != 1 {
 		gr.Skipped, gr.Reason = true, fmt.Sprintf("multifile group has %d scenes, want 1", len(g.SceneIDs))
 		return gr
@@ -1044,6 +1094,9 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 			break
 		}
 		gr.PrimaryRestored = true
+		if primaryRow.From != "" {
+			gr.Primary = primaryRow.From
+		}
 	}
 
 	if len(gr.Errs) > 0 {
@@ -1056,6 +1109,10 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) MultifileUn
 	}
 	if u.opts.Commit {
 		if err := u.l.SetOutcome(context.WithoutCancel(ctx), g.Signature, gr.RestoredVerdict, 0); err != nil {
+			gr.Errs = append(gr.Errs, err.Error())
+			return gr
+		}
+		if err := u.l.ForgetApplied(context.WithoutCancel(ctx), g.Signature); err != nil {
 			gr.Errs = append(gr.Errs, err.Error())
 			return gr
 		}
@@ -1167,26 +1224,27 @@ func (u *undoer) logSidecar(ctx context.Context, m SidecarMove) {
 // back only the fields whose current value still matches what the union
 // left (§4.4's Reversal paragraph); anything edited since is skipped with a
 // note, never overwritten.
-func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow ledger.Mutation) ([]string, []string, error) {
+func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow ledger.Mutation) ([]string, []FieldEdit, []string, error) {
 	var before, after fieldSnapshot
 	if err := json.Unmarshal([]byte(unionRow.From), &before); err != nil {
-		return nil, nil, fmt.Errorf("reclaim: decoding union before-state: %w", err)
+		return nil, nil, nil, fmt.Errorf("reclaim: decoding union before-state: %w", err)
 	}
 	if err := json.Unmarshal([]byte(unionRow.To), &after); err != nil {
-		return nil, nil, fmt.Errorf("reclaim: decoding union after-state: %w", err)
+		return nil, nil, nil, fmt.Errorf("reclaim: decoding union after-state: %w", err)
 	}
 
 	sc, found, err := u.client.FindScene(ctx, keeperID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if !found {
 		// Merged away or deleted by hand: there is no keeper left to restore,
 		// and the losers are already home.
-		return nil, []string{fmt.Sprintf("keeper %s is gone from Stash — its fields are not restored", keeperID)}, nil
+		return nil, nil, []string{fmt.Sprintf("keeper %s is gone from Stash — its fields are not restored", keeperID)}, nil
 	}
 
 	update, clearFields, restored, notes := diffRestore(sc, before, after)
+	edits := labelsOf(sc).edits(restored, stillSet(after, update), before)
 
 	if len(restored) > len(clearFields) {
 		update.ID = keeperID
@@ -1194,7 +1252,7 @@ func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow le
 			Kind: "undo:union", Target: "scene " + keeperID,
 			To: strings.Join(restored, ", "), Note: "sceneUpdate",
 		}, func(ctx context.Context) error { return u.client.UpdateScene(ctx, update) }); err != nil {
-			return restored, notes, err
+			return restored, edits, notes, err
 		}
 	}
 	if len(clearFields) > 0 {
@@ -1202,11 +1260,23 @@ func (u *undoer) restoreKeeper(ctx context.Context, keeperID string, unionRow le
 			Kind: "undo:union", Target: "scene " + keeperID,
 			To: strings.Join(clearFields, ", "), Note: "clearSceneFields",
 		}, func(ctx context.Context) error { return u.client.ClearSceneFields(ctx, keeperID, clearFields...) }); err != nil {
-			return restored, notes, err
+			return restored, edits, notes, err
 		}
 	}
 
-	return restored, notes, nil
+	return restored, edits, notes, nil
+}
+
+// stillSet is after without the custom fields an undo leaves alone.
+func stillSet(after fieldSnapshot, update stash.SceneUpdate) fieldSnapshot {
+	if update.CustomFields != nil {
+		kept := map[string]any{}
+		for _, k := range update.CustomFields.Remove {
+			kept[k] = after.CustomFields[k]
+		}
+		after.CustomFields = kept
+	}
+	return after
 }
 
 // diffRestore compares the keeper's current values against what the union
@@ -1529,5 +1599,6 @@ func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path 
 		return
 	}
 	lr.MovedBack = true
+	lr.FileID, lr.From, lr.To = fileID, path, origin
 	lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged away; its file left quarantine for %s and stays on the scene now holding it", origin))
 }

@@ -62,6 +62,14 @@ type Options struct {
 	// Sidecars moves the subtitles beside a loser's video; nil skips them
 	// and says so in the report.
 	Sidecars *sidecar.Mover
+	// Approved limits a run to groups a person has seen in a dry run, each only
+	// if apply would still do to it exactly what the dry run showed. nil limits
+	// nothing.
+	Approved map[string]Approval
+	// Only limits a run to these signatures; nil limits nothing.
+	Only map[string]bool
+	// Each is called after every group the run looked at.
+	Each func()
 }
 
 func (o Options) withDefaults() Options {
@@ -125,6 +133,10 @@ func Apply(ctx context.Context, client server.Server, l *ledger.Ledger, opts Opt
 	if err != nil {
 		return rep, err
 	}
+	unapproved := func(g ledger.Group) bool { return opts.skips(g.Signature) }
+	groups = slices.DeleteFunc(groups, unapproved)
+	mistags = slices.DeleteFunc(mistags, unapproved)
+	multifiles = slices.DeleteFunc(multifiles, unapproved)
 
 	var names *quarantineNames
 	nr, fixed := client.(server.NoRename)
@@ -180,6 +192,8 @@ type applier struct {
 	// (ownTags) so the union can leave them behind.
 	own   *ownTags
 	names *quarantineNames
+	// approvedNames are the names the group at hand was approved with (Approval).
+	approvedNames map[string]string
 	// oldDirs are earlier quarantine dirs: a copy there is never kept.
 	oldDirs []string
 	// watch reads the sidecar plans' errors across the run: it is what tells
@@ -286,6 +300,7 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 			acted++
 		}
 		rep.Groups = append(rep.Groups, gr)
+		a.each()
 	}
 	// One budget for both: --limit N quarantines from at most N groups.
 	for i, g := range multifiles {
@@ -301,12 +316,14 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 			acted++
 		}
 		rep.Multifiles = append(rep.Multifiles, mr)
+		a.each()
 	}
 	for _, g := range mistags {
 		if a.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
 		rep.Mistags = append(rep.Mistags, a.mistag(ctx, g))
+		a.each()
 	}
 	// Written even when the run stops early: what was quarantined before the
 	// stop is exactly what `undo` has to be able to find.
@@ -315,6 +332,12 @@ func (a *applier) run(ctx context.Context, rep *Report, groups []ledger.Group, f
 		return fmt.Errorf("reclaim: apply stopped early: %w", stop)
 	}
 	return interruptedRun(ctx, "apply")
+}
+
+func (a *applier) each() {
+	if a.opts.Each != nil {
+		a.opts.Each()
+	}
 }
 
 // writeChanges appends this run's entries to <backup file>.changes.json
@@ -396,6 +419,7 @@ func (a *applier) serverBackup(ctx context.Context, sb server.ServerBackup, id i
 // undo can reverse the part that was done.
 func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]ledger.PrimaryFile) GroupReport {
 	gr := GroupReport{Signature: g.Signature, Keeper: g.Keeper}
+	a.approvedNames = a.opts.Approved[g.Signature].Names
 
 	fresh, reason, err := a.fetch(ctx, g, files)
 	switch {
@@ -429,12 +453,23 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 		return gr
 	}
 	noteSharedBetweenLosers(plans, fresh.losers)
+	union, err := a.planUnion(ctx, fresh.keeper, fresh.losers, &gr)
+	if err != nil {
+		gr.Errs = append(gr.Errs, err.Error())
+		return gr
+	}
+	gr.Plan = groupDigest(fresh.keeper, union, plans)
+	if a.opts.differs(g.Signature, gr.Plan) {
+		gr.Skipped, gr.Reason = true, changedReason
+		return gr
+	}
+	gr.Union = union.step
 
 	// From here on the group is written to, and its first write puts it on
 	// record (record) — so however the writing ends, undo can find it.
 	c := &claim{signature: g.Signature}
 	a.current = c
-	err = a.write(ctx, fresh, plans, &gr)
+	err = a.write(ctx, fresh, union, plans, &gr)
 	a.current = nil
 	gr.Recorded = c.recorded
 	if err != nil {
@@ -459,8 +494,8 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 
 // write is a group's writes, in §4.4's order: the union, then each loser's tag,
 // move and sidecars. It stops at the first that fails or is interrupted.
-func (a *applier) write(ctx context.Context, fresh freshGroup, plans []loserPlan, gr *GroupReport) error {
-	if err := a.union(ctx, fresh.keeper, fresh.losers, gr); err != nil {
+func (a *applier) write(ctx context.Context, fresh freshGroup, union unionPlan, plans []loserPlan, gr *GroupReport) error {
+	if err := a.union(ctx, union); err != nil {
 		return err
 	}
 	for _, p := range plans {
@@ -719,51 +754,74 @@ func (a *applier) scene(ctx context.Context, id string, files map[string]ledger.
 	return sc, "", nil
 }
 
+// unionPlan is what a group's union will write, worked out before the group's
+// first write.
+type unionPlan struct {
+	keeperID string
+	// untag holds the ids of the quarantine tags the keeper carries.
+	untag  []string
+	update stash.SceneUpdate
+	step   *UnionStep
+}
+
+// planUnion reads what union needs and writes nothing.
+func (a *applier) planUnion(ctx context.Context, keeper *stash.Scene, losers []stash.Scene, gr *GroupReport) (unionPlan, error) {
+	own, err := a.ownTags(ctx)
+	if err != nil {
+		return unionPlan{}, err
+	}
+	p := unionPlan{keeperID: keeper.ID}
+	names := labelsOf(keeper)
+	for i := range losers {
+		maps.Copy(names, labelsOf(&losers[i]))
+	}
+	keeper, p.untag = a.withoutOwnTag(own, keeper, gr)
+
+	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
+	fields := unionFields(update)
+	update.ID = keeper.ID
+	p.update = update
+	p.step = &UnionStep{
+		Scene: keeper.ID, Fields: fields,
+		Before: snapshotBefore(keeper, fields), After: snapshotAfter(update),
+	}
+	p.step.Edits = names.edits(fields, p.step.Before, p.step.After)
+	for _, c := range conflicts {
+		p.step.Conflicts = append(p.step.Conflicts,
+			fmt.Sprintf("%s: kept %s, dropped %s", c.Endpoint, c.Kept, c.Dropped))
+		p.step.Dropped = append(p.step.Dropped, StashIDDrop{Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
+	}
+	return p, nil
+}
+
 // union is §4.4 step 2: everything the losers know lands on the keeper
 // before they are taken out of the way. The mutation logged carries the
 // keeper's before/after values as JSON (REBUILD.md §4.4's Reversal
 // paragraph) — what `custodian undo` reads back to restore them.
-func (a *applier) union(ctx context.Context, keeper *stash.Scene, losers []stash.Scene, gr *GroupReport) error {
-	own, err := a.ownTags(ctx)
-	if err != nil {
-		return err
+func (a *applier) union(ctx context.Context, p unionPlan) error {
+	if len(p.untag) > 0 {
+		if err := a.do(ctx, ledger.Mutation{
+			Kind: "untag", Target: "scene " + p.keeperID, From: a.opts.Tag, Note: "bulkSceneUpdate REMOVE — the keeper is not quarantined",
+		}, func(ctx context.Context) error { return a.client.RemoveSceneTags(ctx, p.untag, p.keeperID) }); err != nil {
+			return err
+		}
 	}
-	keeper, err = a.untagKeeper(ctx, own, keeper, gr)
-	if err != nil {
-		return err
-	}
-
-	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
-	fields := unionFields(update)
-	step := &UnionStep{
-		Scene: keeper.ID, Fields: fields,
-		Before: snapshotBefore(keeper, fields), After: snapshotAfter(update),
-	}
-	for _, c := range conflicts {
-		step.Conflicts = append(step.Conflicts,
-			fmt.Sprintf("%s: kept %s, dropped %s", c.Endpoint, c.Kept, c.Dropped))
-		step.Dropped = append(step.Dropped, StashIDDrop{Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
-	}
-	gr.Union = step
-
-	if len(fields) == 0 {
+	if len(p.step.Fields) == 0 {
 		return nil
 	}
-	update.ID = keeper.ID
 
-	fromJSON, err := json.Marshal(step.Before)
+	fromJSON, err := json.Marshal(p.step.Before)
 	if err != nil {
 		return fmt.Errorf("reclaim: encoding union before-state: %w", err)
 	}
-	toJSON, err := json.Marshal(step.After)
+	toJSON, err := json.Marshal(p.step.After)
 	if err != nil {
 		return fmt.Errorf("reclaim: encoding union after-state: %w", err)
 	}
-
 	return a.do(ctx, ledger.Mutation{
-		Kind: "union", Target: "scene " + keeper.ID,
+		Kind: "union", Target: "scene " + p.keeperID,
 		From: string(fromJSON), To: string(toJSON), Note: "sceneUpdate",
-	}, func(ctx context.Context) error { return a.client.UpdateScene(ctx, update) })
+	}, func(ctx context.Context) error { return a.client.UpdateScene(ctx, p.update) })
 }
 
 // ownTags is custodian's own two tags as this Stash knows them. A scene's
@@ -838,14 +896,14 @@ func (o *ownTags) strippedFrom(losers []stash.Scene) []stash.Scene {
 	return out
 }
 
-// untagKeeper takes the quarantine tag off a keeper that carries it — an
-// earlier run leaked it there, or the scene is another group's loser — and
-// returns the keeper as it then stands, which is what the union's logged
-// before-state is read from: undo restores that state, and must not restore
-// the tag with it. A keeper is by definition not something to review and
+// withoutOwnTag finds the quarantine tag on a keeper that carries it — an
+// earlier run leaked it there, or the scene is another group's loser — for
+// union to take off, and returns the keeper as it then stands, which is what
+// the union's logged before-state is read from: undo restores that state, and
+// must not restore the tag with it. A keeper is by definition not something to review and
 // delete. The mistag tag is left on: it asks for the keeper's metadata to be
 // looked at, which moving its duplicates out of the way does not answer.
-func (a *applier) untagKeeper(ctx context.Context, own *ownTags, keeper *stash.Scene, gr *GroupReport) (*stash.Scene, error) {
+func (a *applier) withoutOwnTag(own *ownTags, keeper *stash.Scene, gr *GroupReport) (*stash.Scene, []string) {
 	var remove []string
 	var kept []stash.Tag
 	for _, t := range keeper.Tags {
@@ -866,14 +924,9 @@ func (a *applier) untagKeeper(ctx context.Context, own *ownTags, keeper *stash.S
 		"keeper %s carries %s, the tag that marks scenes to review and delete — %s from the keeper",
 		keeper.ID, a.opts.Tag, verb(!a.opts.Commit, "removed", "it would be removed")))
 
-	if err := a.do(ctx, ledger.Mutation{
-		Kind: "untag", Target: "scene " + keeper.ID, From: a.opts.Tag, Note: "bulkSceneUpdate REMOVE — the keeper is not quarantined",
-	}, func(ctx context.Context) error { return a.client.RemoveSceneTags(ctx, remove, keeper.ID) }); err != nil {
-		return nil, err
-	}
 	cleaned := *keeper
 	cleaned.Tags = kept
-	return &cleaned, nil
+	return &cleaned, remove
 }
 
 // loserPlan is one loser's quarantine, worked out in full before anything is
@@ -912,7 +965,7 @@ func (a *applier) planLosers(ctx context.Context, losers []stash.Scene) ([]loser
 		pf := loser.PrimaryFile()
 		p := loserPlan{
 			sceneID: loser.ID, fileID: pf.ID, from: pf.Path,
-			basename: a.quarantineName(pf.Basename, loser.ID),
+			basename: a.quarantineName(pf.Basename, loser.ID, pf.ID),
 		}
 		p.report = LoserReport{
 			SceneID: loser.ID, FileID: pf.ID, From: pf.Path, Bytes: pf.Size,
@@ -1049,12 +1102,16 @@ func (a *applier) ensureTag(ctx context.Context) (string, error) {
 
 // quarantineName is the basename a loser's file takes in the quarantine
 // directory: its own, unless the stem is already taken there (quarantineNames).
-func (a *applier) quarantineName(basename, id string) string {
+func (a *applier) quarantineName(basename, id, fileID string) string {
 	if a.fixed {
 		return basename // claimed whole by claimKept
 	}
 	if a.names == nil {
 		a.names = newQuarantineNames()
+	}
+	if name := a.approvedNames[fileID]; name != "" && !a.names.stems[stemKey(name)] {
+		a.names.claim(name)
+		return name
 	}
 	return a.names.name(basename, id)
 }
@@ -1241,7 +1298,11 @@ func mistagGroups(ctx context.Context, l *ledger.Ledger, limit int) ([]ledger.Gr
 // keeper: the group's problem is metadata, and the fix is the tag showing
 // up for review in Stash's UI.
 func (a *applier) mistag(ctx context.Context, g ledger.Group) MistagReport {
-	mr := MistagReport{Signature: g.Signature, SceneIDs: g.SceneIDs, Reason: g.Reason}
+	mr := MistagReport{Signature: g.Signature, SceneIDs: g.SceneIDs, Reason: g.Reason, Plan: mistagDigest(a.opts.MistagTag, g.SceneIDs)}
+	if a.opts.differs(g.Signature, mr.Plan) {
+		mr.Err = changedReason
+		return mr
+	}
 
 	err := a.do(ctx, ledger.Mutation{
 		Kind:   "tag",
@@ -1335,6 +1396,7 @@ func FileChoice(g ledger.Group) (fileID, reason string) {
 // behind; no merge is needed since it is all one scene.
 func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileReport {
 	mr := MultifileReport{Signature: g.Signature}
+	a.approvedNames = a.opts.Approved[g.Signature].Names
 	if len(g.SceneIDs) != 1 {
 		mr.Skipped, mr.Reason = true, fmt.Sprintf("multifile group has %d scenes, want 1", len(g.SceneIDs))
 		return mr
@@ -1457,6 +1519,16 @@ func (a *applier) multifileGroup(ctx context.Context, g ledger.Group) MultifileR
 		}
 	}
 
+	primary := ""
+	if pf := sc.PrimaryFile(); pf.ID != chosen {
+		primary = pf.ID
+	}
+	mr.Plan = multifileDigest(sceneID, chosenFile, primary, plans)
+	if a.opts.differs(g.Signature, mr.Plan) {
+		mr.Skipped, mr.Reason = true, changedReason
+		return mr
+	}
+
 	// As for a group of scenes: on record with its first write (record).
 	c := &claim{signature: g.Signature}
 	a.current = c
@@ -1555,7 +1627,7 @@ type filePlan struct {
 // basename and sidecar handling as a loser scene's (planLosers), but keyed by
 // file id rather than scene id — several files share one scene here.
 func (a *applier) planFile(ctx context.Context, f stash.File) (filePlan, error) {
-	p := filePlan{file: f, basename: a.quarantineName(f.Basename, f.ID)}
+	p := filePlan{file: f, basename: a.quarantineName(f.Basename, f.ID, f.ID)}
 	p.report = MovedFile{FileID: f.ID, From: f.Path, Bytes: f.Size, To: pathmap.Join(a.opts.QuarantineDir, p.basename)}
 
 	// Planned BEFORE the video moves: afterwards the source directory no

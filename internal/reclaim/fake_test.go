@@ -1,6 +1,7 @@
 package reclaim
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/Custodian/internal/vfs"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -47,9 +49,13 @@ type fakeStash struct {
 	// group that breaks part-way through needs, where failOn breaks it whole.
 	failNth map[string]int
 	seen    map[string]int
+	// disk, when set, has its videos moved along.
+	disk *vfs.Mem
 	// onCall runs before the nth call (from 1) to an operation is answered,
 	// outside the lock — a test's moment to cancel the context mid-write.
 	onCall func(op string, n int)
+	// afterCall runs once the operation has had its effect, before the answer.
+	afterCall func(op string, n int)
 	// tagID is what findTags/tagCreate answer with; empty findTags means the
 	// tag does not exist yet.
 	tagID     string
@@ -161,7 +167,14 @@ func (f *fakeStash) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"errors":[{"message":%q}]}`, msg)
 		return
 	}
-	_, _ = io.WriteString(w, f.answer(op, req.Variables))
+	answer := f.answer(op, req.Variables)
+	f.mu.Lock()
+	hook = f.afterCall
+	f.mu.Unlock()
+	if hook != nil {
+		hook(op, n)
+	}
+	_, _ = io.WriteString(w, answer)
 }
 
 // opOf names the operation from the field the query selects. Keyed on the
@@ -412,7 +425,11 @@ func (f *fakeStash) applyMoveFiles(vars map[string]any) {
 			if name == "" {
 				name = sc.Files[i].Basename
 			}
-			sc.Files[i].Path = strings.TrimRight(folder, "/") + "/" + name
+			to := strings.TrimRight(folder, "/") + "/" + name
+			if f.disk != nil {
+				_ = f.disk.Rename(context.Background(), sc.Files[i].Path, to)
+			}
+			sc.Files[i].Path = to
 			sc.Files[i].Basename = name
 			changed = true
 		}

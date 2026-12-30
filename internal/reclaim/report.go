@@ -38,6 +38,8 @@ type MistagReport struct {
 	Reason    string
 	Tagged    bool
 	Err       string
+	// Plan is GroupReport.Plan for a mistag group.
+	Plan string
 }
 
 // BackupStep is §4.4 step 1: the verified database backup no --commit run is
@@ -81,6 +83,9 @@ type GroupReport struct {
 	// which happens before its first write, not after its last. A group that is
 	// Recorded and not Done was left part-way, and `custodian undo` finds it.
 	Recorded bool
+	// Plan is a digest of everything apply does to the group, for an Approval.
+	// Empty when it was left alone before that was worked out.
+	Plan string
 }
 
 // UnionStep is the metadata carried onto the keeper before its losers are
@@ -96,6 +101,8 @@ type UnionStep struct {
 	// JSON both record, and what `custodian undo` restores.
 	Before fieldSnapshot
 	After  fieldSnapshot
+	// Edits is the same in words, with the names behind the ids.
+	Edits []FieldEdit
 }
 
 // LoserReport is one loser scene: the tag it took and the move its primary
@@ -202,6 +209,8 @@ type MultifileReport struct {
 	Done       bool
 	// Recorded is GroupReport.Recorded for the multifile shape.
 	Recorded bool
+	// Plan is GroupReport.Plan for the multifile shape.
+	Plan string
 }
 
 // MovedFile is one multifile file's move into quarantine.
