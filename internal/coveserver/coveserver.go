@@ -66,6 +66,7 @@ type Server struct {
 var (
 	_ server.Server       = (*Server)(nil)
 	_ server.FullSyncOnly = (*Server)(nil)
+	_ server.Refresher    = (*Server)(nil)
 )
 
 // New returns a Server for o.

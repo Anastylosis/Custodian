@@ -70,6 +70,14 @@ func (s *Server) captionsOf(id int, dir string) ([]string, bool) {
 	return by[dir], ok
 }
 
+// Refresh forgets the caption names read so far: for a Server that lives longer
+// than one command, others may have changed them since.
+func (s *Server) Refresh() {
+	s.recent.mu.Lock()
+	defer s.recent.mu.Unlock()
+	s.recent.captions = nil
+}
+
 // wroteFiles marks the videos holding these files, as far as reads told.
 func (s *Server) wroteFiles(fileIDs ...int) {
 	s.recent.mu.Lock()

@@ -151,6 +151,13 @@ func TestUnscannedCaptionIsListedInABigFolder(t *testing.T) {
 		if rc.gets != before {
 			t.Errorf("a second listing read %d videos again", rc.gets-before)
 		}
+		s.Refresh()
+		if _, err := s.SidecarFS().ReadDir(context.Background(), "/media/q"); err != nil {
+			t.Fatal(err)
+		}
+		if rc.gets != before+n {
+			t.Errorf("after Refresh %d of %d videos were read again", rc.gets-before, n)
+		}
 	}
 }
 

@@ -71,6 +71,12 @@ type NoRename interface {
 	FolderNames(ctx context.Context, dir string) ([]string, error)
 }
 
+// Refresher is a Server that remembers what it read (Cove). Whoever keeps one for
+// longer than one command calls Refresh before each piece of work.
+type Refresher interface {
+	Refresh()
+}
+
 // DiskCheck is a Server that can tell whether a file it lists is on its disk
 // (Cove keeps a file deleted behind its back until a clean): prune asks it
 // before deleting a keeper's losers.
