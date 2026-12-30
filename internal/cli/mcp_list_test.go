@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -246,8 +247,21 @@ func TestMCPNamedCommandsParse(t *testing.T) {
 	}
 }
 
-// shellWords splits as sh does, for the quotes quoteArg writes.
+// shellWords splits as sh does, or a Windows program, for the quotes quoteArg
+// writes.
 func shellWords(s string) (out []string) {
+	if runtime.GOOS == "windows" {
+		for _, w := range regexp.MustCompile(`"[^"]*"|\S+`).FindAllString(s, -1) {
+			if in, ok := strings.CutPrefix(w, `"`); ok {
+				w = strings.TrimSuffix(in, `"`)
+				if end := len(w) - len(strings.TrimRight(w, `\`)); end > 0 {
+					w = w[:len(w)-end/2]
+				}
+			}
+			out = append(out, w)
+		}
+		return out
+	}
 	word, in, quoted := strings.Builder{}, false, false
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
@@ -270,6 +284,14 @@ func shellWords(s string) (out []string) {
 		}
 	}
 	return append(out, word.String())
+}
+
+func TestMCPQuotedArgumentsComeBack(t *testing.T) {
+	for _, s := range []string{"plain", "with space", "it's loose", `C:\media\my subs`, `C:\my subs\`, `D:\`, "/srv/a b/"} {
+		if got := shellWords("x --dir " + quoteArg(s) + " --commit"); len(got) != 4 || got[2] != s || got[3] != "--commit" {
+			t.Errorf("%s: %q", s, got)
+		}
+	}
 }
 
 func TestMCPSetupFlags(t *testing.T) {

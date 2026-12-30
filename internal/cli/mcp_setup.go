@@ -50,7 +50,9 @@ func quoteArg(s string) string {
 		if plainArg.MatchString(strings.ReplaceAll(s, `\`, "/")) {
 			return s
 		}
-		return `"` + s + `"`
+		// A backslash before the closing quote would escape it.
+		end := len(s) - len(strings.TrimRight(s, `\`))
+		return `"` + s + strings.Repeat(`\`, end) + `"`
 	case plainArg.MatchString(s):
 		return s
 	default:
