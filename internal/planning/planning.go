@@ -77,10 +77,14 @@ func Choose(ctx context.Context, l *ledger.Ledger, groups []ledger.Group, files 
 		c := choices.Choose(groups[i], files, gr)
 
 		var reclaimable int64
+		var fresh []string // a loser already in quarantine is no new saving
 		for _, loser := range c.Losers {
-			reclaimable += files[loser].Size
+			if !rules.Quarantined(files[loser].Path) {
+				fresh = append(fresh, loser)
+				reclaimable += files[loser].Size
+			}
 		}
-		if err := l.SetChoice(ctx, groups[i].Signature, c.Keeper, c.Losers, c.Steps); err != nil {
+		if err := l.SetChoice(ctx, groups[i].Signature, c.Keeper, fresh, c.Steps); err != nil {
 			return nil, 0, err
 		}
 		groups[i].Keeper = c.Keeper

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Anastylosis/Custodian/internal/keeper"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 )
 
@@ -61,6 +62,9 @@ type Policy struct {
 	// runtimes with, once every scene has one. The zero value means
 	// DefaultTrimmed: a threshold of nothing would call every copy a clip.
 	Trimmed Trimmed
+	// QuarantineDir is the configured quarantine directory: a copy in it is
+	// not counted as space a group could still free.
+	QuarantineDir string
 }
 
 func (p Policy) trimmed() Trimmed {
@@ -326,6 +330,9 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		}
 	}
 
+	if err := p.freshSavings(ctx, l, groups); err != nil {
+		return Summary{}, err
+	}
 	if err := l.ReplaceGroups(ctx, runID, groups); err != nil {
 		return Summary{}, fmt.Errorf("evidence: replacing groups: %w", err)
 	}
@@ -353,6 +360,36 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 	}
 
 	return summary, nil
+}
+
+// freshSavings takes copies already in quarantine out of Reclaimable: moving
+// them there was the saving, and the ledger that did it counts them.
+func (p Policy) freshSavings(ctx context.Context, l *ledger.Ledger, groups []Group) error {
+	dirs, err := l.QuarantineDirs(ctx)
+	if err != nil {
+		return fmt.Errorf("evidence: %w", err)
+	}
+	rules := keeper.Rules{QuarantineDir: p.QuarantineDir, OldQuarantineDirs: dirs}
+	for i := range groups {
+		if len(groups[i].SceneIDs) < 2 {
+			continue // one scene's files: the generator chose among them
+		}
+		files, err := l.PrimaryFiles(ctx, groups[i].SceneIDs)
+		if err != nil {
+			return fmt.Errorf("evidence: %w", err)
+		}
+		var outside []int64
+		for _, id := range groups[i].SceneIDs {
+			if !rules.Quarantined(files[id].Path) {
+				outside = append(outside, files[id].Size)
+			}
+		}
+		if len(outside) < len(groups[i].SceneIDs) {
+			total, largest := sumAndLargest(outside)
+			groups[i].Reclaimable = total - largest
+		}
+	}
+	return nil
 }
 
 // judgeCanonical holds a group against its scenes' canonical runtimes, the

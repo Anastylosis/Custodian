@@ -203,7 +203,7 @@ func (m *mcpServer) scan(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpScanned]
 		if err := phashReachable(ctx, gens, client); err != nil {
 			return nil, err
 		}
-		sum, err := evidence.Run(ctx, l, gens, evidence.Policy{Tolerance: evidence.DefaultTolerance, Trimmed: evidence.DefaultTrimmed})
+		sum, err := evidence.Run(ctx, l, gens, evidence.Policy{Tolerance: evidence.DefaultTolerance, Trimmed: evidence.DefaultTrimmed, QuarantineDir: m.cfg.Quarantine.Dir})
 		if err != nil {
 			return nil, err
 		}

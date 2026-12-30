@@ -72,8 +72,9 @@ func runScan(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	policy := evidence.Policy{
-		Tolerance: evidence.Tolerance{Percent: flagScanTolerancePct / 100, Seconds: flagScanToleranceSec},
-		Trimmed:   evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
+		Tolerance:     evidence.Tolerance{Percent: flagScanTolerancePct / 100, Seconds: flagScanToleranceSec},
+		Trimmed:       evidence.Trimmed{Percent: flagScanTrimmedPct / 100, Seconds: flagScanTrimmedSec},
+		QuarantineDir: cfg.Quarantine.Dir,
 	}
 	gens, notes := buildGenerators(strings.Split(flagScanGenerators, ","), cfg, client)
 	if err := phashDistanceAllowed(cfg, gens); err != nil {
