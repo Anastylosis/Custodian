@@ -18,8 +18,13 @@ package identify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +71,32 @@ type Options struct {
 	// PollInterval overrides how often a started identify job is polled.
 	// Zero uses defaultPollInterval.
 	PollInterval time.Duration
+	// Approved limits the run to scenes a person has seen in a dry run, each
+	// only if asking again gives the same answer: the scene's Plan there, by
+	// scene id. nil limits nothing.
+	Approved map[string]string
+	// Progress is called after every scene asked about.
+	Progress func(done, total int)
+}
+
+// left reports whether a run over approved scenes only leaves this one out.
+func (o Options) left(id string) bool { return o.Approved != nil && o.Approved[id] == "" }
+
+func (o Options) progress(done, total int) {
+	if o.Progress != nil {
+		o.Progress(done, total)
+	}
+}
+
+const changedReason = "it is not what the preview showed any more: the scene or the answer has changed since — left alone; preview it again"
+
+func planDigest(plan ...any) string {
+	b, err := json.Marshal(plan)
+	if err != nil {
+		return "" // never equal to an approval
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
 }
 
 // Scalars is the plain-text scene fields identify compares and, via url,
@@ -100,6 +131,9 @@ type URLResult struct {
 	// Identified is true when RemoteSiteID was non-empty, so the scene was
 	// (or would be) handed to MetadataIdentify.
 	Identified bool
+	// Plan is a digest of what would be done with the scene, for
+	// Options.Approved; empty when nothing would be.
+	Plan string
 }
 
 // ScreenResult is one scene identify --via stash-box pre-screened.
@@ -110,6 +144,8 @@ type ScreenResult struct {
 	Selected   bool
 	// Reason explains why a scene was held, when Selected is false.
 	Reason string
+	// Plan is URLResult.Plan for this route.
+	Plan string
 }
 
 // Report is what one Identify call found and, in commit mode, did.
@@ -161,13 +197,14 @@ func Identify(ctx context.Context, client server.Server, l *ledger.Ledger, opts 
 	return rep, err
 }
 
-func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
-	rep := Report{Via: "url", DryRun: !opts.Commit}
+func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (rep Report, err error) {
+	rep = Report{Via: "url", Endpoint: opts.Endpoint, DryRun: !opts.Commit}
 
 	ids, err := l.ScenesWithURLNoStashID(ctx, opts.Limit)
 	if err != nil {
 		return rep, err
 	}
+	ids = slices.DeleteFunc(ids, opts.left)
 	rep.Considered = len(ids)
 	if len(ids) == 0 {
 		return rep, nil
@@ -177,51 +214,104 @@ func identifyByURL(ctx context.Context, client server.Server, l *ledger.Ledger, 
 	if err != nil {
 		return rep, err
 	}
+	defer func() { finishRunIfCommit(ctx, l, runID, rep.Summary()) }()
 
 	var identifyIDs []string
-	for _, sceneID := range ids {
+	for i, sceneID := range ids {
+		if ctx.Err() != nil {
+			return rep, stopped(ctx)
+		}
 		sc, found, err := client.FindScene(ctx, sceneID)
 		if err != nil {
 			return rep, fmt.Errorf("identify: finding scene %s: %w", sceneID, err)
 		}
-		if !found {
-			rep.URLResults = append(rep.URLResults, URLResult{
-				SceneID: sceneID, Err: "gone from Stash since the last sync",
-			})
-			continue
-		}
-
-		res, scraped := scrapeURLsForScene(ctx, client, sc)
-		if scraped != nil {
-			update, fields := fillEmptyFields(res.Current, res.Scraped)
-			res.Wrote = fields
-			if len(fields) > 0 {
-				update.ID = sc.ID
-				if err := doMutation(ctx, l, runID, opts.Commit, ledger.Mutation{
-					Kind: "identify:update", Target: "scene " + sc.ID,
-					To: strings.Join(fields, ","), Note: "sceneUpdate (fill-empty from url scrape)",
-				}, func() error { return client.UpdateScene(ctx, update) }); err != nil {
-					res.Err = err.Error()
-				}
-			}
-			if res.RemoteSiteID != "" {
-				res.Identified = true
+		res := URLResult{SceneID: sceneID}
+		switch {
+		case !found:
+			res.Err = "gone from Stash since the last sync"
+		case sc.HasStashID():
+			res.Err = "it has a stash_id on the server since the last sync"
+		default:
+			res = fillScene(ctx, client, l, runID, opts, sc)
+			if res.Identified {
 				identifyIDs = append(identifyIDs, sc.ID)
 			}
 		}
 		rep.URLResults = append(rep.URLResults, res)
+		opts.progress(i+1, len(ids))
 	}
 
 	rep.SelectedCount = len(identifyIDs)
 	if len(identifyIDs) > 0 {
 		runIdentifyJob(ctx, client, l, runID, opts, identifyIDs, &rep)
 	}
-	finishRunIfCommit(ctx, l, runID, rep.Summary())
 	return rep, nil
 }
 
-func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (Report, error) {
-	rep := Report{Via: "stash-box", Endpoint: opts.Endpoint, DryRun: !opts.Commit}
+// fillScene asks about one scene and, with Options.Commit, fills it in.
+func fillScene(ctx context.Context, client server.Server, l *ledger.Ledger, runID int64, opts Options, sc *stash.Scene) URLResult {
+	res, scraped := scrapeURLsForScene(ctx, client, sc)
+	if scraped == nil {
+		if opts.Approved != nil && res.Err == "" {
+			res.Err = changedReason
+		}
+		return res
+	}
+	res.Err = "" // an earlier URL's
+	update, fields := fillEmptyFields(res.Current, res.Scraped)
+	if len(fields) > 0 || res.RemoteSiteID != "" {
+		res.Plan = planDigest(sc.ID, res.URL, update, fields, res.RemoteSiteID, opts.Endpoint)
+	}
+	if opts.Approved != nil && opts.Approved[sc.ID] != res.Plan {
+		res.Err = changedReason
+		return res
+	}
+	res.Wrote = fields
+	res.Identified = res.RemoteSiteID != ""
+	if len(fields) == 0 {
+		return res
+	}
+	values := map[string]string{}
+	for _, f := range fields {
+		values[f] = res.Scraped.field(f)
+	}
+	to, err := json.Marshal(values)
+	if err != nil {
+		res.Err, res.Wrote = err.Error(), nil
+		return res
+	}
+	update.ID = sc.ID
+	if err := doMutation(ctx, l, runID, opts.Commit, ledger.Mutation{
+		Kind: "identify:update", Target: "scene " + sc.ID,
+		To: string(to), Note: "sceneUpdate (fill-empty from url scrape)",
+	}, func(ctx context.Context) error { return client.UpdateScene(ctx, update) }); err != nil {
+		res.Err, res.Wrote = err.Error(), nil
+	}
+	return res
+}
+
+func (s Scalars) field(name string) string {
+	switch name {
+	case "title":
+		return s.Title
+	case "code":
+		return s.Code
+	case "date":
+		return s.Date
+	case "details":
+		return s.Details
+	case "director":
+		return s.Director
+	}
+	return ""
+}
+
+func stopped(ctx context.Context) error {
+	return fmt.Errorf("identify: stopped before every scene was asked about; what was written so far is in the log: %w", ctx.Err())
+}
+
+func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Ledger, opts Options) (rep Report, err error) {
+	rep = Report{Via: "stash-box", Endpoint: opts.Endpoint, DryRun: !opts.Commit}
 	if opts.Endpoint == "" {
 		return rep, fmt.Errorf("identify: --via stash-box needs --endpoint")
 	}
@@ -230,6 +320,7 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 	if err != nil {
 		return rep, err
 	}
+	ids = slices.DeleteFunc(ids, opts.left)
 	rep.Considered = len(ids)
 	if len(ids) == 0 {
 		return rep, nil
@@ -249,6 +340,8 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 		return rep, err
 	}
 
+	defer func() { finishRunIfCommit(ctx, l, runID, rep.Summary()) }()
+
 	var selected []string
 	for i := 0; i < len(ids); i += stashBoxChunkSize {
 		end := min(i+stashBoxChunkSize, len(ids))
@@ -265,10 +358,23 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 			}
 			sr := screenCandidate(sceneID, duration[sceneID], candidates)
 			if sr.Selected {
+				c := candidates[0]
+				sr.Plan = planDigest(sceneID, opts.Endpoint, c.RemoteSiteID, c.Title, c.Date, c.Duration, sr.Duration)
+			}
+			if opts.Approved != nil && opts.Approved[sceneID] != sr.Plan {
+				sr.Selected, sr.Reason = false, changedReason
+			}
+			if sr.Selected {
+				if err := stillUnlinked(ctx, client, &sr); err != nil {
+					return rep, err
+				}
+			}
+			if sr.Selected {
 				selected = append(selected, sceneID)
 			}
 			rep.Screened = append(rep.Screened, sr)
 		}
+		opts.progress(end, len(ids))
 
 		if end >= len(ids) {
 			break
@@ -282,8 +388,25 @@ func identifyByStashBox(ctx context.Context, client server.Server, l *ledger.Led
 	if len(selected) > 0 {
 		runIdentifyJob(ctx, client, l, runID, opts, selected, &rep)
 	}
-	finishRunIfCommit(ctx, l, runID, rep.Summary())
 	return rep, nil
+}
+
+// stillUnlinked holds a selected scene that got a stash_id, or went, since the
+// last sync.
+func stillUnlinked(ctx context.Context, client server.Server, sr *ScreenResult) error {
+	sc, found, err := client.FindScene(ctx, sr.SceneID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("identify: finding scene %s: %w", sr.SceneID, err)
+	case !found:
+		sr.Selected, sr.Reason = false, "gone from the server since the last sync"
+	case sc.HasStashID():
+		sr.Selected, sr.Reason = false, "it has a stash_id on the server since the last sync"
+	}
+	if !sr.Selected {
+		sr.Plan = ""
+	}
+	return nil
 }
 
 // screenCandidate applies REBUILD.md's stash-box pre-screen: exactly one
@@ -414,13 +537,16 @@ func runIdentifyJob(ctx context.Context, client server.Server, l *ledger.Ledger,
 	err := doMutation(ctx, l, runID, opts.Commit, ledger.Mutation{
 		Kind: "identify:job", Target: fmt.Sprintf("%d scene(s)", len(sceneIDs)),
 		To: strings.Join(sceneIDs, ","), Note: "metadataIdentify",
-	}, func() error {
-		jobID, err := client.MetadataIdentify(ctx, stash.IdentifyOptions{Sources: sources, SceneIDs: sceneIDs})
+	}, func(sendCtx context.Context) error {
+		jobID, err := client.MetadataIdentify(sendCtx, stash.IdentifyOptions{Sources: sources, SceneIDs: sceneIDs})
 		if err != nil {
 			return err
 		}
 		rep.JobID = jobID
 		job, err := waitForJob(ctx, client, jobID, opts.PollInterval)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("stopped waiting; job %s was started and goes on in the server: %w", jobID, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -493,22 +619,27 @@ func finishRunIfCommit(ctx context.Context, l *ledger.Ledger, runID int64, notes
 	if runID == 0 {
 		return
 	}
-	_ = l.FinishRun(ctx, runID, ledger.RunSummary{Notes: notes})
+	_ = l.FinishRun(context.WithoutCancel(ctx), runID, ledger.RunSummary{Notes: notes})
 }
 
 // doMutation sends one write, logged before it goes and stamped with the
 // outcome after — reclaim.applier's pattern. A dry run (commit == false)
-// sends nothing and logs nothing.
-func doMutation(ctx context.Context, l *ledger.Ledger, runID int64, commit bool, m ledger.Mutation, send func() error) error {
+// sends nothing and logs nothing. A cancelled run sends nothing new, and a
+// write under way is finished and stamped.
+func doMutation(ctx context.Context, l *ledger.Ledger, runID int64, commit bool, m ledger.Mutation, send func(context.Context) error) error {
 	if !commit {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("identify: stopped before the %s of %s; it was not sent: %w", m.Kind, m.Target, err)
+	}
+	ctx = context.WithoutCancel(ctx)
 	m.RunID = runID
 	id, err := l.AppendMutation(ctx, m)
 	if err != nil {
 		return err
 	}
-	if err := send(); err != nil {
+	if err := send(ctx); err != nil {
 		_ = l.MarkMutation(ctx, id, false, err.Error())
 		return err
 	}
@@ -587,6 +718,9 @@ func writeURLResults(b *strings.Builder, results []URLResult) {
 			continue
 		}
 		fmt.Fprintf(b, "  url: %s\n", res.URL)
+		if res.Err != "" {
+			fmt.Fprintf(b, "  error: %s\n", res.Err)
+		}
 		fmt.Fprintf(b, "  now:     title=%q date=%q\n", res.Current.Title, res.Current.Date)
 		fmt.Fprintf(b, "  scraped: title=%q date=%q studio=%q performers=%v\n",
 			res.Scraped.Title, res.Scraped.Date, res.Studio, res.Performers)
