@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -157,60 +158,62 @@ func expandHome(p string) string {
 	return filepath.Join(home, strings.TrimPrefix(p, "~"))
 }
 
-// authMethods assembles the auth attempts in the order a user would expect:
-// explicit key, then agent, then default key locations, then password.
-func authMethods(cfg SSHConfig) ([]ssh.AuthMethod, error) {
-	var methods []ssh.AuthMethod
+const dialTimeout = 15 * time.Second
 
-	addKey := func(p string) {
-		buf, err := os.ReadFile(p)
-		if err != nil {
-			return
+// authMethods assembles the auth attempts in the order a user would expect:
+// explicit key, then agent, then default key locations, then password. All
+// keys go into one method: x/crypto uses only the first of each kind. The
+// agent signs through its connection, so done is called after the login.
+func authMethods(cfg SSHConfig) (methods []ssh.AuthMethod, done func(), err error) {
+	done = func() {}
+	var keys []ssh.Signer
+	add := func(signers ...ssh.Signer) {
+		for _, k := range signers {
+			// A server gives up after a few keys, so none is offered twice.
+			if !slices.ContainsFunc(keys, func(have ssh.Signer) bool {
+				return bytes.Equal(have.PublicKey().Marshal(), k.PublicKey().Marshal())
+			}) {
+				keys = append(keys, k)
+			}
 		}
-		var signer ssh.Signer
-		if cfg.Passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(buf, []byte(cfg.Passphrase))
-		} else {
-			signer, err = ssh.ParsePrivateKey(buf)
-		}
-		if err != nil {
-			return
-		}
-		methods = append(methods, ssh.PublicKeys(signer))
 	}
 
 	if cfg.KeyFile != "" {
 		p := expandHome(cfg.KeyFile)
 		buf, err := os.ReadFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("read key %q: %w", p, err)
+			return nil, done, fmt.Errorf("read key %q: %w", p, err)
 		}
-		var signer ssh.Signer
-		if cfg.Passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(buf, []byte(cfg.Passphrase))
-		} else {
-			signer, err = ssh.ParsePrivateKey(buf)
-		}
+		signer, err := parseKey(buf, cfg.Passphrase)
 		if err != nil {
-			return nil, fmt.Errorf("parse key %q (encrypted keys need sidecars.ssh.passphrase): %w", p, err)
+			return nil, done, fmt.Errorf("parse key %q (encrypted keys need sidecars.ssh.passphrase): %w", p, err)
 		}
-		methods = append(methods, ssh.PublicKeys(signer))
+		add(signer)
 	}
 
-	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
-		if conn, err := net.Dial("unix", sock); err == nil {
-			methods = append(methods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
-		}
+	held, agentConn, agentErr := agentSigners(cfg.Timeout)
+	if agentConn != nil {
+		done = func() { _ = agentConn.Close() }
 	}
+	add(held...)
 
 	if cfg.KeyFile == "" {
 		// Default key locations are on this machine, so filepath — not
 		// path — builds them.
 		if home, err := os.UserHomeDir(); err == nil {
 			for _, name := range []string{"id_ed25519", "id_rsa", "id_ecdsa"} {
-				addKey(filepath.Join(home, ".ssh", name))
+				buf, err := os.ReadFile(filepath.Join(home, ".ssh", name))
+				if err != nil {
+					continue
+				}
+				if signer, err := parseKey(buf, cfg.Passphrase); err == nil {
+					add(signer)
+				}
 			}
 		}
+	}
+	if len(keys) > 0 {
+		methods = append(methods, ssh.PublicKeys(keys...))
 	}
 
 	if cfg.Password != "" {
@@ -225,9 +228,52 @@ func authMethods(cfg SSHConfig) ([]ssh.AuthMethod, error) {
 	}
 
 	if len(methods) == 0 {
-		return nil, errors.New("no usable SSH credentials: set sidecars.ssh.key_file, run ssh-agent, or set a password")
+		done()
+		err := errors.New("no usable SSH credentials: set sidecars.ssh.key_file, run ssh-agent, or set a password")
+		if agentErr != nil {
+			err = fmt.Errorf("%w (%w)", err, agentErr)
+		}
+		return nil, func() {}, err
 	}
-	return methods, nil
+	return methods, done, nil
+}
+
+// parseKey reads a private key. The passphrase is for keys that have one.
+func parseKey(buf []byte, passphrase string) (ssh.Signer, error) {
+	signer, err := ssh.ParsePrivateKey(buf)
+	var encrypted *ssh.PassphraseMissingError
+	if errors.As(err, &encrypted) && passphrase != "" {
+		return ssh.ParsePrivateKeyWithPassphrase(buf, []byte(passphrase))
+	}
+	return signer, err
+}
+
+// agentSigners are the keys of the running ssh-agent, if there is one. An
+// agent that does not answer within limit is given up.
+func agentSigners(limit time.Duration) ([]ssh.Signer, io.Closer, error) {
+	sock := os.Getenv("SSH_AUTH_SOCK")
+	if sock == "" {
+		return nil, nil, nil
+	}
+	if limit == 0 {
+		limit = dialTimeout
+	}
+	conn, err := net.DialTimeout("unix", sock, limit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ssh-agent: %w", err)
+	}
+	if err := conn.SetDeadline(time.Now().Add(limit)); err != nil {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("ssh-agent: %w", err)
+	}
+	keys, err := agent.NewClient(conn).Signers()
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("ssh-agent: %w", err)
+	}
+	// Signing may wait for the person to confirm it; the login has its own limit.
+	_ = conn.SetDeadline(time.Time{})
+	return keys, conn, nil
 }
 
 // hostKeyCallback verifies the server against known_hosts.
@@ -389,16 +435,17 @@ func NewSSH(ctx context.Context, cfg SSHConfig) (*SSH, error) {
 		cfg.Port = 22
 	}
 	if cfg.Timeout == 0 {
-		cfg.Timeout = 15 * time.Second
+		cfg.Timeout = dialTimeout
 	}
 	if cfg.KeepAlive == 0 {
 		cfg.KeepAlive = 30 * time.Second
 	}
 
-	auths, err := authMethods(cfg)
+	auths, done, err := authMethods(cfg)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	verify, khPath, err := knownHosts(cfg)
 	if err != nil {
 		return nil, err

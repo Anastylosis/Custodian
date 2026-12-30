@@ -1944,8 +1944,8 @@ sidecars:
 NAS's own path against a rooted login points at nothing, and `custodian
 doctor` fails every path with "video not visible".
 
-Authentication order: explicit key, ssh-agent, then `~/.ssh/id_ed25519` /
-`id_rsa` / `id_ecdsa`, then password. Host keys are verified against
+Authentication order: explicit key, ssh-agent, then (without an explicit key)
+`~/.ssh/id_ed25519` / `id_rsa` / `id_ecdsa`, then password. Host keys are verified against
 `~/.ssh/known_hosts`. `accept_new_host_key` trusts an *unknown* host on first
 contact; a **changed** key on an already-known host is always rejected.
 

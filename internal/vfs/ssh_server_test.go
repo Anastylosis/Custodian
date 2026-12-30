@@ -65,6 +65,11 @@ func ecdsaHostKey(t *testing.T) ssh.Signer {
 
 func newTestSSHServer(t *testing.T, hostKeys ...ssh.Signer) *testSSHServer {
 	t.Helper()
+	return newTestSSHServerWith(t, func(*ssh.ServerConfig) {}, hostKeys...)
+}
+
+func newTestSSHServerWith(t *testing.T, change func(*ssh.ServerConfig), hostKeys ...ssh.Signer) *testSSHServer {
+	t.Helper()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 			if string(pw) == "pw" {
@@ -73,6 +78,7 @@ func newTestSSHServer(t *testing.T, hostKeys ...ssh.Signer) *testSSHServer {
 			return nil, errors.New("wrong password")
 		},
 	}
+	change(cfg)
 	for _, k := range hostKeys {
 		cfg.AddHostKey(k)
 	}

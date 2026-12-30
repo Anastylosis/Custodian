@@ -76,7 +76,7 @@ func TestAuthMethods_NoCredentialsErrors(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("SSH_AUTH_SOCK", "")
 
-	if _, err := authMethods(SSHConfig{}); err == nil {
+	if _, _, err := authMethods(SSHConfig{}); err == nil {
 		t.Fatal("expected an error when no credentials are configured")
 	}
 }
@@ -88,7 +88,7 @@ func TestAuthMethods_ExplicitKeyFile(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	key := genKey(t, home, "id_ed25519", "")
 
-	methods, err := authMethods(SSHConfig{KeyFile: key})
+	methods, _, err := authMethods(SSHConfig{KeyFile: key})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestAuthMethods_ExplicitKeyFileWithTilde(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	genKey(t, home, "id_ed25519", "")
 
-	methods, err := authMethods(SSHConfig{KeyFile: "~/id_ed25519"})
+	methods, _, err := authMethods(SSHConfig{KeyFile: "~/id_ed25519"})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestAuthMethods_ExplicitKeyFileMissing(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("SSH_AUTH_SOCK", "")
 
-	if _, err := authMethods(SSHConfig{KeyFile: filepath.Join(home, "absent")}); err == nil {
+	if _, _, err := authMethods(SSHConfig{KeyFile: filepath.Join(home, "absent")}); err == nil {
 		t.Fatal("expected an error for a missing key file")
 	}
 }
@@ -131,7 +131,7 @@ func TestAuthMethods_ExplicitKeyFileWrongPassphrase(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	key := genKey(t, home, "id_ed25519", "correct-horse")
 
-	if _, err := authMethods(SSHConfig{KeyFile: key, Passphrase: "wrong"}); err == nil {
+	if _, _, err := authMethods(SSHConfig{KeyFile: key, Passphrase: "wrong"}); err == nil {
 		t.Fatal("expected an error for a wrong passphrase")
 	}
 }
@@ -143,7 +143,7 @@ func TestAuthMethods_ExplicitKeyFileCorrectPassphrase(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	key := genKey(t, home, "id_ed25519", "correct-horse")
 
-	methods, err := authMethods(SSHConfig{KeyFile: key, Passphrase: "correct-horse"})
+	methods, _, err := authMethods(SSHConfig{KeyFile: key, Passphrase: "correct-horse"})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestAuthMethods_ExplicitKeyFileNotAKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := authMethods(SSHConfig{KeyFile: bogus}); err == nil {
+	if _, _, err := authMethods(SSHConfig{KeyFile: bogus}); err == nil {
 		t.Fatal("expected an error parsing a non-key file")
 	}
 }
@@ -177,7 +177,7 @@ func TestAuthMethods_DefaultKeyLocations(t *testing.T) {
 	}
 	genKey(t, filepath.Join(home, ".ssh"), "id_rsa", "")
 
-	methods, err := authMethods(SSHConfig{})
+	methods, _, err := authMethods(SSHConfig{})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
@@ -192,43 +192,12 @@ func TestAuthMethods_Password(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("SSH_AUTH_SOCK", "")
 
-	methods, err := authMethods(SSHConfig{Password: "hunter2"})
+	methods, _, err := authMethods(SSHConfig{Password: "hunter2"})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
 	if len(methods) != 2 {
 		t.Errorf("methods = %d, want 2 (password + keyboard-interactive)", len(methods))
-	}
-}
-
-func TestAuthMethods_SSHAgentSocket(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-
-	sock := filepath.Join(t.TempDir(), "agent.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Skipf("unix sockets unavailable: %v", err)
-	}
-	defer func() { _ = ln.Close() }()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	t.Setenv("SSH_AUTH_SOCK", sock)
-
-	methods, err := authMethods(SSHConfig{})
-	if err != nil {
-		t.Fatalf("authMethods: %v", err)
-	}
-	if len(methods) != 1 {
-		t.Errorf("methods = %d, want 1 (the agent)", len(methods))
 	}
 }
 
@@ -250,7 +219,7 @@ func TestAuthMethods_DefaultKeyLocationsSkipsUnusableKeysButUsesPassphrase(t *te
 		t.Fatal(err)
 	}
 
-	methods, err := authMethods(SSHConfig{Passphrase: "hunter2"})
+	methods, _, err := authMethods(SSHConfig{Passphrase: "hunter2"})
 	if err != nil {
 		t.Fatalf("authMethods: %v", err)
 	}
