@@ -937,6 +937,43 @@ On Cove, see [`apply`, `prune` and `undo` on Cove](#apply-prune-and-undo-on-cove
 for what differs: the backup stays on the Cove server, and files keep their
 names.
 
+### `custodian adopt`
+
+Takes over what an earlier ledger quarantined, for a library that moved to
+another server, such as from Stash to Cove. The new ledger knows nothing of those
+files, so without this `prune` never removes them and `undo` cannot put them
+back. **Dry run by default.**
+
+```
+custodian sync
+custodian adopt /path/to/the/earlier/custodian.ledger.sqlite
+custodian adopt /path/to/the/earlier/custodian.ledger.sqlite --commit
+```
+
+The ids of the two servers differ, so a file is recognised by its oshash and
+size. Only records are copied: the server and the files are not touched, and the
+earlier ledger is only read. The quarantine keeps its date, so `prune --age`
+counts from the day the files were moved, and `prune` makes all its usual checks.
+
+A group is left out, with the reason, when:
+
+- a file is no longer in the quarantine directory, or two files match it;
+- its scene does not carry the quarantine tag (someone rescued it, or the tag
+  was not imported);
+- the copy that was kept is not in the library, outside quarantine: the files
+  may be the last copies;
+- `apply` did not finish it, a file has no oshash, or its files are copies
+  inside one scene.
+
+After a takeover, `undo` moves files back to the path the earlier server had for
+them. What `apply` had added to the keeper's metadata stays.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--commit` | off | write the records into the ledger |
+| `--quarantine-dir PATH` | `quarantine.dir` | the quarantine directory, as this server names it |
+| `--ledger PATH` | — | ledger file to use |
+
 ### `custodian file`
 
 Moves and renames files so the library has a consistent directory structure,
@@ -1285,7 +1322,7 @@ gap report:
                     /data/tmp4: 1360 of 4071 live
                     /data/tmp3: 23 of 5040 live
                     /data/_quarantine: 16 of 16 live
-  quarantine:     16 foreign file(s), 13.86 GiB — no quarantined group holds them; inspect by hand
+  quarantine:     16 foreign file(s), 13.86 GiB — no quarantined group holds them; `custodian adopt` takes over an earlier ledger's, else inspect by hand
                     /data/_quarantine/…
   no primary:     none
   tombstoned:     none

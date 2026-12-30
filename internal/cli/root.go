@@ -35,6 +35,7 @@ var chain = []struct{ name, what string }{
 	{"apply", "union metadata onto the keeper, quarantine the losers"},
 	{"prune", "delete quarantined losers once they are old enough"},
 	{"undo", "reverse an apply from the mutation log"},
+	{"adopt", "take over what an earlier ledger quarantined, after changing servers"},
 	{"file", "move and rename files to match the organize template"},
 	{"captions", "match loose subtitles to scenes and move them into place"},
 	{"groups", "list duplicate-candidate groups"},
@@ -92,6 +93,7 @@ Run the commands in the order below.`,
 	root.AddCommand(newApplyCmd())
 	root.AddCommand(newPruneCmd())
 	root.AddCommand(newUndoCmd())
+	root.AddCommand(newAdoptCmd())
 	root.AddCommand(newFileCmd())
 	root.AddCommand(newCaptionsCmd())
 	root.AddCommand(newGroupsCmd())

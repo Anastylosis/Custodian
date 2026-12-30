@@ -151,6 +151,7 @@ custodian prune --commit    # weeks later: delete them for good
 | `apply` | merge metadata into the keeper and quarantine the rest |
 | `undo` | reverse an apply |
 | `prune` | delete quarantined duplicates once they are old enough |
+| `adopt` | after changing servers: take over what the earlier ledger quarantined |
 | `file` | move and rename files to match your folder template |
 | `captions` | match loose subtitle files to their videos |
 | `identify` | link scenes to a stash-box, only when you ask |

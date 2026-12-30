@@ -160,7 +160,7 @@ func quarantineLines(g ledger.QuarantineGap) []string {
 		return []string{"quarantine:     clean — nothing foreign in the quarantine directory"}
 	}
 	out := []string{fmt.Sprintf(
-		"quarantine:     %d foreign file(s), %s — no quarantined group holds them; inspect by hand",
+		"quarantine:     %d foreign file(s), %s — no quarantined group holds them; `custodian adopt` takes over an earlier ledger's, else inspect by hand",
 		g.Count, confirm.HumanBytes(g.Bytes))}
 	for _, p := range g.Paths {
 		out = append(out, "                  "+p)
