@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -143,6 +144,7 @@ func newMCPLab(t *testing.T, change func(*mcpConfig)) *mcpLab {
 	}
 	cfg := &config.Config{
 		Stash:      config.Stash{URL: strings.Replace(srv.URL, "://", "://user:"+mcpPass+"@", 1), APIKeyEnv: "MCP_TEST_KEY"},
+		Sources:    config.Sources{StashBoxEndpoint: "https://user:" + mcpPass + "@box.test/graphql"},
 		Quarantine: config.Quarantine{Dir: "/data/marker quarantine", Tag: "q"},
 		Sidecars:   config.SidecarsConfig{Enabled: true, Access: "local", PathMap: []config.PathMapRule{{Stash: "/data", Local: library}}},
 	}
@@ -157,10 +159,11 @@ func newMCPLab(t *testing.T, change func(*mcpConfig)) *mcpLab {
 
 func connectMCP(t *testing.T, cfg mcpConfig) *mcp.ClientSession {
 	t.Helper()
-	s, err := newMCPServer(cfg)
+	s, m, err := newMCPServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { <-m.jobs.close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st, ct := mcp.NewInMemoryTransports()
@@ -218,6 +221,25 @@ func (l *mcpLab) wantCode(t *testing.T, code, tool string, args toolArgs) {
 	}
 }
 
+// callAllArgs are the calls that work on the seeded ledger and change nothing.
+var callAllArgs = map[string]toolArgs{
+	toolStatus: {}, toolGroups: {}, toolEffects: {}, toolSetup: {}, toolNext: {}, toolLog: {},
+	toolPlanPreview: {}, toolApplyPreview: {}, toolIdentifyPreview: {"via": "stash-box"}, toolJobStatus: {},
+}
+
+// tools are the names of those the server offers.
+func (l *mcpLab) tools(t *testing.T) (names []string) {
+	t.Helper()
+	res, err := l.session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
 // callAll calls every tool, with every group, and returns all it said.
 func (l *mcpLab) callAll(t *testing.T) string {
 	t.Helper()
@@ -229,9 +251,9 @@ func (l *mcpLab) callAll(t *testing.T) string {
 		}
 		b.WriteString(text)
 	}
-	for _, name := range mcpToolNames {
-		if name != toolExplain {
-			say(name, toolArgs{})
+	for _, name := range l.tools(t) {
+		if args, ok := callAllArgs[name]; ok {
+			say(name, args)
 		}
 	}
 	for _, g := range callInto[mcpGroupsOut](t, l, toolGroups, toolArgs{}).Groups {
@@ -295,27 +317,8 @@ func treeOf(t *testing.T, dir string) string {
 	return b.String()
 }
 
-func TestMCPToolsAreReadOnly(t *testing.T) {
+func TestMCPReadsAndPreviewsChangeNothing(t *testing.T) {
 	lab := newMCPLab(t, nil)
-	res, err := lab.session.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, tool := range res.Tools {
-		names = append(names, tool.Name)
-		a := tool.Annotations
-		if a == nil || !a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint != (tool.Name == toolSetup) {
-			t.Errorf("%s: annotations %s", tool.Name, mustJSON(a))
-		}
-	}
-	want := slices.Clone(mcpToolNames)
-	slices.Sort(names)
-	slices.Sort(want)
-	if !slices.Equal(names, want) {
-		t.Errorf("tools %v, want %v", names, want)
-	}
-
 	before := dumpLedger(t, lab.cfg.ledger)
 	files := treeOf(t, filepath.Dir(lab.cfg.ledger))
 	lab.callAll(t)
@@ -383,9 +386,13 @@ func TestMCPNextStep(t *testing.T) {
 	}
 
 	// Asked for with its own ledger, the commands need it too.
-	own := newMCPLab(t, func(c *mcpConfig) { c.ownPaths = true })
-	if n := callInto[mcpNext](t, own, toolNext, toolArgs{}); !slices.Contains(n.Notes, ownPathsNote) {
-		t.Errorf("notes %q", n.Notes)
+	own := newMCPLab(t, func(c *mcpConfig) { c.flags = " --ledger '/some where/l.sqlite'" })
+	if got := commands(own); got[0] != "custodian apply --ledger '/some where/l.sqlite'" {
+		t.Errorf("commands %q", got)
+	}
+	hidden := newMCPLab(t, func(c *mcpConfig) { c.flags, c.hideNames = " --ledger /x", true })
+	if n := callInto[mcpNext](t, hidden, toolNext, toolArgs{}); !slices.Contains(n.Notes, ownPathsNote) || strings.Contains(mustJSON(n), "/x") {
+		t.Errorf("%+v", n)
 	}
 	if n := callInto[mcpNext](t, lab, toolNext, toolArgs{}); slices.Contains(n.Notes, ownPathsNote) {
 		t.Errorf("notes %q", n.Notes)
@@ -629,11 +636,11 @@ func TestMCPCancelAndTwoAtOnce(t *testing.T) {
 
 func TestMCPDisable(t *testing.T) {
 	lab := newMCPLab(t, func(c *mcpConfig) { c.disable = []string{toolSetup} })
-	res, err := lab.session.ListTools(context.Background(), nil)
-	if err != nil || len(res.Tools) != len(mcpToolNames)-1 {
-		t.Errorf("%v %v", res, err)
+	all := newMCPLab(t, nil).tools(t)
+	if got := lab.tools(t); len(got) != len(all)-1 || slices.Contains(got, toolSetup) {
+		t.Errorf("%v", got)
 	}
-	if _, err := newMCPServer(mcpConfig{cfg: &config.Config{}, disable: []string{"nope"}}); err == nil {
+	if _, _, err := newMCPServer(mcpConfig{cfg: &config.Config{}, disable: []string{"nope"}}); err == nil {
 		t.Error("an unknown tool in --disable must be refused")
 	}
 }
@@ -646,10 +653,13 @@ func TestMCPManualListsTheTools(t *testing.T) {
 	_, section, _ := strings.Cut(string(doc), "### `custodian mcp`")
 	section, _, _ = strings.Cut(section, "\n### ")
 	var got []string
-	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\|").FindAllStringSubmatch(section, -1) {
-		got = append(got, m[1])
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\| (?:`([a-z]+)` )?\\|").FindAllStringSubmatch(section, -1) {
+		got = append(got, m[1]+" "+m[2])
 	}
-	want := slices.Clone(mcpToolNames)
+	var want []string
+	for _, r := range mcpToolRules {
+		want = append(want, r.name+" "+r.group)
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
@@ -920,7 +930,10 @@ func TestMCPLibraryThatNeverAnswers(t *testing.T) {
 			return 0
 		}
 	})
-	m := &mcpServer{mcpConfig: lab.cfg, gate: make(chan struct{}, 1), library: make(chan struct{}, 1)}
+	_, m, err := newMCPServer(lab.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -982,8 +995,8 @@ func TestMCPSetupRunsOnceAtATimeAndSurvivesAPanic(t *testing.T) {
 
 func TestMCPPanicIsAnError(t *testing.T) {
 	s := mcp.NewServer(&mcp.Implementation{Name: "x", Version: "0"}, nil)
-	m := &mcpServer{mcpConfig: mcpConfig{cfg: &config.Config{}}}
-	addMCPTool(s, m, "boom", "", false, "", func(context.Context, mcpNoArgs) (mcpStatus, error) { panic("marker") })
+	m := &mcpServer{mcpConfig: mcpConfig{cfg: &config.Config{}}, outs: map[string]reflect.Type{}}
+	addMCPTool(s, m, mcpTool{name: toolStatus}, func(context.Context, mcpNoArgs) (mcpStatus, error) { panic("marker") })
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := s.Connect(context.Background(), st, nil); err != nil {
 		t.Fatal(err)
@@ -993,7 +1006,7 @@ func TestMCPPanicIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cs.Close() }()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "boom", Arguments: toolArgs{}})
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: toolStatus, Arguments: toolArgs{}})
 	if err != nil || !res.IsError || !strings.Contains(mustJSON(res), "internal") || strings.Contains(mustJSON(res), "marker") {
 		t.Errorf("%v %s", err, mustJSON(res))
 	}

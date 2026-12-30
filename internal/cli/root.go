@@ -42,7 +42,7 @@ var chain = []struct{ name, what string }{
 	{"status", "print where the library stands"},
 	{"config", "manage the config file"},
 	{"doctor", "check Stash, the ledger and access to the library"},
-	{"mcp", "let an AI app read the ledger; it changes nothing"},
+	{"mcp", "let an AI app read and preview, and do what you allow"},
 }
 
 // NewRootCmd builds the root cobra command and attaches all subcommands.

@@ -16,10 +16,29 @@ weeks later `custodian prune`.
 
 ## MCP tools first
 
-If custodian's MCP tools are available, use them to read: `library_status`,
-`list_duplicates`, `explain_group`, `pending_effects`, `check_setup` and
-`next_step`. They change nothing. For everything else they name the command, which
-you may run in a shell under the rules below.
+If custodian's MCP tools are available, use them. These only read:
+`library_status`, `list_duplicates`, `explain_group`, `pending_effects`,
+`check_setup`, `next_step` and `show_log`. `plan_preview`, `apply_preview`,
+`undo_preview`, `file_preview`, `captions_preview` and `identify_preview` show what
+a change would do and change nothing.
+
+Some tools exist only when the user has allowed their group in the config:
+
+- `sync_library`, `scan_library`, `fetch_runtimes`, `rejudge_groups` and
+  `plan_groups` write to the ledger only. Run them when the task needs them.
+- `rule_on_group` and `mark_complete` record a decision of the user's. Call them
+  only for one the user has made about that group or file.
+- `apply_groups`, `undo_groups`, `file_apply`, `captions_apply` and
+  `identify_apply` act on the matching preview. Make the preview, show the user
+  everything it lists (a long one comes in parts), and wait for a clear
+  yes in the conversation. A yes covers that preview only.
+
+Slow work answers with a job: follow it with `job_status`, end it with `stop_job`.
+Report what was left alone or failed, not only what was done.
+
+For a tool that is not there, the answers name the command. Do not run it in a
+shell to get around what the user has not allowed: ask first. `prune` never has a
+tool.
 
 ## Getting output you can parse
 

@@ -164,9 +164,11 @@ custodian prune --commit    # weeks later: delete them for good
 
 ## With an AI app
 
-`custodian mcp` lets an AI app such as Claude Desktop read the ledger and explain
-it: what the groups are, why, and what to run next. It cannot change anything. See
-[the manual](MANUAL.md#custodian-mcp) for the setup and `--hide-names`.
+`custodian mcp` lets an AI app such as Claude Desktop explain your library: what the
+groups are, why, and what to do next, with previews of what would change. It changes
+nothing until you list what it may do in the config, and then it does what a preview
+showed you. It can never delete. See [the manual](MANUAL.md#custodian-mcp) for the
+setup, `mcp.allow` and `--hide-names`.
 
 ## Safety
 

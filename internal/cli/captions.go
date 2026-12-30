@@ -346,10 +346,16 @@ func (env *captionsEnv) plan(matches []subs.Match, cfg *config.Config, client se
 	return plan
 }
 
+// placed is what became of the subtitles of one run.
+type placed struct {
+	sidecar.Result
+	runID int64
+}
+
 // place moves subtitles to their videos, each on record in the mutation log
 // before it moves. It ends between two files when ctx does, or when the log
 // cannot be written; what it did until then is in the result.
-func (env *captionsEnv) place(ctx context.Context, l *ledger.Ledger, cfg *config.Config, moves []subs.Placement, each func()) (res sidecar.Result, err error) {
+func (env *captionsEnv) place(ctx context.Context, l *ledger.Ledger, cfg *config.Config, moves []subs.Placement, each func()) (res placed, err error) {
 	mover, err := sidecar.NewMover(env.libFS, env.mp, cfg.Sidecars.Extensions)
 	if err != nil {
 		return res, err
@@ -362,6 +368,7 @@ func (env *captionsEnv) place(ctx context.Context, l *ledger.Ledger, cfg *config
 	if err != nil {
 		return res, err
 	}
+	res.runID = runID
 	defer func() {
 		notes := fmt.Sprintf("subtitles placed %d, skipped %d, failed %d", len(res.Moved), len(res.Skipped), len(res.Failed))
 		if ferr := l.FinishRun(saved, runID, ledger.RunSummary{Notes: notes}); err == nil {

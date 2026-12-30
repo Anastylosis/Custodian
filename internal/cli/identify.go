@@ -154,7 +154,7 @@ func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client ser
 	}
 	if len(boxes) != 1 {
 		return "", fmt.Errorf(
-			"identify: no --endpoint given and the server has %d stash-boxes configured (on Cove, metadata servers; want exactly 1 to default to)", len(boxes))
+			"identify: no --endpoint given and the server has %d stash-boxes configured (on Cove, metadata servers; want exactly 1 to default to): %w", len(boxes), errNoDefaultBox)
 	}
 	return boxes[0].Endpoint, nil
 }

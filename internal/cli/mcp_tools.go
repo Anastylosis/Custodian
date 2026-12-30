@@ -28,15 +28,15 @@ import (
 type mcpNoArgs struct{}
 
 type mcpRun struct {
-	At   string `json:"at"`
-	Kind string `json:"kind,omitempty"`
-	Age  string `json:"age,omitempty"`
+	At   string `json:"at" show:"yes"`
+	Kind string `json:"kind,omitempty" show:"yes"`
+	Age  string `json:"age,omitempty" show:"yes"`
 }
 
 type mcpTally struct {
-	Groups int    `json:"groups"`
-	Bytes  int64  `json:"bytes,omitempty"`
-	Size   string `json:"size,omitempty" jsonschema:"space involved, for reading"`
+	Groups int    `json:"groups" show:"yes"`
+	Bytes  int64  `json:"bytes,omitempty" show:"yes"`
+	Size   string `json:"size,omitempty" show:"yes" jsonschema:"space involved, for reading"`
 }
 
 func tally(groups int, bytes int64) mcpTally {
@@ -48,20 +48,20 @@ func tally(groups int, bytes int64) mcpTally {
 }
 
 type mcpStatus struct {
-	Server           string              `json:"server"`
-	Scenes           int                 `json:"scenes"`
-	Files            int                 `json:"files"`
-	Size             string              `json:"size"`
-	WithStashID      int                 `json:"scenes_with_stash_id"`
-	WithoutPhash     int                 `json:"files_without_phash"`
-	Verdicts         map[string]mcpTally `json:"verdicts" jsonschema:"groups by verdict"`
-	Multifile        int                 `json:"scenes_with_several_files" jsonschema:"scenes holding more than one file, copies or not"`
-	ReclaimableBytes int64               `json:"reclaimable_bytes"`
-	Reclaimable      string              `json:"reclaimable" jsonschema:"what applying and later pruning would free, with the keepers planned now"`
-	CutMarks         int                 `json:"incomplete_files" jsonschema:"files known to be cut short, never kept"`
+	Server           string              `json:"server" show:"yes"`
+	Scenes           int                 `json:"scenes" show:"yes"`
+	Files            int                 `json:"files" show:"yes"`
+	Size             string              `json:"size" show:"yes"`
+	WithStashID      int                 `json:"scenes_with_stash_id" show:"yes"`
+	WithoutPhash     int                 `json:"files_without_phash" show:"yes"`
+	Verdicts         map[string]mcpTally `json:"verdicts" show:"yes" jsonschema:"groups by verdict"`
+	Multifile        int                 `json:"scenes_with_several_files" show:"yes" jsonschema:"scenes holding more than one file, copies or not"`
+	ReclaimableBytes int64               `json:"reclaimable_bytes" show:"yes"`
+	Reclaimable      string              `json:"reclaimable" show:"yes" jsonschema:"what applying and later pruning would free, with the keepers planned now"`
+	CutMarks         int                 `json:"incomplete_files" show:"yes" jsonschema:"files known to be cut short, never kept"`
 	LastSync         *mcpRun             `json:"last_sync,omitempty"`
 	LastScan         *mcpRun             `json:"last_scan,omitempty"`
-	Notes            []string            `json:"notes,omitempty"`
+	Notes            []string            `json:"notes,omitempty" show:"yes"`
 }
 
 func runOf(r *ledger.Run) *mcpRun {
@@ -150,34 +150,35 @@ type mcpGroupsArgs struct {
 }
 
 type mcpFile struct {
-	Scene    string `json:"scene" jsonschema:"the scene's id on the media server"`
-	File     string `json:"file,omitempty" jsonschema:"the file's id, when one scene holds several"`
-	Name     string `json:"name,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Duration string `json:"duration,omitempty"`
-	Seconds  int    `json:"seconds,omitempty"`
-	Picture  string `json:"picture,omitempty"`
-	Bitrate  string `json:"bitrate,omitempty"`
-	Size     string `json:"size,omitempty"`
-	Keeper   bool   `json:"keeper,omitempty" jsonschema:"the copy the plan keeps"`
-	Missing  bool   `json:"missing,omitempty" jsonschema:"the ledger knows no file for this scene"`
+	Scene    string `json:"scene" show:"yes" jsonschema:"the scene's id on the media server"`
+	File     string `json:"file,omitempty" show:"yes" jsonschema:"the file's id, when one scene holds several"`
+	Name     string `json:"name,omitempty" show:"no"`
+	Path     string `json:"path,omitempty" show:"no"`
+	Duration string `json:"duration,omitempty" show:"yes"`
+	Seconds  int    `json:"seconds,omitempty" show:"yes"`
+	Picture  string `json:"picture,omitempty" show:"yes"`
+	Bitrate  string `json:"bitrate,omitempty" show:"yes"`
+	Size     string `json:"size,omitempty" show:"yes"`
+	Keeper   bool   `json:"keeper,omitempty" show:"yes" jsonschema:"the copy the plan keeps"`
+	Missing  bool   `json:"missing,omitempty" show:"yes" jsonschema:"the ledger knows no file for this scene"`
 }
 
 type mcpGroup struct {
-	ID          string    `json:"id"`
-	Verdict     string    `json:"verdict"`
-	Reason      string    `json:"reason,omitempty"`
-	Multifile   bool      `json:"one_scene_several_files,omitempty"`
-	Reclaimable string    `json:"reclaimable,omitempty" jsonschema:"space to free, once a keeper is planned"`
+	ID          string    `json:"id" show:"yes"`
+	Verdict     string    `json:"verdict" show:"yes"`
+	Reason      string    `json:"reason,omitempty" show:"no"`
+	Multifile   bool      `json:"one_scene_several_files,omitempty" show:"yes"`
+	Reclaimable string    `json:"reclaimable,omitempty" show:"yes" jsonschema:"space to free, once a keeper is planned"`
+	AppliedRun  int64     `json:"applied_run,omitempty" show:"yes" jsonschema:"the apply run that quarantined it"`
 	Files       []mcpFile `json:"files"`
-	MoreFiles   int       `json:"more_files,omitempty" jsonschema:"files after these; explain_group lists them, with files_offset"`
+	MoreFiles   int       `json:"more_files,omitempty" show:"yes" jsonschema:"files after these; explain_group lists them, with files_offset"`
 }
 
 type mcpGroupsOut struct {
-	Total      int        `json:"total" jsonschema:"groups that match, over all parts"`
+	Total      int        `json:"total" show:"yes" jsonschema:"groups that match, over all parts"`
 	Groups     []mcpGroup `json:"groups"`
-	NextOffset int        `json:"next_offset,omitempty"`
-	Notes      []string   `json:"notes,omitempty"`
+	NextOffset int        `json:"next_offset,omitempty" show:"yes"`
+	Notes      []string   `json:"notes,omitempty" show:"yes"`
 }
 
 func (m *mcpServer) groups(ctx context.Context, in mcpGroupsArgs) (mcpGroupsOut, error) {
@@ -254,7 +255,7 @@ func groupFiles(ctx context.Context, l *ledger.Ledger, groups []ledger.Group) (m
 }
 
 func (m *mcpServer) group(ids func(string) string, g ledger.Group, files map[string]ledger.PrimaryFile, multi map[string][]ledger.SceneFile, from, most int, paths bool) mcpGroup {
-	out := mcpGroup{ID: ids(g.Signature), Verdict: g.Verdict, Files: []mcpFile{}}
+	out := mcpGroup{ID: ids(g.Signature), Verdict: g.Verdict, AppliedRun: g.AppliedRun, Files: []mcpFile{}}
 	if !m.hideNames {
 		out.Reason = m.text(g.Reason, mcpText)
 	}
@@ -403,35 +404,35 @@ type mcpExplainArgs struct {
 }
 
 type mcpEvidence struct {
-	From   string   `json:"from" jsonschema:"what found it, such as stash_id or phash"`
-	Kind   string   `json:"kind"`
-	Detail string   `json:"detail,omitempty"`
-	Value  *float64 `json:"value,omitempty"`
+	From   string   `json:"from" show:"yes" jsonschema:"what found it, such as stash_id or phash"`
+	Kind   string   `json:"kind" show:"yes"`
+	Detail string   `json:"detail,omitempty" show:"no"`
+	Value  *float64 `json:"value,omitempty" show:"yes"`
 }
 
 type mcpStep struct {
-	Rule    string `json:"rule"`
-	Outcome string `json:"outcome,omitempty"`
-	Detail  string `json:"detail,omitempty"`
+	Rule    string `json:"rule" show:"yes"`
+	Outcome string `json:"outcome,omitempty" show:"no"`
+	Detail  string `json:"detail,omitempty" show:"no"`
 }
 
 type mcpRuntime struct {
-	Scene    string `json:"scene"`
-	Source   string `json:"source"`
-	Duration string `json:"duration"`
-	Seconds  int    `json:"seconds"`
-	Title    string `json:"title,omitempty"`
+	Scene    string `json:"scene" show:"yes"`
+	Source   string `json:"source" show:"yes"`
+	Duration string `json:"duration" show:"yes"`
+	Seconds  int    `json:"seconds" show:"yes"`
+	Title    string `json:"title,omitempty" show:"no"`
 }
 
 type mcpExplained struct {
 	mcpGroup
 	Evidence  []mcpEvidence `json:"evidence"`
 	Runtimes  []mcpRuntime  `json:"known_runtimes,omitempty" jsonschema:"how long the scene should be, by a stash-box or a catalogue"`
-	CutShort  []string      `json:"incomplete_scenes,omitempty" jsonschema:"scenes whose file is known to be cut short"`
+	CutShort  []string      `json:"incomplete_scenes,omitempty" show:"yes" jsonschema:"scenes whose file is known to be cut short"`
 	Steps     []mcpStep     `json:"keeper_rules,omitempty" jsonschema:"the rules in the order they ran; the last one decided"`
-	AppliedAt string        `json:"applied_at,omitempty"`
-	Commands  []string      `json:"commands,omitempty" jsonschema:"for the person to run, once they have looked"`
-	Notes     []string      `json:"notes,omitempty"`
+	AppliedAt string        `json:"applied_at,omitempty" show:"yes"`
+	Commands  []string      `json:"commands,omitempty" show:"yes" jsonschema:"for the person to run, once they have looked"`
+	Notes     []string      `json:"notes,omitempty" show:"yes"`
 }
 
 func (m *mcpServer) explainGroup(ctx context.Context, in mcpExplainArgs) (mcpExplained, error) {
@@ -518,7 +519,7 @@ func (m *mcpServer) explainGroup(ctx context.Context, in mcpExplainArgs) (mcpExp
 // groupCommands names what a person can do about a group. Under --hide-names
 // the commands would carry the signature, so the review page stands in.
 func (m *mcpServer) groupCommands(ctx context.Context, l *ledger.Ledger, out *mcpExplained, g ledger.Group) error {
-	if m.ownPaths {
+	if m.flags != "" && m.hideNames {
 		out.Notes = append(out.Notes, ownPathsNote)
 	}
 	if m.hideNames {
@@ -529,7 +530,7 @@ func (m *mcpServer) groupCommands(ctx context.Context, l *ledger.Ledger, out *mc
 	id := out.ID
 	switch g.Verdict {
 	case ledger.VerdictQuarantined:
-		out.Commands = []string{"custodian undo " + g.Signature}
+		out.Commands = []string{m.command("custodian undo " + g.Signature)}
 	case ledger.VerdictReclaimed:
 		out.Notes = append(out.Notes, "its other copies were deleted by prune; there is nothing left to do")
 	case ledger.VerdictDismissed:
@@ -538,7 +539,7 @@ func (m *mcpServer) groupCommands(ctx context.Context, l *ledger.Ledger, out *mc
 			return err
 		}
 		if own {
-			out.Commands = []string{"custodian groups restore " + id}
+			out.Commands = []string{m.command("custodian groups restore " + id)}
 			break
 		}
 		veto, vetoed, err := l.VetoedPair(ctx, g.Signature)
@@ -546,17 +547,17 @@ func (m *mcpServer) groupCommands(ctx context.Context, l *ledger.Ledger, out *mc
 			return err
 		}
 		if vetoed {
-			out.Commands = []string{"custodian groups restore " + veto.Key}
+			out.Commands = []string{m.command("custodian groups restore " + veto.Key)}
 			out.Notes = append(out.Notes, "dismissed because two of its files were ruled apart in another group; the command lifts that ruling, for both groups")
 		}
 	default:
 		switch g.Verdict {
 		case ledger.VerdictConflicted, ledger.VerdictProbable, ledger.VerdictRejected:
 			if len(g.SceneIDs) > 1 {
-				out.Commands = append(out.Commands, "custodian groups confirm "+id)
+				out.Commands = append(out.Commands, m.command("custodian groups confirm "+id))
 			}
 		}
-		out.Commands = append(out.Commands, "custodian groups dismiss "+id)
+		out.Commands = append(out.Commands, m.command("custodian groups dismiss "+id))
 	}
 	return nil
 }
@@ -564,25 +565,25 @@ func (m *mcpServer) groupCommands(ctx context.Context, l *ledger.Ledger, out *mc
 const ownPathsNote = "this server was started with its own --config or --ledger; the commands need the same ones"
 
 type mcpDrop struct {
-	Group    string `json:"group"`
-	Endpoint string `json:"stash_box"`
-	Kept     string `json:"kept"`
-	Dropped  string `json:"dropped"`
+	Group    string `json:"group" show:"no"`
+	Endpoint string `json:"stash_box" show:"no"`
+	Kept     string `json:"kept" show:"no"`
+	Dropped  string `json:"dropped" show:"no"`
 }
 
 type mcpEffects struct {
-	Ready         int       `json:"groups_ready" jsonschema:"certain and partial groups with a keeper chosen"`
-	Scenes        int       `json:"scenes_to_quarantine"`
-	ExtraCopies   int       `json:"groups_of_copies_in_one_scene" jsonschema:"of the ready groups; only extra files move there, no scene"`
-	Bytes         int64     `json:"bytes"`
-	Size          string    `json:"size"`
-	Unplanned     int       `json:"groups_without_a_keeper" jsonschema:"skipped by apply"`
-	MistagGroups  int       `json:"mistag_groups"`
-	MistagScenes  int       `json:"mistag_scenes" jsonschema:"scenes that get the review tag; their files stay"`
-	DroppedLinks  int       `json:"stash_ids_dropped" jsonschema:"links lost where two entries of one stash-box meet in a group"`
+	Ready         int       `json:"groups_ready" show:"yes" jsonschema:"certain and partial groups with a keeper chosen"`
+	Scenes        int       `json:"scenes_to_quarantine" show:"yes"`
+	ExtraCopies   int       `json:"groups_of_copies_in_one_scene" show:"yes" jsonschema:"of the ready groups; only extra files move there, no scene"`
+	Bytes         int64     `json:"bytes" show:"yes"`
+	Size          string    `json:"size" show:"yes"`
+	Unplanned     int       `json:"groups_without_a_keeper" show:"yes" jsonschema:"skipped by apply"`
+	MistagGroups  int       `json:"mistag_groups" show:"yes"`
+	MistagScenes  int       `json:"mistag_scenes" show:"yes" jsonschema:"scenes that get the review tag; their files stay"`
+	DroppedLinks  int       `json:"stash_ids_dropped" show:"yes" jsonschema:"links lost where two entries of one stash-box meet in a group"`
 	Dropped       []mcpDrop `json:"dropped,omitempty"`
-	QuarantineDir string    `json:"quarantine_dir,omitempty"`
-	Notes         []string  `json:"notes,omitempty"`
+	QuarantineDir string    `json:"quarantine_dir,omitempty" show:"no"`
+	Notes         []string  `json:"notes,omitempty" show:"yes"`
 }
 
 // applicable splits the groups apply acts on into those with a keeper and
@@ -661,28 +662,28 @@ func (m *mcpServer) effects(ctx context.Context, _ mcpNoArgs) (mcpEffects, error
 }
 
 type mcpCheck struct {
-	Name string `json:"name"`
-	OK   bool   `json:"ok"`
+	Name string `json:"name" show:"yes"`
+	OK   bool   `json:"ok" show:"yes"`
 	// Skipped is a check that was not made; OK then says only that this is
 	// no fault.
-	Skipped bool   `json:"skipped,omitempty"`
-	Detail  string `json:"detail,omitempty"`
+	Skipped bool   `json:"skipped,omitempty" show:"yes"`
+	Detail  string `json:"detail,omitempty" show:"yes"`
 }
 
 type mcpGaps struct {
-	NoPhash      int `json:"files_without_phash"`
-	Foreign      int `json:"unknown_files_in_quarantine"`
-	NoPrimary    int `json:"scenes_without_a_file"`
-	GoneInGroups int `json:"gone_scenes_in_groups"`
-	LedgerScenes int `json:"scenes_in_ledger"`
-	ServerScenes int `json:"scenes_on_server,omitempty"`
+	NoPhash      int `json:"files_without_phash" show:"yes"`
+	Foreign      int `json:"unknown_files_in_quarantine" show:"yes"`
+	NoPrimary    int `json:"scenes_without_a_file" show:"yes"`
+	GoneInGroups int `json:"gone_scenes_in_groups" show:"yes"`
+	LedgerScenes int `json:"scenes_in_ledger" show:"yes"`
+	ServerScenes int `json:"scenes_on_server,omitempty" show:"yes"`
 }
 
 type mcpSetup struct {
-	OK     bool       `json:"ok"`
+	OK     bool       `json:"ok" show:"yes"`
 	Checks []mcpCheck `json:"checks"`
 	Gaps   *mcpGaps   `json:"gaps,omitempty" jsonschema:"what the ledger lacks; not errors"`
-	Report []string   `json:"report,omitempty" jsonschema:"the same findings as custodian doctor prints them, with what to do"`
+	Report []string   `json:"report,omitempty" show:"no" jsonschema:"the same findings as custodian doctor prints them, with what to do"`
 }
 
 func (m *mcpServer) setup(ctx context.Context, _ mcpNoArgs) (mcpSetup, error) {
@@ -714,7 +715,7 @@ func (m *mcpServer) setup(ctx context.Context, _ mcpNoArgs) (mcpSetup, error) {
 		out.Checks = append(out.Checks, mcpCheck{Name: name, OK: ok, Skipped: skipped, Detail: detail})
 	}
 
-	srv, err := newServer(m.cfg)
+	srv, err := m.server()
 	if err != nil {
 		add("server", false, err.Error())
 		return out, nil
@@ -849,13 +850,27 @@ func (m *mcpServer) checkLibrary(ctx context.Context, srv server.Server) (failed
 }
 
 type mcpCommand struct {
-	Command string `json:"command"`
-	Why     string `json:"why"`
+	Tool    string `json:"tool,omitempty" show:"yes" jsonschema:"the tool here that does it, or its preview"`
+	Command string `json:"command" show:"yes"`
+	Why     string `json:"why" show:"yes"`
 }
 
 type mcpNext struct {
 	Steps []mcpCommand `json:"steps" jsonschema:"in order; the first is next"`
-	Notes []string     `json:"notes,omitempty"`
+	Notes []string     `json:"notes,omitempty" show:"yes"`
+}
+
+var toolOfCommand = map[string]string{
+	"sync": toolSync, "scan": toolScan, "canon": toolRuntimes, "rejudge": toolRejudge, "plan": toolPlan, "apply": toolApplyPreview,
+}
+
+func (m *mcpServer) nextStep(command, why string) mcpCommand {
+	step := mcpCommand{Command: m.command(command), Why: why}
+	word, _, _ := strings.Cut(strings.TrimPrefix(command, "custodian "), " ")
+	if tool := toolOfCommand[word]; m.offers(tool) {
+		step.Tool = tool
+	}
+	return step
 }
 
 // staleSync is when a mirror is old enough to suggest a new one.
@@ -864,9 +879,9 @@ const staleSync = 7 * 24 * time.Hour
 func (m *mcpServer) next(ctx context.Context, _ mcpNoArgs) (mcpNext, error) {
 	out := mcpNext{Steps: []mcpCommand{}}
 	add := func(command, why string, args ...any) {
-		out.Steps = append(out.Steps, mcpCommand{Command: command, Why: fmt.Sprintf(why, args...)})
+		out.Steps = append(out.Steps, m.nextStep(command, fmt.Sprintf(why, args...)))
 	}
-	if m.ownPaths {
+	if m.flags != "" && m.hideNames {
 		out.Notes = append(out.Notes, ownPathsNote)
 	}
 	l, err := m.open()
@@ -890,12 +905,8 @@ func (m *mcpServer) next(ctx context.Context, _ mcpNoArgs) (mcpNext, error) {
 	if err != nil {
 		return mcpNext{}, err
 	}
-	at, perr := time.Parse(time.RFC3339, synced.StartedAt)
-	switch {
-	case tried != nil && tried.ID != synced.ID:
-		add("custodian sync", "the last sync did not finish, or is still running")
-	case perr == nil && time.Since(at) > staleSync:
-		add("custodian sync", "the last sync was %s ago", ageText(time.Since(at)))
+	if why := whySync(tried, synced); why != "" {
+		add("custodian sync", "%s", why)
 	}
 	out.Notes = append(out.Notes, "it cannot see files added since the last sync at "+synced.StartedAt+"; if there are any, `custodian sync`, `custodian scan` and `custodian plan` come before these steps")
 	scanned, err := l.LastFinishedRunOfKind(ctx, "scan")
@@ -996,6 +1007,18 @@ func (m *mcpServer) next(ctx context.Context, _ mcpNoArgs) (mcpNext, error) {
 		out.Notes = append(out.Notes, "nothing to do: the ledger is recent and no group is waiting")
 	}
 	return out, nil
+}
+
+// whySync says why the mirror should be brought up to date, "" when it need not.
+func whySync(tried, synced *ledger.Run) string {
+	at, err := time.Parse(time.RFC3339, synced.StartedAt)
+	switch {
+	case tried != nil && tried.ID != synced.ID:
+		return "the last sync did not finish, or is still running"
+	case err == nil && time.Since(at) > staleSync:
+		return "the last sync was " + ageText(time.Since(at)) + " ago"
+	}
+	return ""
 }
 
 // runtimeWork counts, among conflicted groups, those a known runtime could

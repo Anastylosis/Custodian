@@ -1317,35 +1317,13 @@ DRY RUN — nothing was sent to Stash. Re-run with --commit to act.
 
 ### `custodian mcp`
 
-Lets an AI app such as Claude Desktop answer questions about your library:
-"where does it stand?", "why are these two a group?", "what should I run next?".
-It is a [Model Context Protocol](https://modelcontextprotocol.io) server over
-stdio. Agents with a shell can use the skill in [llm/](llm/README.md).
+Lets an AI app such as Claude Desktop work with your library: "where does it
+stand?", "why are these two a group?", "what would apply do?", and, if you allow
+it, "do it". It is a [Model Context Protocol](https://modelcontextprotocol.io)
+server over stdio. Agents with a shell can use the skill in [llm/](llm/README.md).
 
-| Tool | What it answers |
-|---|---|
-| `library_status` | scenes, files, groups by verdict, space to free, age of the last sync and scan |
-| `list_duplicates` | groups with their files, the most space to free first |
-| `explain_group` | one group: files, evidence, known runtimes, why the keeper was chosen |
-| `pending_effects` | what `apply` would quarantine, tag and drop |
-| `check_setup` | whether the server, the ledger and the library's files can be reached |
-| `next_step` | which commands to run next, and why |
-
-It changes nothing: not your library, not the media server, not the plan. It
-cannot sync, scan, plan, rule on a group, apply or prune; it names the command
-for you to run. Like `status`, it takes no run lock, so it can stay open while
-you work in a terminal, and it sees the result at the next question.
-
-**What the AI sees leaves your computer** when the AI runs in the cloud: file
-names, folders and titles go to the company behind it. With `--hide-names` it
-gets numbers and made-up group ids instead, without names, folders, titles, file
-hashes or the notes that may quote them. Scene ids stay the media server's own.
-It can then no longer give you a command for one group; it names the
-`custodian groups review` page that shows the group. Group ids last until the
-server restarts.
-
-Claude Desktop, in `claude_desktop_config.json` (Settings → Developer → Edit
-Config), then restart the app:
+**Quick start.** For Claude Desktop, put this in `claude_desktop_config.json`
+(Settings → Developer → Edit Config) and restart the app:
 
 ```json
 {
@@ -1359,23 +1337,115 @@ Config), then restart the app:
 }
 ```
 
-Claude Code:
+For Claude Code: `claude mcp add custodian -- custodian mcp`.
 
-```sh
-claude mcp add custodian -- custodian mcp
-```
+Then ask: "What does custodian say about my library, and what should I do next?"
 
 Apps started from a menu do not see variables set in your shell, so the API key
 goes in `env`, under the name `stash.api_key_env` gives (on Cove, those under
-`cove`). Only `check_setup` needs it. The app may also start in another folder:
-if your config or ledger lies beside your work instead of in its usual place, pass
-`--config` and `--ledger` with full paths.
+`cove`). The app may also start in another folder: if your config or ledger lies
+beside your work instead of in its usual place, pass `--config` and `--ledger` with
+full paths.
+
+**Allowing more.** As installed, the AI can read and preview, and changes neither
+the ledger nor the library. For everything else it names the command for you to
+run. What it may change is a list in Custodian's config, by group:
+
+```yaml
+mcp:
+  allow: [ledger, apply]      # any of ledger, apply, organize, identify
+```
+
+Restart the app afterwards. The groups are off until you list them, also after an
+update.
+
+| Tool | Group | What it does |
+|---|---|---|
+| `library_status` | | scenes, files, groups by verdict, space to free, age of the last sync and scan |
+| `list_duplicates` | | groups with their files, the most space to free first |
+| `explain_group` | | one group: files, evidence, known runtimes, why the keeper was chosen |
+| `pending_effects` | | in numbers, what `apply` would quarantine, tag and drop, from the ledger alone |
+| `check_setup` | | whether the server, the ledger and the library's files can be reached |
+| `next_step` | | what to run next, and why |
+| `show_log` | | every write Custodian made, as `custodian log` |
+| `plan_preview` | | which copy `plan` would keep, and why, without storing it |
+| `apply_preview` | | every file `apply` would move, every field and tag it would change, and what it would leave alone |
+| `undo_preview` | | the same for `undo`, of one group or one apply run |
+| `file_preview` | | what `file` would move and rename |
+| `captions_preview` | | which loose subtitles match which scenes, and where they would go |
+| `identify_preview` | | what scenes would be identified as, by their URL or through a stash-box |
+| `job_status` | | how a slow job is going, and its result |
+| `stop_job` | | stops one; what was done stays done and is reported |
+| `sync_library` | `ledger` | `sync`, also `--full` |
+| `scan_library` | `ledger` | `scan` with its usual tolerances |
+| `fetch_runtimes` | `ledger` | `canon` |
+| `rejudge_groups` | `ledger` | `rejudge` with its usual tolerances |
+| `plan_groups` | `ledger` | `plan`: stores the keepers, moves nothing |
+| `rule_on_group` | `ledger` | records your ruling: confirm, dismiss or restore |
+| `mark_complete` | `ledger` | records that you checked a file and it is whole, or takes that back |
+| `apply_groups` | `apply` | does what `apply_preview` showed |
+| `undo_groups` | `apply` | does what `undo_preview` showed |
+| `file_apply` | `organize` | does what `file_preview` showed |
+| `captions_apply` | `organize` | does what `captions_preview` showed |
+| `identify_apply` | `identify` | does what `identify_preview` showed |
+
+**Preview, then apply.** The tools of `apply`, `organize` and `identify` take
+nothing but the id of a preview, and optionally a choice among its entries. They do
+exactly what it showed. A group, file or scene that has changed since, in the
+ledger, on the server or on disk, is left as it is and reported. A preview works
+once, for an hour, until a newer one replaces it. All checks of the command line
+stay, such as the verified database backup before `apply`, and none can be switched
+off by the AI. The tools tell the AI to show you the preview and wait for your yes;
+whether it does is up to the AI, so keep your app's question before each call on
+for these tools.
+
+**Taking it back.** Ask for it to be undone, or run `custodian undo --run N`; the
+answer of `apply_groups` and `custodian log` give the run. Undo works until `prune`.
+It leaves fields that were edited since as they are, and it does not take the
+wrong-metadata tag (`quarantine.mistag_tag`) off. There is no undo for `file`,
+`captions` and `identify`, here or on the command line: the log has every old path
+and what was written.
+
+**Slow work** runs on in the background, one job at a time, and the AI can follow or
+stop it. When you close the app, the job finishes the file or group it is on and
+ends. If the program is killed, `custodian log` shows what it was on as `PENDING`,
+and undo still knows all that was done.
+
+**Loose subtitles.** The AI cannot name a folder. `captions_preview` is there once
+you have listed the folders it may match, under names of your choice:
+
+```yaml
+mcp:
+  caption_dirs:
+    downloads: /home/me/Downloads/subs
+```
+
+**What it will never do:** delete. `prune` is in no group and no tool runs it. Nor
+can it change the config, choose another server, ledger, folder or quarantine, point
+the ledger at another server (`sync --rebind-server`), or start a phash job.
+
+**What the AI sees leaves your computer** when the AI runs in the cloud: file
+names, folders and titles go to the company behind it. With `--hide-names` it
+gets numbers and made-up group ids instead, without names, folders, titles, file
+hashes or the notes that may quote them. Scene ids stay the media server's own.
+It can then no longer give you a command for one group; it names the
+`custodian groups review` page that shows the group. Group ids last until the
+server restarts. Previews of changes, what applies them, and rulings are left out
+then, whatever the config allows: without names you could not tell what you agree to.
+
+`identify_preview` asks the media server's scrapers, so the scenes' URLs or
+fingerprints go to those sites, as they do when you identify in the server itself.
+`--disable identify_preview` leaves it out.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--ledger PATH` | | as for every command |
 | `--hide-names` | off | keep names, folders, titles and hashes from the AI |
-| `--disable NAMES` | | comma-separated tools to leave out |
+| `--disable NAMES` | | comma-separated tools to leave out; without its preview, the tool that applies it goes too |
+
+Reading and previews take no run lock, so it can stay open while you work in a
+terminal, and it sees the result at the next question. Tools that write take it as
+the commands do, and say so when another command holds it.
 
 It never upgrades a ledger from an older version: run `custodian status` once
 after updating Custodian. An SSH host it has not met yet is refused here, whatever
@@ -1433,6 +1503,10 @@ sources:
   fss:
     db: ""
     json_dir: ""
+
+mcp:                             # what an AI app may do (custodian mcp)
+  allow: []                      # any of ledger, apply, organize, identify
+  caption_dirs: {}               # name: folder with loose subtitles
 ```
 
 ### `stash`
@@ -1642,6 +1716,13 @@ Both are optional and only feed `custodian canon`. Set
 `stash_box_endpoint` when your Stash has more than one stash-box configured
 and you do not want to pass `--endpoint` every time. `fss.db` and
 `fss.json_dir` may both be set; the two are read together.
+
+### `mcp`
+
+Read by `custodian mcp` only. `allow` lists what an AI app may do beyond reading and
+previewing, and an unknown name in it stops the server from starting. `caption_dirs`
+gives folders with loose subtitles a name the AI can use; each needs its full path,
+or one in the media server's own notation. See [`custodian mcp`](#custodian-mcp).
 
 ### Retired keys
 

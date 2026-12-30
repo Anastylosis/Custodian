@@ -14,7 +14,7 @@ run first, and ask before anything that changes your library: every `--commit` (
 `groups` rulings and `sync --rebind-server`.
 
 Apps that support local MCP servers can use `custodian mcp`, with or without the
-skill. It only reads. See [the manual](../MANUAL.md#custodian-mcp).
+skill. It reads and previews, and changes only what the config allows. See [the manual](../MANUAL.md#custodian-mcp).
 
 ## Installing the skill
 

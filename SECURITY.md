@@ -38,6 +38,18 @@ answers goes wherever that app sends it, which for a cloud AI means its provider
 `--hide-names` keeps file names, folders and titles out. It never answers with a
 credential.
 
+An AI can be talked into things by a text it reads, such as a scene's title. So what
+`custodian mcp` can change does not hang on the AI's judgement alone:
+
+- Without `mcp.allow` in the config it has no tool that writes to the ledger, the
+  media server or a file.
+- With it, a tool that touches the library takes only the id of a preview. What
+  happens is what that preview listed, with every check of the command line.
+- No tool deletes, and none takes a path, URL, server or an option that skips a check.
+
+It cannot know whether you have said yes: that question is the app's. Keep the app
+asking before it calls a tool that is not read-only.
+
 ## Untrusted input and mutation safety
 
 Custodian mutates a Stash library: it merges duplicate scenes, deletes files,

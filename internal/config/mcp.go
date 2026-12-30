@@ -58,7 +58,8 @@ func (m MCP) Validate() error {
 		if dir == "" {
 			return fmt.Errorf("config: mcp.caption_dirs.%s has no folder", name)
 		}
-		if !filepath.IsAbs(dir) {
+		// A path of the server's is one with a / in front, on Windows too.
+		if !filepath.IsAbs(dir) && !strings.HasPrefix(dir, "/") {
 			return errors.New("config: mcp.caption_dirs." + name + " needs the full path: an AI app starts custodian in a folder of its own")
 		}
 	}
