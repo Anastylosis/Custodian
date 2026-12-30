@@ -104,6 +104,11 @@ background or let the user run it.
 space it is about, what was skipped, and what else it would do. Once they agree,
 run `custodian apply --commit --yes`. A small `--limit` is a good first run.
 
+Subtitles go to quarantine with their video. `prune` deletes those the kept copy has too.
+One that it lacks moves beside the kept copy on Stash. On Cove it stays in
+quarantine, since Cove cannot rename it: tell the user, who can copy it beside the kept
+video under that video's name.
+
 **Take it back.** `custodian undo <signature>` for one group, or
 `custodian undo --run <n>` for a whole apply; both are dry runs without `--commit`.
 After `prune` there is no undo.
