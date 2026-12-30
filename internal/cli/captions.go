@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -99,10 +100,10 @@ type captionsEnv struct {
 	dir   string
 }
 
-func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, l *ledger.Ledger, client server.Server) (
+// captionsSetup says what it reads and how, to out.
+func captionsSetup(ctx context.Context, out io.Writer, cfg *config.Config, l *ledger.Ledger, client server.Server, given string) (
 	env *captionsEnv, cleanup func(), err error,
 ) {
-	out := cmd.OutOrStdout()
 	cleanup = func() {}
 
 	mp, err := pathMapper(cfg)
@@ -115,14 +116,14 @@ func captionsSetup(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 		return nil, func() {}, err
 	}
 
-	srcFS, dir := libFS, flagCaptionsDir
-	if local, ok := localDirCandidate(flagCaptionsDir); ok {
+	srcFS, dir := libFS, given
+	if local, ok := localDirCandidate(given); ok {
 		srcFS, dir = vfs.NewLocal(), local
-	} else if mapped, mErr := mp.ToLocal(flagCaptionsDir); mErr == nil {
+	} else if mapped, mErr := mp.ToLocal(given); mErr == nil {
 		dir = mapped
 	} else {
 		fmt.Fprintf(out, "no path_map rule covers %s — reading it as a path on %s\n",
-			flagCaptionsDir, libFS.Describe())
+			given, libFS.Describe())
 	}
 
 	if srcFS == libFS {
@@ -186,30 +187,31 @@ func sceneRefsFromLedger(ctx context.Context, l *ledger.Ledger) ([]subs.SceneRef
 func captionsCollectAndMatch(ctx context.Context, cmd *cobra.Command, env *captionsEnv, cfg *config.Config) (
 	[]subs.Match, int, error,
 ) {
-	out := cmd.OutOrStdout()
-	fs, ix, localDir := env.srcFS, env.ix, env.dir
-	found, problems, err := subs.Collect(ctx, fs, localDir, cfg.Sidecars.Extensions, flagCaptionsRecursive)
-	if err != nil {
-		return nil, 0, fmt.Errorf("scan %s: %w", localDir, err)
-	}
+	matches, attached, problems, err := env.match(ctx, cfg, flagCaptionsRecursive, flagCaptionsCandidates)
 	for _, p := range problems {
-		fmt.Fprintf(out, "  ⚠ %s\n", p)
+		fmt.Fprintf(cmd.OutOrStdout(), "  ⚠ %s\n", p)
 	}
-	if len(found) == 0 {
-		return nil, 0, nil
-	}
+	return matches, attached, err
+}
 
-	var matches []subs.Match
-	var attached int
+func (env *captionsEnv) match(ctx context.Context, cfg *config.Config, recursive bool, candidates int) (matches []subs.Match, attached int, problems []string, err error) {
+	fs, ix, localDir := env.srcFS, env.ix, env.dir
+	found, problems, err := subs.Collect(ctx, fs, localDir, cfg.Sidecars.Extensions, recursive)
+	if err != nil {
+		return nil, 0, problems, fmt.Errorf("scan %s: %w", localDir, err)
+	}
 	for _, s := range found {
+		if err := ctx.Err(); err != nil {
+			return matches, attached, problems, err
+		}
 		ok, err := subs.AlreadyAttached(ctx, fs, s, subs.DefaultVideoExtensions)
 		if err == nil && ok {
 			attached++
 			continue
 		}
-		matches = append(matches, ix.Match(s, subs.MatchOptions{Candidates: flagCaptionsCandidates}))
+		matches = append(matches, ix.Match(s, subs.MatchOptions{Candidates: candidates}))
 	}
-	return matches, attached, nil
+	return matches, attached, problems, nil
 }
 
 func runCaptionsScan(cmd *cobra.Command, _ []string) error {
@@ -222,7 +224,7 @@ func runCaptionsScan(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
-	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l, client)
+	env, fsCleanup, err := captionsSetup(ctx, out, cfg, l, client, flagCaptionsDir)
 	if err != nil {
 		return err
 	}
@@ -266,7 +268,7 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
-	env, fsCleanup, err := captionsSetup(ctx, cmd, cfg, l, client)
+	env, fsCleanup, err := captionsSetup(ctx, out, cfg, l, client, flagCaptionsDir)
 	if err != nil {
 		return err
 	}
@@ -278,10 +280,7 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	plan := subs.BuildPlacement(matches, env.mp, flagCaptionsIncludeLikely)
-	if _, fixed := client.(server.NoRename); fixed {
-		plan = keepNames(plan, serverName(cfg), env.srcFS != env.libFS)
-	}
+	plan := env.plan(matches, cfg, client, flagCaptionsIncludeLikely)
 	mode := "DRY RUN"
 	if flagCaptionsCommit {
 		mode = "COMMIT"
@@ -321,14 +320,9 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	mover, err := sidecar.NewMover(env.libFS, env.mp, cfg.Sidecars.Extensions)
-	if err != nil {
-		return err
-	}
-	// Subtitles may live on a different machine from the library; the mover
-	// streams across the two when they differ.
-	mover = mover.WithSource(env.srcFS)
-	res := mover.Apply(ctx, plan.PlannedMoves())
+	runCtx, release := interruptible(cmd)
+	defer release()
+	res, placeErr := env.place(runCtx, l, cfg, plan.Moves, nil)
 	fmt.Fprintf(out, "\nmoved:   %d\n", len(res.Moved))
 	fmt.Fprintf(out, "skipped: %d\n", len(res.Skipped))
 	fmt.Fprintf(out, "failed:  %d\n", len(res.Failed))
@@ -341,7 +335,66 @@ func runCaptionsApply(cmd *cobra.Command, _ []string) error {
 	if len(res.Moved) > 0 && !cfg.UsesCove() {
 		fmt.Fprintln(out, "\nRun a Stash scan over the affected folders so the captions attach.")
 	}
-	return nil
+	return placeErr
+}
+
+func (env *captionsEnv) plan(matches []subs.Match, cfg *config.Config, client server.Server, likely bool) subs.Plan {
+	plan := subs.BuildPlacement(matches, env.mp, likely)
+	if _, fixed := client.(server.NoRename); fixed {
+		plan = keepNames(plan, serverName(cfg), env.srcFS != env.libFS)
+	}
+	return plan
+}
+
+// place moves subtitles to their videos, each on record in the mutation log
+// before it moves. It ends between two files when ctx does, or when the log
+// cannot be written; what it did until then is in the result.
+func (env *captionsEnv) place(ctx context.Context, l *ledger.Ledger, cfg *config.Config, moves []subs.Placement, each func()) (res sidecar.Result, err error) {
+	mover, err := sidecar.NewMover(env.libFS, env.mp, cfg.Sidecars.Extensions)
+	if err != nil {
+		return res, err
+	}
+	// Subtitles may live on a different machine from the library; the mover
+	// streams across the two when they differ.
+	mover = mover.WithSource(env.srcFS)
+	saved := context.WithoutCancel(ctx)
+	runID, err := l.BeginRun(saved, "captions", "")
+	if err != nil {
+		return res, err
+	}
+	defer func() {
+		notes := fmt.Sprintf("subtitles placed %d, skipped %d, failed %d", len(res.Moved), len(res.Skipped), len(res.Failed))
+		if ferr := l.FinishRun(saved, runID, ledger.RunSummary{Notes: notes}); err == nil {
+			err = ferr
+		}
+	}()
+	for _, p := range moves {
+		if err := ctx.Err(); err != nil {
+			return res, fmt.Errorf("captions: stopped: %w", err)
+		}
+		id, err := l.AppendMutation(saved, ledger.Mutation{RunID: runID, Kind: "caption", Target: "scene " + p.SceneID, From: p.SrcStash, To: p.DstStash})
+		if err != nil {
+			return res, err
+		}
+		one := mover.Apply(saved, subs.Plan{Moves: []subs.Placement{p}}.PlannedMoves())
+		note := ""
+		switch {
+		case len(one.Skipped) > 0:
+			note = "skipped: " + one.Skipped[0].Reason
+		case len(one.Failed) > 0:
+			note = one.Failed[0].Err.Error()
+		}
+		res.Moved = append(res.Moved, one.Moved...)
+		res.Skipped = append(res.Skipped, one.Skipped...)
+		res.Failed = append(res.Failed, one.Failed...)
+		if err := l.MarkMutation(saved, id, note == "", note); err != nil {
+			return res, err
+		}
+		if each != nil {
+			each()
+		}
+	}
+	return res, nil
 }
 
 // keepNames leaves alone, as not possible, every placement a server that

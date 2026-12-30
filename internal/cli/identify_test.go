@@ -59,7 +59,7 @@ func TestResolveIdentifyEndpointFlagWins(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Sources.StashBoxEndpoint = "https://config.test/graphql"
 
-	got, err := resolveIdentifyEndpoint(context.Background(), cfg, nil)
+	got, err := resolveIdentifyEndpoint(context.Background(), cfg, nil, flagIdentifyEndpoint)
 	if err != nil {
 		t.Fatalf("resolveIdentifyEndpoint: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestResolveIdentifyEndpointFallsBackToConfig(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Sources.StashBoxEndpoint = "https://config.test/graphql"
 
-	got, err := resolveIdentifyEndpoint(context.Background(), cfg, nil)
+	got, err := resolveIdentifyEndpoint(context.Background(), cfg, nil, flagIdentifyEndpoint)
 	if err != nil {
 		t.Fatalf("resolveIdentifyEndpoint: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestResolveIdentifyEndpointDefaultsToTheOnlyConfiguredStashBox(t *testing.T
 	resetIdentifyFlags()
 	client := stashBoxesServer(t, "https://only.test/graphql")
 
-	got, err := resolveIdentifyEndpoint(context.Background(), &config.Config{}, client)
+	got, err := resolveIdentifyEndpoint(context.Background(), &config.Config{}, client, flagIdentifyEndpoint)
 	if err != nil {
 		t.Fatalf("resolveIdentifyEndpoint: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestResolveIdentifyEndpointRequiresOneWhenServerHasSeveral(t *testing.T) {
 	resetIdentifyFlags()
 	client := stashBoxesServer(t, "https://a.test/graphql", "https://b.test/graphql")
 
-	if _, err := resolveIdentifyEndpoint(context.Background(), &config.Config{}, client); err == nil {
+	if _, err := resolveIdentifyEndpoint(context.Background(), &config.Config{}, client, flagIdentifyEndpoint); err == nil {
 		t.Fatal("resolveIdentifyEndpoint should fail when no endpoint is given and the server has more than one stash-box")
 	}
 }

@@ -23,6 +23,9 @@ var (
 	flagCanonLedger   string
 )
 
+// canonVerdicts are those whose scenes are looked up by default.
+const canonVerdicts = "conflicted,rejected,quarantined,probable"
+
 func newCanonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "canon",
@@ -62,12 +65,14 @@ for that endpoint. A Cove with no such metadata server is an error, never
 	cmd.Flags().StringVar(&flagCanonEndpoint, "endpoint", "", "stash-box endpoint (default: sources.stash_box_endpoint, or the server's only configured one)")
 	cmd.Flags().StringVar(&flagCanonFSSDB, "fss-db", "", "path to FSS's sqlite database (default: sources.fss.db)")
 	cmd.Flags().StringVar(&flagCanonFSSJSON, "fss-json", "", "directory of FSS's *.json exports (default: sources.fss.json_dir)")
-	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", "conflicted,rejected,quarantined,probable", "comma-separated verdicts whose scenes need a canonical")
+	cmd.Flags().StringVar(&flagCanonVerdict, "verdict", canonVerdicts, "comma-separated verdicts whose scenes need a canonical")
 	cmd.Flags().IntVar(&flagCanonLimit, "limit", 0, "limit the number of scenes looked up (0 = no limit)")
 	cmd.Flags().BoolVar(&flagCanonRefresh, "refresh", false, "look scenes up again even when they already have a usable canonical, replacing it (or removing it, if the source no longer matches)")
 	cmd.Flags().StringVar(&flagCanonLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
+
+var errNoCanonSource = errors.New("canon: no source available — pass --source, or configure sources.stash_box_endpoint / sources.fss in the config")
 
 func runCanon(cmd *cobra.Command, _ []string) error {
 	cfg, l, client, cleanup, err := loadLedgerAndClient(flagCanonLedger)
@@ -82,7 +87,7 @@ func runCanon(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if len(sources) == 0 {
-		return fmt.Errorf("canon: no source available — pass --source, or configure sources.stash_box_endpoint / sources.fss in the config")
+		return errNoCanonSource
 	}
 
 	rep, err := canonical.Fetch(ctx, l, sources, canonical.Options{
@@ -113,40 +118,48 @@ func splitVerdicts(s string) []string {
 // config makes available, silently skipping the rest. complete: the
 // configured set ran as configured.
 func buildCanonSources(ctx context.Context, cfg *config.Config, client server.Server) (sources []canonical.Source, complete bool, err error) {
-	switch flagCanonSource {
+	return canonPick{flagCanonSource, flagCanonEndpoint, flagCanonFSSDB, flagCanonFSSJSON}.sources(ctx, cfg, client)
+}
+
+// canonPick is which sources to ask, and what to ask in place of the
+// configured ones.
+type canonPick struct{ source, endpoint, fssDB, fssJSON string }
+
+func (p canonPick) sources(ctx context.Context, cfg *config.Config, client server.Server) (sources []canonical.Source, complete bool, err error) {
+	switch p.source {
 	case "stash-box":
-		src, err := stashBoxSource(ctx, cfg, client)
+		src, err := p.stashBox(ctx, cfg, client)
 		if err != nil {
 			return nil, false, err
 		}
 		return []canonical.Source{src}, false, nil
 	case "fss":
-		return []canonical.Source{fssSource(cfg)}, false, nil
+		return []canonical.Source{p.fss(cfg)}, false, nil
 	case "":
-		complete = flagCanonEndpoint == "" && flagCanonFSSDB == "" && flagCanonFSSJSON == ""
-		if src, err := stashBoxSource(ctx, cfg, client); err == nil {
+		complete = p.endpoint == "" && p.fssDB == "" && p.fssJSON == ""
+		if src, err := p.stashBox(ctx, cfg, client); err == nil {
 			sources = append(sources, src)
 		} else if !errors.Is(err, errNoDefaultBox) {
 			complete = false // Stash could not be asked, so a configured box may be missing
 		}
-		if fss := fssSource(cfg); fss.DBPath != "" || fss.JSONDir != "" {
+		if fss := p.fss(cfg); fss.DBPath != "" || fss.JSONDir != "" {
 			sources = append(sources, fss)
 		}
 		return sources, complete, nil
 	default:
-		return nil, false, fmt.Errorf("canon: --source must be stash-box or fss, got %q", flagCanonSource)
+		return nil, false, fmt.Errorf("canon: --source must be stash-box or fss, got %q", p.source)
 	}
 }
 
-// stashBoxSource resolves the endpoint to scrape: --endpoint, then
-// sources.stash_box_endpoint, then the server's only configured stash-box
-// if it has exactly one.
 // errNoDefaultBox: no endpoint is configured and the server has none or
 // several, so no stash-box is part of the configured set.
 var errNoDefaultBox = errors.New("no default stash-box")
 
-func stashBoxSource(ctx context.Context, cfg *config.Config, client server.Server) (canonical.StashBoxSource, error) {
-	endpoint := pick(flagCanonEndpoint, cfg.Sources.StashBoxEndpoint)
+// stashBox resolves the endpoint to scrape: --endpoint, then
+// sources.stash_box_endpoint, then the server's only configured stash-box
+// if it has exactly one.
+func (p canonPick) stashBox(ctx context.Context, cfg *config.Config, client server.Server) (canonical.StashBoxSource, error) {
+	endpoint := pick(p.endpoint, cfg.Sources.StashBoxEndpoint)
 	if endpoint == "" {
 		boxes, err := client.StashBoxes(ctx)
 		if err != nil {
@@ -161,9 +174,9 @@ func stashBoxSource(ctx context.Context, cfg *config.Config, client server.Serve
 	return canonical.StashBoxSource{Client: client, Endpoint: endpoint}, nil
 }
 
-func fssSource(cfg *config.Config) *canonical.FSSSource {
+func (p canonPick) fss(cfg *config.Config) *canonical.FSSSource {
 	return &canonical.FSSSource{
-		DBPath:  pick(flagCanonFSSDB, cfg.Sources.FSS.DB),
-		JSONDir: pick(flagCanonFSSJSON, cfg.Sources.FSS.JSONDir),
+		DBPath:  pick(p.fssDB, cfg.Sources.FSS.DB),
+		JSONDir: pick(p.fssJSON, cfg.Sources.FSS.JSONDir),
 	}
 }

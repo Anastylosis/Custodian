@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/organize"
@@ -65,11 +66,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return forgetPending(ctx, out, l, flagFileForget)
 	}
 
-	opts := organize.ScanOptions{Limit: flagFileLimit}
-	if nr, ok := client.(server.NoRename); ok {
-		opts.Fixed, opts.ServerName = nr, serverName(cfg)
-	}
-	result, err := organize.Scan(ctx, l, cfg, opts)
+	result, err := scanFiles(ctx, l, cfg, client, flagFileLimit)
 	if err != nil {
 		return err
 	}
@@ -190,6 +187,15 @@ func runFile(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	return retryPending(runCtx, out, l, mover, report.RunID)
+}
+
+// scanFiles works out where each file belongs, and what of that the server can do.
+func scanFiles(ctx context.Context, l *ledger.Ledger, cfg *config.Config, client server.Server, limit int) (*organize.ScanResult, error) {
+	opts := organize.ScanOptions{Limit: limit}
+	if nr, ok := client.(server.NoRename); ok {
+		opts.Fixed, opts.ServerName = nr, serverName(cfg)
+	}
+	return organize.Scan(ctx, l, cfg, opts)
 }
 
 // retryPending brings the subtitles earlier runs left behind, and says how

@@ -70,16 +70,8 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 
 	ctx := context.Background()
 	endpoint := flagIdentifyEndpoint
-	// Stash's identify needs a source even for URL-scraped scenes. On Cove a
-	// URL scrape is its own thing: the fills go ahead without a metadata
-	// server, and only a scene the scrape tied to an entry needs one.
 	if flagIdentifyVia == "stash-box" || (flagIdentifyCommit && endpoint == "") {
-		resolved, err := resolveIdentifyEndpoint(ctx, cfg, client)
-		switch {
-		case err == nil:
-			endpoint = resolved
-		case flagIdentifyVia == "url" && cfg.UsesCove():
-		default:
+		if endpoint, err = identifyEndpoint(ctx, cfg, client, flagIdentifyVia, endpoint); err != nil {
 			return err
 		}
 	}
@@ -94,12 +86,9 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	before, err := l.Stats(ctx)
-	if err != nil {
-		return err
-	}
-
-	rep, err := identify.Identify(ctx, client, l, identify.Options{
+	runCtx, release := interruptible(cmd)
+	defer release()
+	rep, synced, gained, err := identifyAndSync(runCtx, client, l, identify.Options{
 		Via:      flagIdentifyVia,
 		Endpoint: endpoint,
 		Limit:    flagIdentifyLimit,
@@ -107,30 +96,56 @@ func runIdentify(cmd *cobra.Command, _ []string) error {
 	})
 	out := cmd.OutOrStdout()
 	fmt.Fprint(out, rep.String())
+	if synced.Kind != "" {
+		fmt.Fprint(out, "\n"+formatReport(synced))
+	}
 	if err != nil {
 		return err
 	}
-
 	if flagIdentifyCommit {
-		syncReport, syncErr := mirror.Sync(ctx, client, l, mirror.Options{})
-		if syncErr != nil {
-			return fmt.Errorf("identify: syncing the ledger after commit: %w", syncErr)
-		}
-		after, err := l.Stats(ctx)
-		if err != nil {
-			return err
-		}
-		fmt.Fprint(out, "\n"+formatReport(syncReport))
-		fmt.Fprintf(out, "%d scene(s) gained a stash_id\n", after.ScenesWithStashID-before.ScenesWithStashID)
+		fmt.Fprintf(out, "%d scene(s) gained a stash_id\n", gained)
 	}
 	return nil
+}
+
+// identifyAndSync is identify, and after a commit a sync, which tells how many
+// scenes the server linked.
+func identifyAndSync(ctx context.Context, client server.Server, l *ledger.Ledger, opts identify.Options) (rep identify.Report, synced mirror.Report, gained int, err error) {
+	before, err := l.Stats(ctx)
+	if err != nil {
+		return rep, synced, 0, err
+	}
+	rep, err = identify.Identify(ctx, client, l, opts)
+	if err != nil || !opts.Commit {
+		return rep, synced, 0, err
+	}
+	if synced, err = mirror.Sync(ctx, client, l, mirror.Options{}); err != nil {
+		return rep, synced, 0, fmt.Errorf("identify: syncing the ledger after commit: %w", err)
+	}
+	after, err := l.Stats(ctx)
+	if err != nil {
+		return rep, synced, 0, err
+	}
+	return rep, synced, after.ScenesWithStashID - before.ScenesWithStashID, nil
+}
+
+// identifyEndpoint is the stash-box a route needs. Stash's identify needs one
+// even for URL-scraped scenes. On Cove a URL scrape is its own thing: the fills
+// go ahead without a metadata server, and only a scene the scrape tied to an
+// entry needs one.
+func identifyEndpoint(ctx context.Context, cfg *config.Config, client server.Server, via, given string) (string, error) {
+	endpoint, err := resolveIdentifyEndpoint(ctx, cfg, client, given)
+	if err != nil && via == "url" && cfg.UsesCove() {
+		return "", nil
+	}
+	return endpoint, err
 }
 
 // resolveIdentifyEndpoint picks the stash-box for --via stash-box:
 // --endpoint, then sources.stash_box_endpoint, then the server's only
 // configured stash-box — the same fallback canon.go's stashBoxSource uses.
-func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client server.Server) (string, error) {
-	if endpoint := pick(flagIdentifyEndpoint, cfg.Sources.StashBoxEndpoint); endpoint != "" {
+func resolveIdentifyEndpoint(ctx context.Context, cfg *config.Config, client server.Server, given string) (string, error) {
+	if endpoint := pick(given, cfg.Sources.StashBoxEndpoint); endpoint != "" {
 		return endpoint, nil
 	}
 	boxes, err := client.StashBoxes(ctx)

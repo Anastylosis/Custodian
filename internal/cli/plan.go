@@ -58,34 +58,7 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	// The keeper choice reads the cut marks; bring them up to the runtimes on file.
-	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
-		return err
-	}
-	if flagPlanVerdict == ledger.VerdictQuarantined || flagPlanVerdict == ledger.VerdictReclaimed {
-		return fmt.Errorf("plan: %s groups were acted on already; their keeper is what prune and undo read", flagPlanVerdict)
-	}
-	groups, err := l.Groups(ctx, ledger.GroupFilter{Verdict: flagPlanVerdict})
-	if err != nil {
-		return err
-	}
-	if flagPlanLimit > 0 && len(groups) > flagPlanLimit {
-		groups = groups[:flagPlanLimit]
-	}
-
-	files, err := l.PrimaryFiles(ctx, allSceneIDs(groups))
-	if err != nil {
-		return err
-	}
-
-	// A multifile group's keeper and losers are files of one scene, not
-	// scenes, so its report needs every file rather than just the primary.
-	multi, err := l.MultiFileScenes(ctx)
-	if err != nil {
-		return err
-	}
-
-	histogram, total, err := choose(ctx, l, groups, files, cfg)
+	p, err := planGroups(ctx, l, cfg, flagPlanVerdict, flagPlanLimit)
 	if err != nil {
 		return err
 	}
@@ -94,15 +67,50 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 	if flagPlanJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(groups)
+		return enc.Encode(p.groups)
 	}
 
-	head, err := planUpFront(ctx, l, groups, cfg)
+	head, err := planUpFront(ctx, l, p.groups, cfg)
 	if err != nil {
 		return err
 	}
-	fmt.Fprint(out, head+formatPlan(groups, files, multi, histogram, total))
+	fmt.Fprint(out, head+formatPlan(p.groups, p.files, p.multi, p.histogram, p.total))
 	return nil
+}
+
+type planned struct {
+	groups    []ledger.Group
+	files     map[string]ledger.PrimaryFile
+	multi     map[string][]ledger.SceneFile
+	histogram map[string]int
+	total     int64
+}
+
+// planGroups chooses the keeper in the groups of one verdict and stores it.
+func planGroups(ctx context.Context, l *ledger.Ledger, cfg *config.Config, verdict string, limit int) (p planned, err error) {
+	// The keeper choice reads the cut marks; bring them up to the runtimes on file.
+	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
+		return p, err
+	}
+	if verdict == ledger.VerdictQuarantined || verdict == ledger.VerdictReclaimed {
+		return p, fmt.Errorf("plan: %s groups were acted on already; their keeper is what prune and undo read", verdict)
+	}
+	if p.groups, err = l.Groups(ctx, ledger.GroupFilter{Verdict: verdict}); err != nil {
+		return p, err
+	}
+	if limit > 0 && len(p.groups) > limit {
+		p.groups = p.groups[:limit]
+	}
+	if p.files, err = l.PrimaryFiles(ctx, allSceneIDs(p.groups)); err != nil {
+		return p, err
+	}
+	// A multifile group's keeper and losers are files of one scene, not
+	// scenes, so its report needs every file rather than just the primary.
+	if p.multi, err = l.MultiFileScenes(ctx); err != nil {
+		return p, err
+	}
+	p.histogram, p.total, err = choose(ctx, l, p.groups, p.files, cfg)
+	return p, err
 }
 
 // planUpFront is what `apply` will do besides quarantining, said before the

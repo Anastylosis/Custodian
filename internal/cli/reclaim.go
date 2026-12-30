@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/ledger"
@@ -72,14 +73,10 @@ func runApply(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	opts := reclaim.Options{
-		QuarantineDir: pick(flagApplyQuarantine, cfg.Quarantine.Dir),
-		BackupDir:     pick(flagApplyBackupDir, cfg.Quarantine.BackupDir),
-		Tag:           cfg.Quarantine.Tag,
-		MistagTag:     cfg.Quarantine.MistagTag,
-		Commit:        flagApplyCommit,
-		Limit:         flagApplyLimit,
-	}
+	opts := applyOptions(cfg)
+	opts.QuarantineDir = pick(flagApplyQuarantine, opts.QuarantineDir)
+	opts.BackupDir = pick(flagApplyBackupDir, opts.BackupDir)
+	opts.Commit, opts.Limit = flagApplyCommit, flagApplyLimit
 
 	mover, moverCleanup, err := buildMover(ctx, cfg, client)
 	if err != nil {
@@ -107,6 +104,14 @@ func runApply(cmd *cobra.Command, _ []string) error {
 	report, err := reclaim.Apply(runCtx, client, l, opts)
 	fmt.Fprint(cmd.OutOrStdout(), report.String())
 	return err
+}
+
+// applyOptions is a dry run of apply as the config has it.
+func applyOptions(cfg *config.Config) reclaim.Options {
+	return reclaim.Options{
+		QuarantineDir: cfg.Quarantine.Dir, BackupDir: cfg.Quarantine.BackupDir,
+		Tag: cfg.Quarantine.Tag, MistagTag: cfg.Quarantine.MistagTag,
+	}
 }
 
 // confirmApply reads the plan out of the ledger — no Stash calls — so the
