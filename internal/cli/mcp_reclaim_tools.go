@@ -243,6 +243,15 @@ func (m *mcpServer) applyShown(ctx context.Context, l *ledger.Ledger, rep reclai
 		out.Also = append(out.Also,
 			"a verified backup of the server's database is taken first, "+where+"; without one nothing is changed",
 			"files move to "+rep.QuarantineDir+"; nothing is deleted")
+		if slices.ContainsFunc(out.Entries, func(e mcpApplyEntry) bool {
+			return slices.ContainsFunc(e.Moves, func(m mcpMove) bool { return len(m.Subtitles) > 0 })
+		}) {
+			also := "subtitles wait in quarantine with their video; when the user prunes it, the ones the kept copy lacks move beside that copy, so none has to be copied by hand"
+			if m.cfg.UsesCove() {
+				also = "subtitles go to quarantine with their video. A prune deletes the ones the kept copy has too; one that it lacks stays in quarantine, as Cove cannot rename it: to use it, the user copies it beside the kept video, under that video's name"
+			}
+			out.Also = append(out.Also, also)
+		}
 		out.Apply = m.how(toolApply, "custodian apply --commit", "does it")
 		if !m.offers(toolApply) {
 			out.Apply += " It covers every planned group, not only the ones shown here, and asks once more."

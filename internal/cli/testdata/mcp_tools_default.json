@@ -292,6 +292,16 @@
     "Arguments": {
       "additionalProperties": false,
       "properties": {
+        "groups": {
+          "description": "only these groups, by id, such as the ones the user agreed to; without it all of the verdict",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
         "limit": {
           "description": "plan this many groups of a verdict at most; without it all",
           "type": "integer"

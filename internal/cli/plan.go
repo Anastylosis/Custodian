@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -58,7 +59,7 @@ func runPlan(cmd *cobra.Command, _ []string) error {
 	defer cleanup()
 
 	ctx := context.Background()
-	p, err := planGroups(ctx, l, cfg, flagPlanVerdict, flagPlanLimit)
+	p, err := planGroups(ctx, l, cfg, flagPlanVerdict, flagPlanLimit, nil)
 	if err != nil {
 		return err
 	}
@@ -87,7 +88,8 @@ type planned struct {
 }
 
 // planGroups chooses the keeper in the groups of one verdict and stores it.
-func planGroups(ctx context.Context, l *ledger.Ledger, cfg *config.Config, verdict string, limit int) (p planned, err error) {
+// only names the groups by signature; nil means all of them.
+func planGroups(ctx context.Context, l *ledger.Ledger, cfg *config.Config, verdict string, limit int, only map[string]bool) (p planned, err error) {
 	// The keeper choice reads the cut marks; bring them up to the runtimes on file.
 	if err := evidence.MarkScenes(ctx, l, 0); err != nil {
 		return p, err
@@ -97,6 +99,9 @@ func planGroups(ctx context.Context, l *ledger.Ledger, cfg *config.Config, verdi
 	}
 	if p.groups, err = l.Groups(ctx, ledger.GroupFilter{Verdict: verdict}); err != nil {
 		return p, err
+	}
+	if only != nil {
+		p.groups = slices.DeleteFunc(p.groups, func(g ledger.Group) bool { return !only[g.Signature] })
 	}
 	if limit > 0 && len(p.groups) > limit {
 		p.groups = p.groups[:limit]

@@ -35,6 +35,9 @@ func TestMCPApplyAndUndo(t *testing.T) {
 			len(e.Moves[0].Subtitles) != 1 || e.Tag != "to-delete" || !strings.Contains(mustJSON(e.Keeper), `"field":"director","to":"Hester Prynne"`) {
 			t.Errorf("%s", mustJSON(e))
 		}
+		if also := strings.Join(p.Also, " "); strings.Contains(also, "the ones the kept copy lacks move") == cove || strings.Contains(also, "Cove cannot rename it") != cove {
+			t.Errorf("%q", p.Also)
+		}
 		if onServer := strings.Contains(p.Also[0], "server's own disk"); onServer != cove {
 			t.Errorf("%q", p.Also)
 		}
@@ -193,6 +196,9 @@ func TestMCPPreviewArguments(t *testing.T) {
 		{"invalid_args", toolRule, toolArgs{"id": p.Entries[0].ID, "ruling": "delete"}},
 		{"invalid_args", toolRule, toolArgs{"id": p.Entries[0].ID, "ruling": "dismiss", "reason": strings.Repeat("x", 1000)}},
 		{"invalid_args", toolPlan, toolArgs{"verdict": "quarantined"}},
+		{"invalid_args", toolPlan, toolArgs{"groups": []string{}}},
+		{"invalid_args", toolPlan, toolArgs{"groups": []string{p.Entries[0].ID}, "limit": 1}},
+		{"not_found", toolPlan, toolArgs{"groups": []string{"nope"}}},
 	} {
 		lab.wantCode(t, c.code, c.tool, c.args)
 	}
@@ -215,6 +221,30 @@ func idOf(t *testing.T, lab *mcpLab, scene string) string {
 	}
 	t.Fatal("no group with scene " + scene)
 	return ""
+}
+
+// Planning one group leaves the others without a keeper, so apply does too.
+func TestMCPPlansOnlyTheNamedGroups(t *testing.T) {
+	lab, _ := newMCPWorld(t, false, nil, config.MCPLedger)
+	run[mcpSynced](t, lab, toolSync, toolArgs{})
+	run[mcpScanned](t, lab, toolScan, toolArgs{})
+	id := idOf(t, lab, "10")
+	keepers := func() (with []string) {
+		for _, g := range callInto[mcpGroupsOut](t, lab, toolGroups, toolArgs{}).Groups {
+			if slices.ContainsFunc(g.Files, func(f mcpFile) bool { return f.Keeper }) {
+				with = append(with, g.ID)
+			}
+		}
+		return with
+	}
+	if p := run[mcpPlan](t, lab, toolPlanPreview, toolArgs{"groups": []string{id}}); p.Total != 1 || p.Groups[0].ID != id || len(keepers()) != 0 {
+		t.Errorf("%s", mustJSON(p))
+	}
+	if p := run[mcpPlan](t, lab, toolPlan, toolArgs{"groups": []string{id, id}}); p.Total != 1 || !p.Stored || !slices.Equal(keepers(), []string{id}) {
+		t.Errorf("%v %s", keepers(), mustJSON(p))
+	}
+	run[mcpRuled](t, lab, toolRule, toolArgs{"id": id, "ruling": "dismiss"})
+	lab.wantCode(t, "invalid_args", toolPlan, toolArgs{"groups": []string{id}})
 }
 
 func TestMCPLedgerTools(t *testing.T) {

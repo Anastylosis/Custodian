@@ -44,7 +44,7 @@ func (m *mcpServer) addLedgerTools(s *mcp.Server) {
 		description: "Judges the groups again by the runtimes on file: a copy cut short, a wrong identification, or real duplicates. Writes to the ledger only." + jobNote},
 		m.rejudge)
 	addMCPTool(s, m, mcpTool{name: toolPlan, title: "Plan the keepers", writes: true, repeatable: true,
-		description: "Chooses which copy to keep in each group and stores that in the ledger. Moves nothing: what is planned is applied separately, after its own preview." + untrustedNote + jobNote},
+		description: "Chooses which copy to keep in each group and stores that in the ledger. Moves nothing: what is planned is applied separately, after its own preview. A stored keeper makes a group ready for `custodian apply`, so when the user agreed to some groups only, name those in groups." + untrustedNote + jobNote},
 		func(ctx context.Context, in mcpPlanArgs) (mcpJobOf[mcpPlan], error) { return m.plan(ctx, in, true) })
 	addMCPTool(s, m, mcpTool{name: toolRule, title: "Rule on a group", writes: true, repeatable: true,
 		description: "Records the user's own ruling on a group: confirm (it is a duplicate, so it can be planned and applied), dismiss (it is not, and stays so) or restore (forget the ruling; the next scan judges it again). Only call this for a ruling the user has made in this conversation after seeing the group; never rule on your own." + jobNote},
@@ -319,9 +319,10 @@ func (m *mcpServer) rejudge(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpRejud
 }
 
 type mcpPlanArgs struct {
-	Verdict string `json:"verdict,omitempty" jsonschema:"certain, partial or conflicted; without it certain and partial, the ones that can be applied"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"plan this many groups of a verdict at most; without it all"`
-	Offset  int    `json:"offset,omitempty" jsonschema:"list the groups from here, from next_offset"`
+	Groups  []string `json:"groups,omitempty" jsonschema:"only these groups, by id, such as the ones the user agreed to; without it all of the verdict"`
+	Verdict string   `json:"verdict,omitempty" jsonschema:"certain, partial or conflicted; without it certain and partial, the ones that can be applied"`
+	Limit   int      `json:"limit,omitempty" jsonschema:"plan this many groups of a verdict at most; without it all"`
+	Offset  int      `json:"offset,omitempty" jsonschema:"list the groups from here, from next_offset"`
 }
 
 type mcpPlanned struct {
@@ -355,6 +356,12 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 	if in.Limit < 0 || in.Offset < 0 {
 		return mcpJobOf[mcpPlan]{}, mcpInvalid("limit and offset cannot be negative")
 	}
+	if in.Groups != nil && (len(in.Groups) == 0 || in.Limit != 0 || in.Verdict != "") {
+		return mcpJobOf[mcpPlan]{}, mcpInvalid("groups needs at least one id, and no verdict or limit beside it")
+	}
+	if len(in.Groups) > mcpMostPreviewed {
+		return mcpJobOf[mcpPlan]{}, mcpInvalid("groups: %d at most", mcpMostPreviewed)
+	}
 	tool := toolPlanPreview
 	if store {
 		tool = toolPlan
@@ -376,6 +383,23 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 			return nil, err
 		}
 
+		var only map[string]bool
+		if in.Groups != nil {
+			only, verdicts = map[string]bool{}, nil
+			for _, id := range in.Groups {
+				g, err := m.findGroup(ctx, l, id)
+				if err != nil {
+					return nil, err
+				}
+				if !slices.Contains([]string{ledger.VerdictCertain, ledger.VerdictPartial, ledger.VerdictConflicted}, g.Verdict) {
+					return nil, mcpInvalid("group %s is %s; only certain, partial and conflicted groups can be planned", id, g.Verdict)
+				}
+				only[g.Signature] = true
+				if !slices.Contains(verdicts, g.Verdict) {
+					verdicts = append(verdicts, g.Verdict)
+				}
+			}
+		}
 		before := map[string]string{}
 		out := &mcpPlan{Stored: store, DecidedBy: map[string]int{}, Groups: []mcpPlanned{}}
 		var all []ledger.Group
@@ -387,7 +411,7 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 			for _, g := range was {
 				before[g.Signature] = g.Keeper
 			}
-			p, err := planGroups(ctx, l, m.cfg, v, in.Limit)
+			p, err := planGroups(ctx, l, m.cfg, v, in.Limit, only)
 			if err != nil {
 				return nil, err
 			}
@@ -423,13 +447,13 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 		out.Groups, out.NextOffset = mcpPart(rows, in.Offset)
 		switch {
 		case !store:
-			out.Notes = append(out.Notes, "a preview: nothing is stored. "+m.storePlan(verdicts, in.Limit))
+			out.Notes = append(out.Notes, "a preview: nothing is stored. "+m.storePlan(verdicts, in.Limit, only != nil))
 		case m.offers(toolApplyPreview):
 			out.Notes = append(out.Notes, "stored; "+toolApplyPreview+" shows what applying it would do")
 		default:
 			out.Notes = append(out.Notes, "stored; "+m.command("custodian apply")+" is the dry run of applying it")
 		}
-		if in.Verdict == ledger.VerdictConflicted {
+		if slices.Contains(verdicts, ledger.VerdictConflicted) {
 			out.Notes = append(out.Notes, "conflicted groups are not applied, whatever is planned, until the user confirms them")
 		}
 		return out, nil
@@ -437,7 +461,7 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 }
 
 // storePlan says what stores the plan that was previewed.
-func (m *mcpServer) storePlan(verdicts []string, limit int) string {
+func (m *mcpServer) storePlan(verdicts []string, limit int, some bool) string {
 	if m.offers(toolPlan) {
 		return m.how(toolPlan, "", "stores it")
 	}
@@ -449,7 +473,11 @@ func (m *mcpServer) storePlan(verdicts []string, limit int) string {
 		}
 		run = append(run, "`"+m.command(c)+"`")
 	}
-	return strings.Join(run, " and ") + " stores it; the user has to run it."
+	does := " stores it; the user has to run it."
+	if some {
+		does = " stores it, for every group of the verdict and not only these; the user has to run it."
+	}
+	return strings.Join(run, " and ") + does
 }
 
 // how says which tool does a thing, or which command where the tool is not

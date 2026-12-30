@@ -1380,7 +1380,7 @@ update.
 | `scan_library` | `ledger` | `scan` with its usual tolerances |
 | `fetch_runtimes` | `ledger` | `canon` |
 | `rejudge_groups` | `ledger` | `rejudge` with its usual tolerances |
-| `plan_groups` | `ledger` | `plan`: stores the keepers, moves nothing |
+| `plan_groups` | `ledger` | `plan`, for all groups or only the named ones: stores the keepers, moves nothing |
 | `rule_on_group` | `ledger` | records your ruling: confirm, dismiss or restore |
 | `mark_complete` | `ledger` | records that you checked a file and it is whole, or takes that back |
 | `apply_groups` | `apply` | does what `apply_preview` showed |
