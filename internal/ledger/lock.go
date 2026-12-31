@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/Anastylosis/shared/runlock"
 )
 
 // ErrLocked means another custodian run holds the ledger.
@@ -17,15 +19,14 @@ func Lock(path string) (func(), error) {
 	// Beside the real file: a symlink to the ledger must share its lock,
 	// even before the file it names exists.
 	path = followLinks(path)
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	l, err := runlock.Try(path + ".lock")
+	if errors.Is(err, runlock.ErrLocked) {
+		return nil, ErrLocked
+	}
 	if err != nil {
-		return nil, fmt.Errorf("ledger: opening the run lock: %w", err)
+		return nil, fmt.Errorf("ledger: taking the run lock: %w", err)
 	}
-	if err := lockFile(f); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return func() { _ = unlockFile(f); _ = f.Close() }, nil
+	return func() { _ = l.Close() }, nil
 }
 
 func followLinks(path string) string {

@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/Anastylosis/shared/bytesize"
 )
 
 // Summary describes what's about to happen, used in the prompt header.
@@ -85,7 +87,7 @@ func formatSummary(s Summary) string {
 	b.WriteString("================================================================\n")
 	fmt.Fprintf(&b, "  Groups affected:    %d\n", s.GroupCount)
 	fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)
-	fmt.Fprintf(&b, "  Reclaimable bytes:  %s (%d bytes)\n", humanBytes(s.ReclaimableBytes), s.ReclaimableBytes)
+	fmt.Fprintf(&b, "  Reclaimable bytes:  %s (%d bytes)\n", HumanBytes(s.ReclaimableBytes), s.ReclaimableBytes)
 	if s.Limit > 0 && s.Limit < s.GroupCount {
 		fmt.Fprintf(&b, "  --limit %d: at most %d of these groups, the first that can be acted on;\n", s.Limit, s.Limit)
 		b.WriteString("  the counts above are for all of them.\n")
@@ -94,20 +96,5 @@ func formatSummary(s Summary) string {
 	return b.String()
 }
 
-// humanBytes formats a byte count using SI binary units. Pulled out as a
-// package helper because the report package will want it too.
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.2f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
-// HumanBytes is the exported form of humanBytes for use by other custodian packages.
-func HumanBytes(n int64) string { return humanBytes(n) }
+// HumanBytes formats a byte count in binary units.
+func HumanBytes(n int64) string { return bytesize.Decimals(n, 2) }

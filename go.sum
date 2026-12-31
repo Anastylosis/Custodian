@@ -1,5 +1,7 @@
 github.com/Anastylosis/cove-go v1.0.0 h1:95W7Sq14SRu9G2JVlaiiuwaBPA6xWF9k6ZHQzRFVpFU=
 github.com/Anastylosis/cove-go v1.0.0/go.mod h1:5RqDrnRPsza3N2Wk8tPMTN+u1CgEXf01T7vVSNzvJd0=
+github.com/Anastylosis/shared v0.1.0 h1:LJsxAeXBGFPwWgUioBz7hmbTvnviwNHryH2Eyn7tyzs=
+github.com/Anastylosis/shared v0.1.0/go.mod h1:7yHsC2TzfzsQROyAkFcP4u9gwwNZRn+Rk8ShuxwEVII=
 github.com/Anastylosis/stash-go v1.1.0 h1:vTAMrU+lYW4j4pLLDjQiKQB9KahBRtFHhou8pbHzSiY=
 github.com/Anastylosis/stash-go v1.1.0/go.mod h1:KVTlDG99A9Hd6xenE1GWXdXmvZb2RniNSo5VyZ1Q1HI=
 github.com/Anastylosis/subtitlematch v0.4.0 h1:yCO48mnNWXQpN4jvkDy6J4/bxztDb/1GUzVTGXK8+TE=
