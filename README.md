@@ -2,9 +2,10 @@
 
 [![CI](https://github.com/Anastylosis/Custodian/actions/workflows/ci.yml/badge.svg)](https://github.com/Anastylosis/Custodian/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/Anastylosis/Custodian/branch/master/graph/badge.svg)](https://codecov.io/gh/Anastylosis/Custodian)
-[![Go Report Card](https://goreportcard.com/badge/github.com/Anastylosis/Custodian)](https://goreportcard.com/report/github.com/Anastylosis/Custodian)
+[![Release](https://img.shields.io/github/v/release/Anastylosis/Custodian)](https://github.com/Anastylosis/Custodian/releases/latest)
+[![License](https://img.shields.io/github/license/Anastylosis/Custodian)](LICENSE)
 
-Custodian finds duplicate videos in a [Stash](https://github.com/stashapp/stash)
+Custodian finds duplicate videos in a [Stash](https://stashapp.cc)
 or [Cove](https://yourcove.net) library and keeps one copy of each: the best
 one you have. Before a duplicate goes, its tags, performers, links and other
 metadata are merged into the copy that stays, so nothing you curated is lost.
