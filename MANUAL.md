@@ -901,9 +901,10 @@ apply invocation quarantined — by reading what it wrote to the mutation log.
    keeper's own stay.
 
 A loser whose original path is taken, or whose tag will not come off, is left
-in quarantine, still tagged, exactly as `apply` left it. While any loser of
-a group could not be restored the keeper keeps what the union gave it and the
-group stays `quarantined`; fix the cause and run the same `undo` again.
+in quarantine, still tagged, exactly as `apply` left it. While any loser of a
+group, or its subtitles, could not be restored the keeper keeps what the union
+gave it and the group stays `quarantined`; fix the cause and run the same
+`undo` again.
 
 Subtitles are looked for in both places, not taken from the log: whatever
 sits beside the video in quarantine goes back with it, including one you
@@ -913,6 +914,14 @@ the report. A video already back home — moved by hand — still gets the
 subtitles it left in quarantine, unless another video now sits where it was
 there: those subtitles are that video's. A subtitle move that fails is marked
 `FAILED` on its line and counted under the report's totals.
+
+A group is not undone while such a subtitle, or a quarantine folder that could
+not be read, is left: the video is home, but the group counts as failed, stays
+`quarantined` (`prune` leaves it alone) and its keeper is not restored yet. Fix
+the cause, or move the subtitles by hand, and run the same `undo` again: it
+fetches what is still there and finishes. With `sidecars.access: off` it
+finishes without them. A subtitle left on purpose, such as one whose name is
+already taken beside the video, does not hold the group; the totals count it.
 
 `undo` works from the rows the log actually holds, so a group `apply` stopped
 part-way through is reversed as far as it was done: a loser `apply` never
@@ -2165,7 +2174,7 @@ and what they do about a failure depends on what it says:
 
 | What the look reports | What happens to that video | What happens to the run |
 |---|---|---|
-| One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over | carries on |
+| One folder cannot be read (permissions, a bad name) | moved or deleted anyway, with a note — a subtitle is never worth losing the reclaim over. `undo` moves the video too, but reports the group as failed and keeps it `quarantined`, so that running it again fetches the subtitles | carries on |
 | Three different folders cannot be read with no successful look in between | the third video is left as it was | **stops** before the next video: a mount answering I/O errors to every folder is not there; one unreadable folder never stops a run, however many videos it holds |
 | The **video is not visible** where `path_map` says it is | left exactly as it was: not tagged, not moved, not merged, not deleted | carries on; reported as a failure |
 | Three videos **in a row** are not visible | — | **stops** before the next video: that is a library that is not there, not three stale paths |

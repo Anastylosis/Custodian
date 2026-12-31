@@ -180,6 +180,31 @@ func (r UndoReport) SidecarCounts() (done, failed int) {
 	return done, failed
 }
 
+// sidecarsLeft counts the subtitles a commit left in place on purpose.
+func (r UndoReport) sidecarsLeft() (n int) {
+	if r.DryRun {
+		return 0
+	}
+	count := func(moves []SidecarMove) {
+		for _, s := range moves {
+			if !s.Done && !s.Failed {
+				n++
+			}
+		}
+	}
+	for _, g := range r.Groups {
+		for _, l := range g.Losers {
+			count(l.Sidecars)
+		}
+	}
+	for _, g := range r.Multifiles {
+		for _, m := range g.Moved {
+			count(m.Sidecars)
+		}
+	}
+	return n
+}
+
 // String renders the report as the plain text `custodian undo` prints.
 func (r UndoReport) String() string {
 	var b strings.Builder
@@ -203,6 +228,9 @@ func (r UndoReport) String() string {
 	fmt.Fprintf(&b, "failed:   %d groups\n", failed)
 	if sdone, sfailed := r.SidecarCounts(); sfailed > 0 {
 		writeSidecarFailures(&b, sdone, sfailed, "in "+r.QuarantineDir+" — move them back beside their videos by hand, or undo again")
+	}
+	if n := r.sidecarsLeft(); n > 0 {
+		fmt.Fprintf(&b, "subtitles left where they were: %d (the reason is on each line above)\n", n)
 	}
 	if r.DryRun {
 		b.WriteString("\nDRY RUN — nothing was sent to Stash, nothing moved on disk, and the\n")
@@ -595,7 +623,7 @@ func (u *undoer) group(ctx context.Context, g ledger.Group) (gr UndoGroupReport)
 		// and sceneMerge carries no metadata: what the union put on the keeper
 		// is then the only copy of it. Undoing the group again restores it.
 		gr.KeeperNotes = append(gr.KeeperNotes,
-			"the keeper was left as the union left it, because a loser could not be restored — run the undo again once that is fixed")
+			"the keeper was left as the union left it, because a loser or its subtitles could not be restored — run the undo again once that is fixed")
 		return gr
 	}
 
@@ -712,6 +740,14 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			"no move mutation logged for this loser's current file %s, which is inside %s — the log does not say where it belongs, so it is left there, still tagged", pf.Path, u.opts.QuarantineDir))
 		return lr
 	case len(moves) == 0 && len(tags) == 0:
+		for _, f := range sc.Files {
+			if back, ok := u.returned(g, f.ID); ok {
+				lr.FileID = f.ID
+				lr.Notes = append(lr.Notes, fmt.Sprintf("an earlier undo already brought its file back to %s", back.To))
+				u.fetchSubtitles(ctx, g, back.From, f.Path, &lr.Sidecars, &lr.Errs, &lr.Notes)
+				return lr
+			}
+		}
 		lr.Notes = append(lr.Notes, "nothing is logged that is still to undo — apply never reached this loser, or an earlier undo already brought it home")
 		return lr
 	}
@@ -745,7 +781,7 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 	}
 
 	var planned []sidecar.PlannedMove
-	var planErr error
+	var planErr, strayErr error
 	if move {
 		if why := u.cannotReturn(ctx, pf.Path, target); why != "" {
 			lr.Errs = append(lr.Errs, "left in quarantine, still tagged: "+why)
@@ -772,7 +808,9 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", planErr))
 			return lr
 		}
-		planned = append(planned, u.strayedSidecars(ctx, pf.Path, target, moves, planned, &lr.Notes)...)
+		var strayed []sidecar.PlannedMove
+		strayed, strayErr = u.strayedSidecars(ctx, moves[len(moves)-1].To, pf.Path, target, planned)
+		planned = append(planned, strayed...)
 		u.noteAlreadyHome(ctx, target, &lr.Notes)
 	}
 
@@ -788,15 +826,12 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 		lr.Untagged = true
 	}
 	if home {
-		lr.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, pf.Path, pf.Path, moves, nil, &lr.Notes))
+		u.fetchSubtitles(ctx, g, moves[len(moves)-1].To, pf.Path, &lr.Sidecars, &lr.Errs, &lr.Notes)
 	}
 	if !move {
 		return lr
 	}
 
-	if planErr != nil {
-		lr.Notes = append(lr.Notes, fmt.Sprintf("could not inspect sidecars: %v", planErr))
-	}
 	if u.opts.Sidecars == nil {
 		lr.Notes = append(lr.Notes, "sidecars: no library access configured, so subtitles beside this file stay where they are")
 	}
@@ -812,34 +847,88 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 	}
 	lr.MovedBack = true
 
-	lr.Sidecars = u.resolveSidecars(ctx, planned)
+	u.settleSubtitles(ctx, g, planned, errors.Join(planErr, strayErr), &lr.Sidecars, &lr.Errs, &lr.Notes)
 	return lr
 }
 
+// returned is the undo:move that brought a file of this group home in an
+// earlier undo, which left the group on record: a subtitle would not follow,
+// or the run ended first. False for a file apply never moved for this group,
+// or one that has been quarantined again since.
+func (u *undoer) returned(g ledger.Group, fileID string) (ledger.Mutation, bool) {
+	target := "file " + fileID
+	if len(u.pending("move", target)) > 0 {
+		return ledger.Mutation{}, false
+	}
+	owners, _ := u.l.AppliedBy(context.Background(), fileID)
+	ours := slices.Contains(owners, g.Signature)
+	var back ledger.Mutation
+	found := false
+	for _, m := range u.log {
+		if m.Target != target {
+			continue
+		}
+		switch {
+		case m.Kind == "move" && g.AppliedRun != 0 && m.RunID == g.AppliedRun:
+			ours = true
+		case m.Kind == "undo:move" && m.OK != nil && *m.OK:
+			back, found = m, true
+		}
+	}
+	return back, ours && found
+}
+
+// fetchSubtitles brings a video that is home already the subtitles it left at
+// left, in quarantine.
+func (u *undoer) fetchSubtitles(ctx context.Context, g ledger.Group, left, at string, moves *[]SidecarMove, errs, notes *[]string) {
+	planned, err := u.strayedSidecars(ctx, left, at, at, nil)
+	u.settleSubtitles(ctx, g, planned, err, moves, errs, notes)
+}
+
+// settleSubtitles moves the planned subtitles after their video. One that
+// would not move, or a folder that could not be looked at, is an error: the
+// group then stays on record and the same undo, run again, fetches it. A dry
+// run only notes it, and so does the undo of a group that was never on record,
+// which could not be found a second time.
+func (u *undoer) settleSubtitles(ctx context.Context, g ledger.Group, planned []sidecar.PlannedMove, lookErr error, moves *[]SidecarMove, errs, notes *[]string) {
+	*moves = append(*moves, u.resolveSidecars(ctx, planned)...)
+	var open []string
+	if lookErr != nil {
+		open = append(open, fmt.Sprintf("could not inspect sidecars: %v", lookErr))
+	}
+	var done, failed int
+	sidecarTally(*moves, &done, &failed)
+	if failed > 0 {
+		open = append(open, fmt.Sprintf("%d of %d subtitles could not be moved back", failed, done+failed))
+	}
+	if !u.opts.Commit || plannedVerdict(g) {
+		*notes = append(*notes, open...)
+		return
+	}
+	for _, o := range open {
+		*errs = append(*errs, o+" — the group stays on record; run the undo again once that is fixed")
+	}
+}
+
 // strayedSidecars plans the subtitles that belong with a loser but are not
-// beside its file as it sits now: still where apply's move left the video in
+// beside its file as it sits now: still at left, where the video was in
 // quarantine, after the video was moved on from there (by hand, or within
 // quarantine). Nothing is taken from a place another video now occupies, and
 // a subtitle already planned is not planned twice.
-func (u *undoer) strayedSidecars(ctx context.Context, at, dst string, moves []ledger.Mutation, planned []sidecar.PlannedMove, notes *[]string) []sidecar.PlannedMove {
-	if u.opts.Sidecars == nil || len(moves) == 0 {
-		return nil
-	}
-	left := moves[len(moves)-1].To
-	if left == "" || left == at || !insideDir(left, u.opts.QuarantineDir) {
-		return nil
+func (u *undoer) strayedSidecars(ctx context.Context, left, at, dst string, planned []sidecar.PlannedMove) ([]sidecar.PlannedMove, error) {
+	if u.opts.Sidecars == nil || left == "" || left == at || !insideDir(left, u.opts.QuarantineDir) {
+		return nil, nil
 	}
 	state, err := u.opts.Sidecars.Find(ctx, left, 0)
 	if err == nil && state != sidecar.FileAbsent {
-		return nil // another video sits there now, and those subtitles are its own
+		return nil, nil // another video sits there now, and those subtitles are its own
 	}
 	var found []sidecar.PlannedMove
 	if err == nil {
 		found, err = u.opts.Sidecars.PlanLeftBehind(ctx, left, dst)
 	}
 	if err != nil {
-		*notes = append(*notes, fmt.Sprintf("could not look for subtitles left at %s: %v", left, err))
-		return nil
+		return nil, fmt.Errorf("looking for subtitles left at %s: %w", left, err)
 	}
 	var out []sidecar.PlannedMove
 	for _, m := range found {
@@ -847,7 +936,7 @@ func (u *undoer) strayedSidecars(ctx context.Context, at, dst string, moves []le
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // noteAlreadyHome names the subtitles already beside where the video goes
@@ -1049,13 +1138,20 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) (gr Multifi
 	}
 
 	for _, f := range sc.Files {
-		if len(moves[f.ID]) == 0 {
-			continue // the file this group kept as primary — never moved
-		}
 		if u.watch.Stopped() != nil || ctx.Err() != nil {
 			break
 		}
-		gr.Moved = append(gr.Moved, u.movedFileBack(ctx, sceneID, f, moves[f.ID]))
+		if len(moves[f.ID]) == 0 {
+			// Brought home by an earlier undo, or the file this group kept as
+			// primary, which never moved.
+			if back, ok := u.returned(g, f.ID); ok {
+				mv := UndoMovedFile{FileID: f.ID, Notes: []string{fmt.Sprintf("an earlier undo already brought this file back to %s", back.To)}}
+				u.fetchSubtitles(ctx, g, back.From, f.Path, &mv.Sidecars, &mv.Errs, &mv.Notes)
+				gr.Moved = append(gr.Moved, mv)
+			}
+			continue
+		}
+		gr.Moved = append(gr.Moved, u.movedFileBack(ctx, g, sceneID, f, moves[f.ID]))
 	}
 	for _, m := range gr.Moved {
 		gr.Errs = append(gr.Errs, m.Errs...)
@@ -1080,7 +1176,7 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) (gr Multifi
 		// As for a group of scenes: the primary is not handed back to a file
 		// that is still in quarantine, where prune will one day delete it.
 		gr.Notes = append(gr.Notes,
-			"the scene's primary file was left as apply set it, because a file could not be restored — run the undo again once that is fixed")
+			"the scene's primary file was left as apply set it, because a file or its subtitles could not be restored — run the undo again once that is fixed")
 		return gr
 	}
 
@@ -1123,7 +1219,7 @@ func (u *undoer) multifileGroup(ctx context.Context, g ledger.Group) (gr Multifi
 // movedFileBack reverses one multifile file's quarantine move: no tag to
 // remove — multifile never tags — just the file and its sidecars back to
 // where the move mutation recorded them.
-func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File, moves []ledger.Mutation) UndoMovedFile {
+func (u *undoer) movedFileBack(ctx context.Context, g ledger.Group, sceneID string, f stash.File, moves []ledger.Mutation) UndoMovedFile {
 	mv := UndoMovedFile{FileID: f.ID}
 
 	// As for a loser scene (loser): where the file goes is the earliest origin
@@ -1137,14 +1233,14 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 		return mv
 	case f.Path == target:
 		mv.Notes = append(mv.Notes, fmt.Sprintf("file already sits at %s, where it came from — not moved", target))
-		mv.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, f.Path, f.Path, moves, nil, &mv.Notes))
+		u.fetchSubtitles(ctx, g, moves[len(moves)-1].To, f.Path, &mv.Sidecars, &mv.Errs, &mv.Notes)
 		return mv
 	case u.neverMoved(f.Path, moves):
 		mv.Notes = append(mv.Notes, fmt.Sprintf("the move apply logged failed and the file is not in quarantine (%s) — not moved", f.Path))
 		return mv
 	case u.renamedOutside(f.Path, target):
 		mv.Notes = append(mv.Notes, renamedOutsideNote(f.Path, target, u.opts.QuarantineDir))
-		mv.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, f.Path, f.Path, moves, nil, &mv.Notes))
+		u.fetchSubtitles(ctx, g, moves[len(moves)-1].To, f.Path, &mv.Sidecars, &mv.Errs, &mv.Notes)
 		return mv
 	}
 	if why := u.cannotReturn(ctx, f.Path, target); why != "" {
@@ -1170,11 +1266,9 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 		mv.Errs = append(mv.Errs, fmt.Sprintf("left in quarantine: %v", planErr))
 		return mv
 	}
-	planned = append(planned, u.strayedSidecars(ctx, f.Path, target, moves, planned, &mv.Notes)...)
+	strayed, strayErr := u.strayedSidecars(ctx, moves[len(moves)-1].To, f.Path, target, planned)
+	planned = append(planned, strayed...)
 	u.noteAlreadyHome(ctx, target, &mv.Notes)
-	if planErr != nil {
-		mv.Notes = append(mv.Notes, fmt.Sprintf("could not inspect sidecars: %v", planErr))
-	}
 	if u.opts.Sidecars == nil {
 		mv.Notes = append(mv.Notes, "sidecars: no library access configured, so subtitles beside this file stay where they are")
 	}
@@ -1190,7 +1284,7 @@ func (u *undoer) movedFileBack(ctx context.Context, sceneID string, f stash.File
 	}
 	mv.MovedBack = true
 
-	mv.Sidecars = u.resolveSidecars(ctx, planned)
+	u.settleSubtitles(ctx, g, planned, errors.Join(planErr, strayErr), &mv.Sidecars, &mv.Errs, &mv.Notes)
 	return mv
 }
 
@@ -1527,6 +1621,23 @@ func (u *undoer) goneLoser(ctx context.Context, g ledger.Group, sceneID string, 
 	// Its file kept under another scene: nothing to bring back, and the
 	// group can be released.
 	for _, f := range mine {
+		if back, ok := u.returned(g, f.FileID); ok {
+			scenes, _, err := u.client.FindScenes(ctx, stash.SceneFilter{PathContains: back.To}, 1, 50)
+			if err != nil {
+				lr.Errs = append(lr.Errs, err.Error())
+				return
+			}
+			for _, sc := range scenes {
+				for _, sf := range sc.Files {
+					if sf.ID == f.FileID {
+						lr.FileID = sf.ID
+						lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged away; an earlier undo already brought its file back to %s, on scene %s", sf.Path, sc.ID))
+						u.fetchSubtitles(ctx, g, back.From, sf.Path, &lr.Sidecars, &lr.Errs, &lr.Notes)
+						return
+					}
+				}
+			}
+		}
 		if other, path, err := u.l.FileLivesOn(ctx, f.FileID, sceneID); err == nil && other != "" {
 			if insideDir(path, u.opts.QuarantineDir) {
 				u.leftoverBack(ctx, g, f.FileID, path, lr)
@@ -1589,6 +1700,13 @@ func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path 
 		lr.Errs = append(lr.Errs, fmt.Sprintf("file %s stays inside %s: %s", fileID, u.opts.QuarantineDir, why))
 		return
 	}
+	planned, planErr := u.opts.Sidecars.Plan(ctx, path, origin)
+	if u.watch.Observe(planErr) {
+		lr.Errs = append(lr.Errs, fmt.Sprintf("file %s stays inside %s: %v", fileID, u.opts.QuarantineDir, planErr))
+		return
+	}
+	strayed, strayErr := u.strayedSidecars(ctx, moves[len(moves)-1].To, path, origin, planned)
+	planned = append(planned, strayed...)
 	if err := u.do(ctx, ledger.Mutation{
 		Kind: "undo:move", Target: "file " + fileID, From: path, To: origin, Note: "moveFiles",
 	}, func(ctx context.Context) error {
@@ -1600,4 +1718,5 @@ func (u *undoer) leftoverBack(ctx context.Context, g ledger.Group, fileID, path 
 	lr.MovedBack = true
 	lr.FileID, lr.From, lr.To = fileID, path, origin
 	lr.Notes = append(lr.Notes, fmt.Sprintf("scene was merged away; its file left quarantine for %s and stays on the scene now holding it", origin))
+	u.settleSubtitles(ctx, g, planned, errors.Join(planErr, strayErr), &lr.Sidecars, &lr.Errs, &lr.Notes)
 }
