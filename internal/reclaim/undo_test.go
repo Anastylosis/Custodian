@@ -287,6 +287,7 @@ func TestChangesJSONContentForOneApply(t *testing.T) {
 
 func TestUndoRefusesWhenAnotherFileOccupiesTheOriginalPath(t *testing.T) {
 	f, c, l, _ := appliedGroup(t)
+	before := f.writes()
 
 	// Something else now sits where the loser used to be.
 	f.mu.Lock()
@@ -302,8 +303,8 @@ func TestUndoRefusesWhenAnotherFileOccupiesTheOriginalPath(t *testing.T) {
 		t.Fatalf("Losers = %+v", gr.Losers)
 	}
 	lr := gr.Losers[0]
-	if !lr.Untagged {
-		t.Error("the tag should still come off even when the move is refused")
+	if lr.Untagged {
+		t.Error("Untagged = true, want the refusal before the tag comes off")
 	}
 	if lr.MovedBack {
 		t.Error("MovedBack = true, want the move refused")
@@ -315,6 +316,22 @@ func TestUndoRefusesWhenAnotherFileOccupiesTheOriginalPath(t *testing.T) {
 	loser, _ := f.scene("11")
 	if loser.Files[0].Path != "/data/_quarantine/worse.mp4" {
 		t.Errorf("loser path = %q, want it left in quarantine", loser.Files[0].Path)
+	}
+	if !hasTagID(loser.Tags, "tag-1") {
+		t.Errorf("loser tags = %+v, want it still tagged", loser.Tags)
+	}
+	if after := f.writes()[len(before):]; len(after) != 0 {
+		t.Errorf("a refused undo wrote %v", after)
+	}
+	assertVerdict(t, l, sig1, ledger.VerdictQuarantined)
+
+	// Once the place is free, the same undo goes through.
+	f.mu.Lock()
+	delete(f.scenes, "99")
+	f.mu.Unlock()
+	rep, err = Undo(t.Context(), c, l, UndoOptions{Signature: sig1, Commit: true})
+	if err != nil || !rep.Groups[0].Done {
+		t.Fatalf("second Undo: %v\n%s", err, rep.String())
 	}
 }
 

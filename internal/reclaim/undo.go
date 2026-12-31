@@ -751,6 +751,10 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 			lr.Errs = append(lr.Errs, "left in quarantine, still tagged: "+why)
 			return lr
 		}
+		if err := u.checkFree(ctx, target, sceneID); err != nil {
+			lr.Errs = append(lr.Errs, fmt.Sprintf("left in quarantine, still tagged: %v", err))
+			return lr
+		}
 		lr.From, lr.To = pf.Path, target
 		if last := moves[len(moves)-1]; pf.Path != last.To {
 			lr.Notes = append(lr.Notes, fmt.Sprintf(
@@ -787,11 +791,6 @@ func (u *undoer) loser(ctx context.Context, g ledger.Group, sceneID string, runs
 		lr.Sidecars = u.resolveSidecars(ctx, u.strayedSidecars(ctx, pf.Path, pf.Path, moves, nil, &lr.Notes))
 	}
 	if !move {
-		return lr
-	}
-
-	if err := u.checkFree(ctx, target, sceneID); err != nil {
-		lr.Errs = append(lr.Errs, err.Error())
 		return lr
 	}
 

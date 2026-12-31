@@ -900,8 +900,8 @@ apply invocation quarantined — by reading what it wrote to the mutation log.
    Custom fields are taken one by one: those the union added come off, the
    keeper's own stay.
 
-A loser whose tag will not come off is left in quarantine, exactly as `apply`
-left it, rather than moved home still marked for deletion. While any loser of
+A loser whose original path is taken, or whose tag will not come off, is left
+in quarantine, still tagged, exactly as `apply` left it. While any loser of
 a group could not be restored the keeper keeps what the union gave it and the
 group stays `quarantined`; fix the cause and run the same `undo` again.
 
