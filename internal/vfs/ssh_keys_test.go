@@ -9,10 +9,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/Anastylosis/shared/sshconn"
 )
 
 // runAgent serves an ssh-agent that holds keys, and names it in the environment.
@@ -62,7 +65,7 @@ func newKey(t *testing.T) (ed25519.PrivateKey, ssh.PublicKey) {
 
 // login connects with cfg's credentials to a server that takes only want, and
 // says how many keys it was offered.
-func login(t *testing.T, home string, want ssh.PublicKey, cfg SSHConfig) (offered int, err error) {
+func login(t *testing.T, home string, want ssh.PublicKey, cfg sshconn.Config) (offered int, err error) {
 	t.Helper()
 	host := ed25519HostKey(t)
 	srv := newTestSSHServerWith(t, func(c *ssh.ServerConfig) {
@@ -98,7 +101,7 @@ func TestNewSSH_TriesTheKeysOfEverySource(t *testing.T) {
 	t.Run("an empty agent, then a default key", func(t *testing.T) {
 		home, dir := setup(t)
 		runAgent(t)
-		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), SSHConfig{}); err != nil {
+		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), sshconn.Config{}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -106,7 +109,7 @@ func TestNewSSH_TriesTheKeysOfEverySource(t *testing.T) {
 		home, dir := setup(t)
 		other, _ := newKey(t)
 		runAgent(t, other)
-		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), SSHConfig{}); err != nil {
+		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), sshconn.Config{}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -114,20 +117,20 @@ func TestNewSSH_TriesTheKeysOfEverySource(t *testing.T) {
 		home, dir := setup(t)
 		k, pub := newKey(t)
 		runAgent(t, k)
-		if _, err := login(t, home, pub, SSHConfig{KeyFile: genKey(t, dir, "nas", "")}); err != nil {
+		if _, err := login(t, home, pub, sshconn.Config{KeyFile: genKey(t, dir, "nas", "")}); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("the second default key", func(t *testing.T) {
 		home, dir := setup(t)
 		genKey(t, dir, "id_ed25519", "")
-		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_rsa", "")), SSHConfig{}); err != nil {
+		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_rsa", "")), sshconn.Config{}); err != nil {
 			t.Error(err)
 		}
 	})
 	t.Run("a passphrase does not rule out a key without one", func(t *testing.T) {
 		home, dir := setup(t)
-		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), SSHConfig{Passphrase: "hunter2"}); err != nil {
+		if _, err := login(t, home, pubKey(t, genKey(t, dir, "id_ed25519", "")), sshconn.Config{Passphrase: "hunter2"}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -136,7 +139,7 @@ func TestNewSSH_TriesTheKeysOfEverySource(t *testing.T) {
 		k, _ := newKey(t)
 		runAgent(t, k)
 		genKey(t, dir, "id_ed25519", "")
-		if n, err := login(t, home, nil, SSHConfig{Password: "pw"}); err != nil || n != 2 {
+		if n, err := login(t, home, nil, sshconn.Config{Password: "pw"}); err != nil || n != 2 {
 			t.Errorf("%d keys offered, %v", n, err)
 		}
 	})
@@ -151,20 +154,44 @@ func TestNewSSH_TriesTheKeysOfEverySource(t *testing.T) {
 			t.Fatal(err)
 		}
 		runAgent(t, *raw.(*ed25519.PrivateKey))
-		if n, err := login(t, home, nil, SSHConfig{}); err == nil || n != 1 {
+		if n, err := login(t, home, nil, sshconn.Config{}); err == nil || n != 1 {
 			t.Errorf("%d keys offered, %v", n, err)
 		}
 	})
 }
 
-// An agent that hangs up is passed over, and named when nothing else is left.
-func TestAuthMethods_BrokenAgent(t *testing.T) {
-	sshTestEnv(t)
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "gone"))
-	if _, _, err := authMethods(SSHConfig{}); err == nil || !bytes.Contains([]byte(err.Error()), []byte("ssh-agent: ")) {
-		t.Errorf("%v", err)
+// What a failed login says names the settings that would help.
+func TestNewSSH_SaysWhatToSet(t *testing.T) {
+	home := sshTestEnv(t)
+	host := ed25519HostKey(t)
+	srv := newTestSSHServer(t, host)
+	known, empty := filepath.Join(home, "known_hosts"), filepath.Join(home, "empty")
+	writeKnownHosts(t, known, srv.knownHostsAddr(), host.PublicKey())
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if m, _, err := authMethods(SSHConfig{Password: "pw"}); err != nil || len(m) != 2 {
-		t.Errorf("%d methods, %v", len(m), err)
+	locked := genKey(t, home, "locked", "secret")
+	for name, tc := range map[string]struct {
+		change func(*sshconn.Config)
+		want   string
+	}{
+		"nothing to log in with": {func(c *sshconn.Config) { c.Password = "" }, "set sidecars.ssh.key_file or password_env"},
+		"no such key":            {func(c *sshconn.Config) { c.KeyFile = filepath.Join(home, "typo") }, "sidecars.ssh.key_file: "},
+		"a key with a passphrase": {func(c *sshconn.Config) {
+			c.Password, c.KeyFile = "", locked
+		}, "set sidecars.ssh.passphrase_env"},
+		"no known_hosts": {func(c *sshconn.Config) { c.KnownHostsFile = filepath.Join(home, "none") }, "sidecars.ssh.accept_new_host_key"},
+		"a new host":     {func(c *sshconn.Config) { c.KnownHostsFile = empty }, "sidecars.ssh.accept_new_host_key"},
+	} {
+		cfg := srv.config(known)
+		tc.change(&cfg)
+		if _, err := NewSSH(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A changed key is not something to accept.
+	writeKnownHosts(t, empty, srv.knownHostsAddr(), ed25519HostKey(t).PublicKey())
+	if _, err := NewSSH(context.Background(), srv.config(empty)); err == nil || strings.Contains(err.Error(), "accept_new_host_key") {
+		t.Errorf("a changed key: %v", err)
 	}
 }

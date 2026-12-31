@@ -16,6 +16,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
+	"github.com/Anastylosis/shared/sshconn"
 )
 
 // countDials swaps the SSH dialer for one that counts its calls and hands back
@@ -25,7 +26,7 @@ func countDials(t *testing.T, fs vfs.FS, dialErr error) *int {
 	t.Helper()
 	var n int
 	prev := dialSSH
-	dialSSH = func(context.Context, vfs.SSHConfig) (vfs.FS, error) {
+	dialSSH = func(context.Context, sshconn.Config) (vfs.FS, error) {
 		n++
 		if dialErr != nil {
 			return nil, dialErr
@@ -237,10 +238,10 @@ func TestOpenFSHandsTheSSHSettingsToTheDialerAndClosesIt(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("CUSTODIAN_TEST_SSH_PASSWORD", "hunter2")
 
-	var got vfs.SSHConfig
+	var got sshconn.Config
 	var closed int
 	prev := dialSSH
-	dialSSH = func(_ context.Context, c vfs.SSHConfig) (vfs.FS, error) {
+	dialSSH = func(_ context.Context, c sshconn.Config) (vfs.FS, error) {
 		got = c
 		return closeCounter{FS: vfs.NewMem(), n: &closed}, nil
 	}
@@ -268,7 +269,7 @@ func TestOpenFSHandsTheSSHSettingsToTheDialerAndClosesIt(t *testing.T) {
 	if err := Connect(ctx, fs); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	want := vfs.SSHConfig{
+	want := sshconn.Config{
 		Host: "nas.invalid", Port: 22, User: "me", KeyFile: "/keys/id",
 		Password: "hunter2", KnownHostsFile: "/keys/known_hosts", AcceptNewHostKey: true,
 	}

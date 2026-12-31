@@ -20,11 +20,12 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/Anastylosis/shared/sshconn"
 )
 
 // testSSHServer is an in-process SSH server on a loopback socket, serving the
-// in-memory SFTP handler. Unlike newSFTPTestClient's pipe it goes through
-// NewSSH itself — the TCP dial, the handshake and host key verification —
+// in-memory SFTP handler. Clients go through NewSSH itself — the TCP dial, the handshake and host key verification —
 // which is where these tests' subjects live.
 type testSSHServer struct {
 	host string
@@ -35,6 +36,8 @@ type testSSHServer struct {
 	// mute makes the server swallow keepalives without replying, the way a
 	// connection that is still open but no longer going anywhere behaves.
 	mute atomic.Bool
+	// conn is the last connection taken.
+	conn atomic.Pointer[ssh.ServerConn]
 }
 
 func ed25519HostKey(t *testing.T) ssh.Signer {
@@ -110,6 +113,7 @@ func (s *testSSHServer) serve(raw net.Conn, cfg *ssh.ServerConfig) {
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	s.conn.Store(conn)
 
 	go func() {
 		for req := range reqs {
@@ -165,8 +169,8 @@ func sshTestEnv(t *testing.T) string {
 	return home
 }
 
-func (s *testSSHServer) config(knownHosts string) SSHConfig {
-	return SSHConfig{
+func (s *testSSHServer) config(knownHosts string) sshconn.Config {
+	return sshconn.Config{
 		Host: s.host, Port: s.port, User: "me", Password: "pw",
 		KnownHostsFile: knownHosts, Timeout: 5 * time.Second,
 	}
@@ -278,62 +282,6 @@ func TestNewSSH_UnknownHostStillFollowsAcceptNew(t *testing.T) {
 	_ = fs.Close()
 }
 
-func TestHostKeyAlgorithmsFor(t *testing.T) {
-	ed, ec := ed25519HostKey(t).PublicKey(), ecdsaHostKey(t).PublicKey()
-	addr := "nas.example:22"
-	remote := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 22}
-
-	for _, tc := range []struct {
-		name  string
-		lines []string
-		want  []string
-	}{
-		{"unknown host", nil, nil},
-		{"ed25519 only", []string{knownhosts.Line([]string{"nas.example"}, ed)}, []string{ssh.KeyAlgoED25519}},
-		{"two types, in the file's order", []string{
-			knownhosts.Line([]string{"nas.example"}, ec), knownhosts.Line([]string{"nas.example"}, ed),
-		}, []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519}},
-		{"another host's line is not this host's", []string{knownhosts.Line([]string{"other.example"}, ed)}, nil},
-		{"a certificate authority leaves the default alone", []string{
-			"@cert-authority nas.example " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ed))),
-		}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			kh := filepath.Join(t.TempDir(), "known_hosts")
-			if err := os.WriteFile(kh, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			verify, err := knownhosts.New(kh)
-			if err != nil {
-				t.Fatalf("knownhosts.New: %v", err)
-			}
-			got := hostKeyAlgorithmsFor(verify, addr, remote)
-			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-				t.Errorf("hostKeyAlgorithmsFor = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// An ssh-rsa line in known_hosts names the key, not the signature: the server
-// may sign with either SHA-2 variant, and both must be offered before the
-// SHA-1 original.
-func TestAlgorithmsForKeyType(t *testing.T) {
-	for _, tc := range []struct {
-		keyType string
-		want    []string
-	}{
-		{ssh.KeyAlgoRSA, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}},
-		{ssh.KeyAlgoED25519, []string{ssh.KeyAlgoED25519}},
-		{ssh.KeyAlgoECDSA384, []string{ssh.KeyAlgoECDSA384}},
-		{"no-such-algorithm", nil},
-	} {
-		if got := algorithmsForKeyType(tc.keyType); strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("algorithmsForKeyType(%q) = %v, want %v", tc.keyType, got, tc.want)
-		}
-	}
-}
-
 // ClientConfig.Timeout only covers ssh.Dial's TCP connect. A server that
 // accepts and then says nothing used to hold NewSSH forever.
 func TestNewSSH_AHandshakeThatNeverAnswersTimesOut(t *testing.T) {
@@ -359,7 +307,7 @@ func TestNewSSH_AHandshakeThatNeverAnswersTimesOut(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		fs, err := NewSSH(context.Background(), SSHConfig{
+		fs, err := NewSSH(context.Background(), sshconn.Config{
 			Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "me", Password: "pw",
 			KnownHostsFile: kh, Timeout: 200 * time.Millisecond,
 		})
@@ -404,7 +352,7 @@ func TestNewSSH_ACancelledContextEndsTheHandshake(t *testing.T) {
 	time.AfterFunc(100*time.Millisecond, cancel)
 	done := make(chan error, 1)
 	go func() {
-		fs, err := NewSSH(ctx, SSHConfig{
+		fs, err := NewSSH(ctx, sshconn.Config{
 			Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "me", Password: "pw",
 			KnownHostsFile: kh, Timeout: time.Minute,
 		})
@@ -466,14 +414,10 @@ func TestSSH_KeepaliveIsSentAndStopsOnClose(t *testing.T) {
 	if err := fs.Close(); err != nil {
 		t.Logf("Close: %v", err)
 	}
-	select {
-	case <-fs.keepaliveDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the keepalive goroutine outlived Close")
-	}
-	// Closing is not the backend failing.
-	if fs.downErr != nil {
-		t.Errorf("Close marked the backend down: %v", fs.downErr)
+	n := srv.keepalives.Load()
+	time.Sleep(5 * cfg.KeepAlive)
+	if got := srv.keepalives.Load(); got > n+1 { // one may have been on its way
+		t.Errorf("%d keepalives after Close", got-n)
 	}
 }
 
@@ -500,9 +444,7 @@ func TestSSH_AnUnansweredKeepaliveTakesTheBackendDown(t *testing.T) {
 
 	srv.mute.Store(true)
 	waitFor(t, "the backend to be marked down", func() bool {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
-		return fs.downErr != nil
+		return errors.Is(fs.ready(context.Background()), ErrBackendDown)
 	})
 	_, err = fs.ReadDir(context.Background(), "/")
 	if !errors.Is(err, ErrBackendDown) || !strings.Contains(err.Error(), "keepalive") {

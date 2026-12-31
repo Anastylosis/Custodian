@@ -2050,7 +2050,8 @@ NAS's own path against a rooted login points at nothing, and `custodian
 doctor` fails every path with "video not visible".
 
 Authentication order: explicit key, ssh-agent, then (without an explicit key)
-`~/.ssh/id_ed25519` / `id_rsa` / `id_ecdsa`, then password. Host keys are verified against
+`~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa`, then password. A key with a
+passphrase works through ssh-agent, or with `passphrase_env`. Host keys are verified against
 `~/.ssh/known_hosts`. `accept_new_host_key` trusts an *unknown* host on first
 contact; a **changed** key on an already-known host is always rejected.
 
@@ -2062,8 +2063,8 @@ so a host you have connected to with `ssh` verifies against that same line.
 `knownhosts: key mismatch`, because a different, never-recorded key was the
 one being compared.)
 
-The connection has a deadline end to end — dial, handshake and opening SFTP
-share the 15 s connect timeout, so a host that accepts the connection and then
+Connecting has a deadline at every step — dial, login and opening SFTP get
+15 s each, so a host that accepts the connection and then
 says nothing fails instead of hanging. Once open, the session is probed every
 30 s with the same keepalive `ssh` uses; if a probe goes unanswered the
 backend is marked down and the run stops before the next video

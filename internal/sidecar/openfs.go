@@ -14,6 +14,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/server"
 	"github.com/Anastylosis/Custodian/internal/stashfs"
 	"github.com/Anastylosis/Custodian/internal/vfs"
+	"github.com/Anastylosis/shared/sshconn"
 )
 
 // ErrAccessOff is returned by OpenFS when sidecars.access says custodian must
@@ -56,7 +57,7 @@ type backend struct {
 
 // dialSSH opens the SFTP backend. It is a variable so tests can prove a run
 // never dialled, which no assertion on a real connection attempt could.
-var dialSSH = func(ctx context.Context, c vfs.SSHConfig) (vfs.FS, error) {
+var dialSSH = func(ctx context.Context, c sshconn.Config) (vfs.FS, error) {
 	conn, err := vfs.NewSSH(ctx, c)
 	if err != nil {
 		// Not "return conn, err": a nil *vfs.SSH in a vfs.FS is not nil.
@@ -229,7 +230,7 @@ func sshBackend(sc config.SidecarSSHConfig) (backend, error) {
 		// same whether or not the run got as far as dialling.
 		label: fmt.Sprintf("ssh://%s@%s", sc.User, net.JoinHostPort(sc.Host, fmt.Sprint(port))),
 		open: func(ctx context.Context) (vfs.FS, error) {
-			return dialSSH(ctx, vfs.SSHConfig{
+			return dialSSH(ctx, sshconn.Config{
 				Host:             sc.Host,
 				Port:             sc.Port,
 				User:             sc.User,

@@ -204,7 +204,7 @@ sidecars:
     user: ""
 
     # Private key path. Leave empty to use ssh-agent, then the usual
-    # ~/.ssh/id_ed25519, id_rsa, id_ecdsa.
+    # ~/.ssh/id_ed25519, id_ecdsa, id_rsa.
     key_file: ""
 
     # Secrets are read from the environment, never stored in this file —

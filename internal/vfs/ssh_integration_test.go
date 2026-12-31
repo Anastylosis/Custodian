@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/Anastylosis/shared/sshconn"
 )
 
 // Integration tests here talk to a real SSH/SFTP host and only run when
@@ -37,7 +39,7 @@ func integrationSSH(t *testing.T) (*SSH, string) {
 			port = n
 		}
 	}
-	fs, err := NewSSH(context.Background(), SSHConfig{
+	fs, err := NewSSH(context.Background(), sshconn.Config{
 		Host:             host,
 		Port:             port,
 		User:             os.Getenv("SJ_INT_SSH_USER"),

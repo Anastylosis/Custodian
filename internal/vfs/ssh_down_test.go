@@ -3,33 +3,47 @@ package vfs
 import (
 	"context"
 	"errors"
-	"io"
-	"net"
+	"path/filepath"
 	"testing"
-
-	"github.com/pkg/sftp"
 )
 
-// newKillableSSH is newTestSSH with a handle on the server's end of the pipe,
-// so a test can drop the connection mid-run the way a NAS going to sleep or a
-// Wi-Fi roam does.
+// newKillableSSH is newTestSSH with a way to drop the connection mid-run, the
+// way a NAS going to sleep or a Wi-Fi roam does.
 func newKillableSSH(t *testing.T) (*SSH, func()) {
 	t.Helper()
-	serverConn, clientConn := net.Pipe()
-	server := sftp.NewRequestServer(serverConn, sftp.InMemHandler())
-	go func() { _ = server.Serve() }()
-
-	client, err := sftp.NewClientPipe(clientConn, clientConn)
+	home := sshTestEnv(t)
+	key := ed25519HostKey(t)
+	srv := newTestSSHServer(t, key)
+	kh := filepath.Join(home, "known_hosts")
+	writeKnownHosts(t, kh, srv.knownHostsAddr(), key.PublicKey())
+	s, err := NewSSH(context.Background(), srv.config(kh))
 	if err != nil {
-		t.Fatalf("NewClientPipe: %v", err)
+		t.Fatalf("NewSSH: %v", err)
 	}
-	t.Cleanup(func() { _ = client.Close() })
-	t.Cleanup(func() { _ = server.Close() })
-	return &SSH{client: client, label: "ssh://test@example.com"}, func() {
-		_ = serverConn.Close()
+	t.Cleanup(func() { _ = s.Close() })
+	return s, func() {
+		_ = srv.conn.Load().Close()
 		// Wait for the client to notice, so the test does not race its
 		// receive loop.
-		_ = client.Wait()
+		_ = s.client.Wait()
+	}
+}
+
+// A folder that cannot be made because a file is in the way says nothing about
+// the connection.
+func TestSSH_AFileInTheWayIsNotErrBackendDown(t *testing.T) {
+	ctx := context.Background()
+	s := newTestSSH(t)
+	w, err := s.Create(ctx, "/lib/clip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if err := s.MkdirAll(ctx, "/lib/clip"); err == nil || errors.Is(err, ErrBackendDown) {
+		t.Errorf("MkdirAll over a file = %v, want an ordinary error", err)
+	}
+	if _, err := s.ReadDir(ctx, "/lib"); err != nil {
+		t.Errorf("the backend should still be up: %v", err)
 	}
 }
 
@@ -87,31 +101,5 @@ func TestSSH_APerFileFailureIsNotErrBackendDown(t *testing.T) {
 	}
 	if _, err := s.ReadDir(ctx, "/lib"); err != nil {
 		t.Fatalf("the backend should still be up: %v", err)
-	}
-}
-
-func TestIsConnectionError(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil", nil, false},
-		{"connection lost", sftp.ErrSSHFxConnectionLost, true},
-		{"no connection", sftp.ErrSSHFxNoConnection, true},
-		{"status: connection lost", &sftp.StatusError{Code: 7}, true},
-		{"EOF", io.EOF, true},
-		{"unexpected EOF", io.ErrUnexpectedEOF, true},
-		{"closed pipe", io.ErrClosedPipe, true},
-		{"closed network connection", net.ErrClosed, true},
-		{"network error", &net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, true},
-		{"permission denied", sftp.ErrSSHFxPermissionDenied, false},
-		{"no such file", sftp.ErrSSHFxNoSuchFile, false},
-		{"status: failure", &sftp.StatusError{Code: 4}, false},
-		{"anything else", errors.New("boom"), false},
-	} {
-		if got := isConnectionError(tc.err); got != tc.want {
-			t.Errorf("isConnectionError(%s) = %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }
