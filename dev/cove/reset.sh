@@ -128,6 +128,7 @@ if [ "$FIXTURE" = commands ]; then
 	# Cove reaches the helpers through its network's gateway on the host.
 	GW=$(docker network inspect custodian-ci-cove_default -f '{{(index .IPAM.Config 0).Gateway}}')
 	printf '[]\n' >_run/fakebox.json
+	rm -f _run/fakebox.json.submitted
 	(timeout 3600 python3 -I fakebox.py "$GW" "$BOX_PORT" "$PWD/_run/fakebox.json" >_run/fakebox.out 2>&1 &
 		echo $! >_run/fakebox.pid)
 	(timeout 3600 python3 -I -m http.server "$SITE_PORT" --bind "$GW" --directory "$PWD/site" >_run/site.out 2>&1 &

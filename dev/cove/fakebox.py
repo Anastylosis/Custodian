@@ -1,5 +1,6 @@
 # Fake stash-box GraphQL: findScene(id) and findScenesBySceneFingerprints,
 # answered from the JSON list of entries in a file that is re-read per request.
+# submitFingerprint adds a line to DB_FILE.submitted.
 # Usage: python3 -I fakebox.py BIND_ADDR PORT DB_FILE
 import http.server
 import json
@@ -11,7 +12,9 @@ DB = sys.argv[3]
 def scene(s):
     return {"id": s["id"], "title": s.get("title"), "code": None, "details": None, "director": None,
             "duration": s.get("duration"), "date": s.get("date"), "production_date": None, "urls": [],
-            "images": [], "studio": None, "tags": [], "performers": [],
+            "images": [], "studio": None, "tags": [],
+            "performers": [{"performer": {"id": n, "name": n, "disambiguation": None, "aliases": [], "gender": "FEMALE", "urls": [],
+                                          "images": [], "birth_date": None, "merged_ids": []}} for n in s.get("performers", [])],
             "fingerprints": s.get("fingerprints", [])}
 
 
@@ -44,6 +47,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 res.append([scene(x) for x in db if any((f["algorithm"].upper(), f["hash"].lower()) in hs
                                                         for f in x.get("fingerprints", []))])
             out = {"data": {"findVideosByVideoFingerprints": res}}
+        elif "submitFingerprint(input" in text:
+            with open(DB + ".submitted", "a") as f:
+                f.write(json.dumps(var["input"]) + "\n")
+            out = {"data": {"submitFingerprint": True}}
         else:
             out = {"errors": [{"message": "fake: unsupported"}]}
         data = json.dumps(out).encode()

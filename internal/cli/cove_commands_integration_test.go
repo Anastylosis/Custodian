@@ -255,4 +255,97 @@ func TestIntegrationCoveCommands(t *testing.T) {
 	if !strings.Contains(out, "0 file(s) with none") {
 		t.Errorf("phash gap after generating:\n%s", out)
 	}
+
+	// audit: alpha against its entry, and a file cut off on disk. Nothing is
+	// said about what agrees.
+	setBox([]map[string]any{
+		{"id": "aaaaaaaa-0000-0000-0000-000000000001", "title": "Alpha", "duration": 20, "performers": []string{"Ada Example"}},
+		{"id": "cccccccc-0000-0000-0000-000000000003", "title": "Charlie", "duration": 1100},
+	})
+	charlieFile := filepath.Join(media, "m", "charlie.mp4")
+	whole, err := os.ReadFile(charlieFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(charlieFile, whole[:len(whole)-len(whole)/4], 0o666); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath = writeCfg("  access: local\n  path_map:\n    - stash: /media\n      local: " + media + "\n")
+	run("sync")
+	audited := func(args ...string) map[string]string {
+		t.Helper()
+		var rep struct {
+			Findings []struct{ Check, ID, Here, There string }
+		}
+		out := run(append([]string{"audit", "--json"}, args...)...)
+		if err := json.NewDecoder(strings.NewReader(out[strings.Index(out, "{"):])).Decode(&rep); err != nil {
+			t.Fatalf("audit --json: %v\n%s", err, out)
+		}
+		got := map[string]string{}
+		for _, f := range rep.Findings {
+			got[f.Check+" "+f.ID] = f.Here + " | " + f.There
+		}
+		return got
+	}
+	got := audited("--lookup", "--endpoint", box, "--files")
+	for check, want := range map[string]string{
+		fmt.Sprintf("performer-missing %d", alpha): "nobody | Ada Example", fmt.Sprintf("length %d", charlie): "0:10 | 18:20",
+	} {
+		if got[check] != want {
+			t.Errorf("audit: %s is %q, want %q, in %v", check, got[check], want, got)
+		}
+	}
+	if got[fmt.Sprintf("damaged %d", charlie)] == "" || got[fmt.Sprintf("damaged %d", alpha)] != "" || got[fmt.Sprintf("length %d", alpha)] != "" {
+		t.Errorf("audit: %v", got)
+	}
+	run("audit", "ok", strconv.Itoa(charlie), "length")
+	if got := audited(); got[fmt.Sprintf("length %d", charlie)] != "" || got[fmt.Sprintf("damaged %d", charlie)] == "" {
+		t.Errorf("audit after ok: %v", got)
+	}
+	if err := os.WriteFile(charlieFile, whole, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	// prune --submit-fingerprints: the stash-box hears of the copy of alpha
+	// before it is deleted.
+	run("scan", "--generators", "stash_id")
+	run("plan")
+	run("apply", "--commit", "--yes", "--no-mistag")
+	out = run("prune", "--age", "0", "--submit-fingerprints")
+	if !strings.Contains(out, "would submit to "+box) {
+		t.Errorf("prune dry run does not say what it submits:\n%s", out)
+	}
+	if _, err := os.Stat(boxDB + ".submitted"); err == nil {
+		t.Error("a dry run submitted fingerprints")
+	}
+	files := map[string][]string{}
+	for _, id := range []int{alpha, ids["alpha-low.mp4"]} {
+		v, err := c.GetVideo(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"oshash", "md5", "phash"} {
+			if fp := v.PrimaryFile().Fingerprint(kind); fp != "" {
+				files[v.PrimaryFile().Path] = append(files[v.PrimaryFile().Path], strings.ToLower(fp))
+			}
+		}
+	}
+	out = run("prune", "--age", "0", "--submit-fingerprints", "--commit", "--yes")
+	sent, err := os.ReadFile(boxDB + ".submitted")
+	if err != nil {
+		t.Fatalf("nothing was submitted: %v\n%s", err, out)
+	}
+	if len(files) != 2 {
+		t.Errorf("fingerprints before the prune: %v", files)
+	}
+	for p, fps := range files {
+		for _, fp := range fps {
+			if !strings.Contains(strings.ToLower(string(sent)), fp) {
+				t.Errorf("%s: %s was not submitted:\n%s", p, fp, sent)
+			}
+		}
+	}
+	if strings.Contains(string(sent), "cccccccc") || !strings.Contains(out, "fingerprints: submitted to "+box) {
+		t.Errorf("submitted:\n%s\n%s", sent, out)
+	}
 }
