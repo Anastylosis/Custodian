@@ -509,8 +509,16 @@ func (r *run) same(p ledger.AuditPerson, q ledger.EntryPerson, endpoint string) 
 	}
 	names := []string{fold(p.Name)}
 	if known := r.people[p.ID]; known != nil {
-		if q.ID != "" && slices.Contains(known.StashIDs, ledger.StashIDRef{Endpoint: endpoint, StashID: q.ID}) {
-			return true
+		linked := false
+		for _, l := range known.StashIDs {
+			if l.Endpoint == endpoint && l.StashID == q.ID {
+				return true
+			}
+			linked = linked || l.Endpoint == endpoint
+		}
+		// Somebody else on that stash-box: an alias they share says nothing.
+		if linked && q.ID != "" {
+			return fold(p.Name) == fold(q.Name)
 		}
 		names = append(names, known.names...)
 	}

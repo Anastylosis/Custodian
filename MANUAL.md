@@ -1524,7 +1524,8 @@ custodian audit --json                   # every finding
 | `same-person` | two performers with one stash-box link, or one's name is the other's alias |
 | `bare` | no title, performers, studio or link |
 
-Performers are compared by stash-box id first, then by name and aliases. `name-says`
+Performers are compared by stash-box id first, then by name and aliases. An alias in
+common doesn't count when the stash-box has the two as different people. `name-says`
 looks only at names of two words or more, and only at videos without a stash-box
 answer. Copies that wait in quarantine are left out.
 

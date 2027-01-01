@@ -56,7 +56,14 @@ func TestAgainstTheEntry(t *testing.T) {
 			e.Performers[0] = ledger.EntryPerson{Name: "Other Name", LocalID: "1"}
 		}, "", ""},
 		"found by alias": {func(_ *scene, e *entry, _ *World) {
-			e.Performers[0] = ledger.EntryPerson{ID: "other", Name: "ÁDA  e."}
+			e.Performers[0] = ledger.EntryPerson{Name: "ÁDA  e."}
+		}, "", ""},
+		"another one, by our alias": {func(s *scene, e *entry, _ *World) {
+			e.Performers[0] = ledger.EntryPerson{ID: "other", Name: "Ada E"}
+			s.Performers = append(s.Performers, ledger.AuditPerson{ID: "4", Name: "Ada E"})
+		}, "performer-extra: Ada Example | Ada E, Carl Instance", "only the folder's name has Ada Example"},
+		"linked to another of the same name": {func(_ *scene, e *entry, _ *World) {
+			e.Performers[0] = ledger.EntryPerson{ID: "other", Name: "Ada Example"}
 		}, "", ""},
 		"found by their alias": {func(_ *scene, e *entry, _ *World) {
 			e.Performers[0].ID, e.Performers[0].Aliases = "", []string{"Ada Example"}
