@@ -43,6 +43,7 @@ code { background: #8882; border-radius: 4px; display: block; margin: .3rem 0; o
 <dt>Size</dt><dd>{{.Size}}</dd>
 </dl>{{end}}
 {{with .Keep}}<p>Same scene, keep this one:</p><code>{{.}}</code>
+{{end}}{{with .Out}}<p>Only this one does not belong:</p><code>{{.}}</code>
 {{end}}</div>
 {{end}}</div>
 {{if .Frames}}<iframe src="{{.Frames}}" height="{{.FramesHeight}}" loading="lazy" title="The same moments in each copy"></iframe>

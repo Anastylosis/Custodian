@@ -231,7 +231,7 @@ type reviewGroup struct {
 type reviewScene struct {
 	ID, URL, Basename, Duration, Picture, Bitrate, Size string
 	Known                                               bool
-	Keep                                                string
+	Keep, Out                                           string
 }
 
 func (h *reviewHandler) page(ctx context.Context) (reviewData, error) {
@@ -286,6 +286,9 @@ func (h *reviewHandler) group(g ledger.Group, files map[string]ledger.PrimaryFil
 		s := reviewScene{ID: id, URL: h.sceneURL(id)}
 		if out.Confirm != "" {
 			s.Keep = h.command("groups", "confirm", g.Signature, "--keep", id)
+		}
+		if out.Dismiss != "" && len(g.SceneIDs) > 2 {
+			s.Out = h.command("groups", "dismiss", g.Signature, "--only", id)
 		}
 		if f, ok := files[id]; ok {
 			s.Known = true

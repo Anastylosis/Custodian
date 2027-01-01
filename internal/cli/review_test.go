@@ -89,6 +89,16 @@ func TestReviewPage(t *testing.T) {
 	}
 }
 
+func TestReviewOffersToDismissOneOfSeveral(t *testing.T) {
+	h := &reviewHandler{command: bareCommand, sceneURL: func(id string) string { return id }}
+	for ids, want := range map[string]string{"1 2 3": "custodian groups dismiss h1+h2 --only 2", "1 2": ""} {
+		g := h.group(ledger.Group{Signature: "h1+h2", SceneIDs: strings.Fields(ids), Verdict: ledger.VerdictProbable}, nil)
+		if g.Scenes[1].Out != want {
+			t.Errorf("%s: %q, want %q", ids, g.Scenes[1].Out, want)
+		}
+	}
+}
+
 func TestReviewLimit(t *testing.T) {
 	h, _ := reviewFixture(t, []string{ledger.VerdictCertain}, 1)
 	if body := reviewGet(h, "GET", "127.0.0.1", "/").Body.String(); !strings.Contains(body, "Showing 1 of 2") {
