@@ -10,3 +10,8 @@ license: GPL-3.0-only
 contents:
   - src: dist/custodian
     dst: /usr/bin/custodian
+  # Both come from the release workflow.
+  - src: dist/LICENSE
+    dst: /usr/share/doc/custodian/LICENSE
+  - src: dist/THIRD_PARTY_LICENSES.txt
+    dst: /usr/share/doc/custodian/THIRD_PARTY_LICENSES.txt
