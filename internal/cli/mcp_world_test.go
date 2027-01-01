@@ -37,6 +37,8 @@ type memServer struct {
 	urls      map[string]stash.ScrapedScene
 	multi     map[string][]stash.ScrapedScene
 	asked     int
+	// hang leaves the stash-box silent until the caller gives up.
+	hang bool
 }
 
 func (s *memServer) disk(p string) string {
@@ -276,7 +278,11 @@ func (s *memServer) ScrapeSceneURL(_ context.Context, url string) (stash.Scraped
 	return sc, ok, nil
 }
 
-func (s *memServer) ScrapeMultiScenes(_ context.Context, _ string, ids []string) ([][]stash.ScrapedScene, error) {
+func (s *memServer) ScrapeMultiScenes(ctx context.Context, _ string, ids []string) ([][]stash.ScrapedScene, error) {
+	if s.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out [][]stash.ScrapedScene

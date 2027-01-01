@@ -222,10 +222,12 @@ func TestAuditFlags(t *testing.T) {
 			t.Errorf("%v passes: %s", args, out)
 		}
 	}
-	// Out of time at once: the report still comes, from what is there.
+	// Out of time during the lookup: the report still comes, from what is there.
+	r.srv.hang = true
 	if rep, _ := r.found("--lookup", "--files", "--for", "1ns"); rep.Answered != 0 || rep.Files != 0 || rep.Scenes != 3 {
 		t.Errorf("%+v", rep)
 	}
+	r.srv.hang = false
 	if _, err := exec.LookPath("ffmpeg"); err == nil {
 		if rep, got := r.found("--files=full", "--check", "damaged"); rep.Files != 3 || strings.Count(got, "damaged") != 3 {
 			t.Errorf("played: %s %+v", got, rep) // headers without a video in them

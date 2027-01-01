@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Anastylosis/Custodian/internal/catalog"
 	"github.com/Anastylosis/Custodian/internal/config"
@@ -32,7 +31,6 @@ type shelf struct {
 	// fail is what the library answers to a write, by what is written.
 	fail  map[string]error
 	boxes error
-	slow  time.Duration
 }
 
 func newShelf(s *memServer) *shelf {
@@ -92,7 +90,6 @@ func (h *shelf) ScrapeMultiScenes(ctx context.Context, e string, ids []string) (
 	if h.boxes != nil {
 		return nil, h.boxes
 	}
-	time.Sleep(h.slow)
 	h.mu.Lock()
 	h.asked += 1000
 	h.mu.Unlock()
@@ -517,12 +514,13 @@ func TestRefreshLeavesWhatChanged(t *testing.T) {
 
 func TestRefreshTimeAndJSON(t *testing.T) {
 	r, h := refreshRig(t)
-	h.slow = 30 * time.Millisecond
+	h.hang = true
 	// Time runs out while the videos are asked about; the next run has them.
 	out := r.run("refresh", "--for", "1ns")
 	if !strings.Contains(out, "videos: 2 linked, 2 not asked about yet") {
 		t.Errorf("%s", out)
 	}
+	h.hang = false
 	if out := r.run("refresh"); strings.Contains(out, "not asked about yet") {
 		t.Errorf("%s", out)
 	}
