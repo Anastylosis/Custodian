@@ -71,6 +71,67 @@ func splitConfirmedParts(ctx context.Context, l *ledger.Ledger, groups []Group) 
 	return out, nil
 }
 
+// splitDismissedCopies puts the copies a dismissal left alone in place of the
+// group it was made on, and the dismissed ones, where there are several, in
+// another: each is judged on its own evidence. A group a further copy has
+// joined stays whole, since nobody has said which side that one belongs to.
+func splitDismissedCopies(ctx context.Context, l *ledger.Ledger, groups []Group) ([]Group, error) {
+	rulings, err := l.PartDismissals(ctx)
+	if err != nil || len(rulings) == 0 {
+		return groups, err
+	}
+	var out []Group
+	for _, g := range groups {
+		sides, files, err := dismissedSides(ctx, l, g, rulings)
+		if err != nil {
+			return nil, err
+		}
+		if len(sides) == 0 {
+			out = append(out, g)
+		}
+		for _, ids := range sides {
+			sub, err := subgroup(ctx, l, g, ids, files)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
+// dismissedSides is the scenes of g to each side of the first ruling that
+// splits it, without a side of one scene.
+func dismissedSides(ctx context.Context, l *ledger.Ledger, g Group, rulings []ledger.Decision) (sides [][]string, files map[string]ledger.PrimaryFile, err error) {
+	tokens := ledger.SignatureTokens(g.Signature)
+	for _, d := range rulings {
+		known, dismissed := ledger.SignatureTokens(d.Key), d.Out()
+		isOut := func(t string) bool { return slices.Contains(dismissed, t) }
+		if slices.ContainsFunc(tokens, func(t string) bool { return !slices.Contains(known, t) }) ||
+			!slices.ContainsFunc(tokens, isOut) || !slices.ContainsFunc(tokens, func(t string) bool { return !isOut(t) }) {
+			continue
+		}
+		if files, err = l.PrimaryFiles(ctx, g.SceneIDs); err != nil {
+			return nil, nil, fmt.Errorf("evidence: %w", err)
+		}
+		var stay, out []string
+		for _, id := range g.SceneIDs {
+			if isOut(ledger.SceneToken(id, files[id].Oshash)) {
+				out = append(out, id)
+			} else {
+				stay = append(stay, id)
+			}
+		}
+		for _, side := range [][]string{stay, out} {
+			if len(side) > 1 {
+				sides = append(sides, side)
+			}
+		}
+		return sides, files, nil
+	}
+	return nil, nil, nil
+}
+
 // subgroup is g narrowed to some of its scenes: what ties them together stays,
 // what compares them is made again.
 func subgroup(ctx context.Context, l *ledger.Ledger, g Group, ids []string, files map[string]ledger.PrimaryFile) (Group, error) {

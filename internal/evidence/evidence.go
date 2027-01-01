@@ -283,6 +283,9 @@ func Run(ctx context.Context, l *ledger.Ledger, gens []Generator, p Policy) (Sum
 		if found, err = splitConfirmedParts(ctx, l, found); err != nil {
 			return Summary{}, err
 		}
+		if found, err = splitDismissedCopies(ctx, l, found); err != nil {
+			return Summary{}, err
+		}
 		gs := GeneratorSummary{Found: len(found)}
 		for _, fg := range found {
 			if existing[fg.Signature] {
@@ -603,7 +606,8 @@ func unionSceneIDs(a, b []string) []string {
 // and that outranks a confirmation of the group itself, because being wrong
 // in this direction costs nothing and `groups restore` lifts it. The group
 // is dismissed whole rather than split around the pair: which of the two a
-// third copy belongs with is exactly what nobody has looked at yet.
+// third copy belongs with is exactly what nobody has looked at yet. Where the
+// operator did say, splitDismissedCopies has split it before this.
 func applyDecision(ctx context.Context, l *ledger.Ledger, g *Group) (byPair bool, err error) {
 	d, ok, err := l.GetDecision(ctx, g.Signature)
 	if err != nil {

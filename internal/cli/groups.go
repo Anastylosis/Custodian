@@ -23,6 +23,7 @@ var (
 	flagConfirmReason string
 	flagConfirmKeep   string
 	flagConfirmOnly   []string
+	flagDismissOnly   []string
 )
 
 func newGroupsCmd() *cobra.Command {
@@ -64,12 +65,18 @@ is dismissed as well — now if it is already listed, otherwise by the scan
 that finds it — with a reason naming this decision. "custodian groups
 restore" on this group's signature lifts all of it.
 
+--only names the scenes that do not belong, when the others may well be
+duplicates of each other. They are ruled apart from the others alone, and the
+next scan lists the others as a group of their own. Given for a group that is
+already dismissed, it narrows that ruling.
+
 Take the signature from "custodian groups"; the printed prefix is enough as
 long as it is unique.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runDismiss,
 	}
 	cmd.Flags().StringVar(&flagDismissReason, "reason", "", "why, recorded with the decision")
+	cmd.Flags().StringSliceVar(&flagDismissOnly, "only", nil, "comma-separated ids of the scenes that do not belong, when the others may be duplicates")
 	cmd.Flags().StringVar(&flagGroupsLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
@@ -295,11 +302,14 @@ func runDismiss(cmd *cobra.Command, args []string) error {
 	if reason == "" {
 		reason = "dismissed by the operator"
 	}
-	also, err := dismissGroup(ctx, l, g, reason)
+	also, err := dismissGroup(ctx, l, g, reason, flagDismissOnly...)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "dismissed %s: %s\n", shortSignature(g.Signature), reason)
+	if len(flagDismissOnly) > 0 && len(g.SceneIDs)-len(flagDismissOnly) > 1 {
+		fmt.Fprintf(cmd.OutOrStdout(), "  the other scenes are a group of their own after the next `custodian scan`; `custodian groups restore %s` takes it back\n", g.Signature)
+	}
 	if also > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  and %d other group(s) holding two of the same files\n", also)
 	}
@@ -310,13 +320,20 @@ func runDismiss(cmd *cobra.Command, args []string) error {
 // takes with it every other live group holding two of g's files — generators
 // overlap, so the pair just ruled apart can be sitting in a second group
 // under another signature, `certain`. It reports how many of those it moved.
-func dismissGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string) (int, error) {
+//
+// only names the scenes that do not belong, when the ruling is on them alone.
+func dismissGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason string, only ...string) (int, error) {
 	if err := refuseSettled(g); err != nil {
+		return 0, err
+	}
+	value, err := dismissValue(ctx, l, g, only)
+	if err != nil {
 		return 0, err
 	}
 	if err := l.PutDecision(ctx, ledger.Decision{
 		Key:       g.Signature,
 		Kind:      "not_duplicate",
+		Value:     value,
 		DecidedAt: time.Now().UTC().Format(time.RFC3339),
 		Notes:     reason,
 	}); err != nil {
@@ -326,6 +343,38 @@ func dismissGroup(ctx context.Context, l *ledger.Ledger, g ledger.Group, reason 
 		return 0, err
 	}
 	return l.DismissVetoedGroups(ctx)
+}
+
+// dismissValue is what the decision says about the scenes it is limited to,
+// "" when that is all of them.
+func dismissValue(ctx context.Context, l *ledger.Ledger, g ledger.Group, only []string) (string, error) {
+	if len(only) == 0 {
+		return "", nil
+	}
+	for _, id := range only {
+		if !slices.Contains(g.SceneIDs, id) {
+			return "", fmt.Errorf("scene %s is not in %s (%s)", id, shortSignature(g.Signature), strings.Join(g.SceneIDs, ", "))
+		}
+	}
+	files, err := l.PrimaryFiles(ctx, g.SceneIDs)
+	if err != nil {
+		return "", err
+	}
+	var out, stay []string
+	for _, id := range g.SceneIDs {
+		if t := ledger.SceneToken(id, files[id].Oshash); slices.Contains(only, id) {
+			out = append(out, t)
+		} else {
+			stay = append(stay, t)
+		}
+	}
+	if len(stay) == 0 {
+		return "", errors.New("--only names every scene of the group; leave it out to dismiss them all")
+	}
+	if slices.ContainsFunc(out, func(t string) bool { return slices.Contains(stay, t) }) {
+		return "", errors.New("a scene dismissed has the same file, byte for byte, as one that stays")
+	}
+	return ledger.DismissOnly(out), nil
 }
 
 func runRestore(cmd *cobra.Command, args []string) error {

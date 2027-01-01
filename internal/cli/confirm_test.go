@@ -103,3 +103,42 @@ func TestKeepTellsByteIdenticalCopiesApart(t *testing.T) {
 		t.Errorf("keeper = %q, want 2, told apart by its path", g.Keeper)
 	}
 }
+
+func TestDismissSomeOfAGroup(t *testing.T) {
+	ctx, l := context.Background(), compareLedger(t)
+	g := mustGroup(t, l, "h1+h2+h3+h4")
+	run, _ := l.BeginRun(ctx, "scan", "")
+	if err := l.ReplaceGroups(ctx, run, []ledger.Group{
+		g, {Signature: "h1+h2", SceneIDs: []string{"1", "2"}, Verdict: ledger.VerdictCertain},
+		{Signature: "h3+h4", SceneIDs: []string{"3", "4"}, Verdict: ledger.VerdictCertain},
+		{Signature: "h2+h3", SceneIDs: []string{"2", "3"}, Verdict: ledger.VerdictCertain},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, only := range map[string][]string{"a scene of no group": {"9"}, "every scene": {"1", "2", "3", "4"}} {
+		if _, err := dismissGroup(ctx, l, g, "r", only...); err == nil {
+			t.Errorf("%s: dismissed", name)
+		}
+	}
+	also, err := dismissGroup(ctx, l, g, "other scenes", "3", "4")
+	if err != nil || also != 1 {
+		t.Fatalf("also %d, %v", also, err)
+	}
+	for sig, want := range map[string]string{
+		g.Signature: ledger.VerdictDismissed, "h2+h3": ledger.VerdictDismissed,
+		"h1+h2": ledger.VerdictCertain, "h3+h4": ledger.VerdictCertain,
+	} {
+		if got := mustGroup(t, l, sig).Verdict; got != want {
+			t.Errorf("%s is %s, want %s", sig, got, want)
+		}
+	}
+	if _, err := confirmGroup(ctx, l, mustGroup(t, l, "h1+h2"), "r", confirmPick{}); err != nil {
+		t.Errorf("the copies left alone cannot be confirmed: %v", err)
+	}
+	if _, err := l.DB().Exec(`UPDATE file SET oshash = 'h1' WHERE scene_id = '3'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dismissGroup(ctx, l, g, "r", "3"); err == nil {
+		t.Error("dismissed a copy that is byte for byte one that stays")
+	}
+}

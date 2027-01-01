@@ -1204,6 +1204,7 @@ Three subcommands overrule the policy:
 
 ```sh
 custodian groups dismiss 00558d6a4f3a --reason "different scenes, same title"
+custodian groups dismiss 00558d6a4f3a --only 103
 custodian groups confirm 0039ef80a339 --reason "same runtime, 9x size gap"
 custodian groups confirm 0039ef80a339 --keep 9904
 custodian groups confirm 7c1d20e4b9aa --only 101,102 --keep 101
@@ -1230,6 +1231,14 @@ the decision it comes from. The group is dismissed whole, not split: which of
 the two a third copy belongs with is what nobody has looked at yet. Dismissals
 recorded by an older custodian are converted the first time the ledger is
 opened, and the live groups they reach are dismissed then.
+
+`dismiss --only <scene id>,<scene id>...` says which scenes do not belong, when the
+others may be copies of each other. Those scenes are ruled apart from the others,
+and nothing else is: the next `scan` lists the others as a group of their own,
+judged on its own evidence, and does the same with the dismissed ones if there are
+several. Run on a group you have dismissed already, it narrows that ruling. When a
+further copy joins the group, the whole is dismissed until you say where that one
+belongs.
 
 `confirm` is its mirror, for the other half of a review: it moves a group to
 `certain`, where `plan` chooses a keeper and `apply` quarantines the losers.

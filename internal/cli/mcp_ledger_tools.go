@@ -495,7 +495,7 @@ type mcpRuleArgs struct {
 	Ruling string   `json:"ruling" jsonschema:"confirm, dismiss or restore"`
 	Reason string   `json:"reason,omitempty" jsonschema:"why, in the user's words; kept with the ruling"`
 	Keep   string   `json:"keep,omitempty" jsonschema:"confirm only: the scene the user wants kept, instead of the one plan would choose"`
-	Only   []string `json:"only,omitempty" jsonschema:"confirm only: the scenes that are duplicates, when not all of the group are; the others are ruled apart from them"`
+	Only   []string `json:"only,omitempty" jsonschema:"when the ruling is not on the whole group: with confirm, the scenes that are duplicates, the others being ruled apart from them; with dismiss, the scenes that do not belong, the others being judged again on their own by the next scan"`
 }
 
 type mcpRuled struct {
@@ -517,8 +517,8 @@ func (m *mcpServer) rule(ctx context.Context, in mcpRuleArgs) (mcpJobOf[mcpRuled
 	if reason != "" && in.Ruling == "restore" {
 		return none, mcpInvalid("restore takes no reason: it forgets the ruling")
 	}
-	if in.Ruling != "confirm" && (in.Keep != "" || len(in.Only) > 0) {
-		return none, mcpInvalid("keep and only go with confirm")
+	if in.Ruling != "confirm" && in.Keep != "" || in.Ruling == "restore" && len(in.Only) > 0 {
+		return none, mcpInvalid("keep goes with confirm, only with confirm or dismiss")
 	}
 	return runMCPJob(ctx, m, toolRule, nil, func(ctx context.Context, j *jobs.Job) (*mcpRuled, error) {
 		l, done, err := m.forWriting(false)
@@ -549,7 +549,10 @@ func (m *mcpServer) rule(ctx context.Context, in mcpRuleArgs) (mcpJobOf[mcpRuled
 			}
 			out.Notes = append(out.Notes, "it has to be planned before it can be applied")
 		case "dismiss":
-			out.Also, err = dismissGroup(save, l, g, pick(reason, "dismissed by the user, through an AI app"))
+			out.Also, err = dismissGroup(save, l, g, pick(reason, "dismissed by the user, through an AI app"), in.Only...)
+			if len(in.Only) > 0 {
+				out.Notes = append(out.Notes, "the other scenes are judged on their own by the next scan")
+			}
 		case "restore":
 			err = restoreGroup(save, l, g)
 			out.Notes = append(out.Notes, "the next scan judges it again; until then it keeps its verdict")

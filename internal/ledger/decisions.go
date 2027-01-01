@@ -31,6 +31,22 @@ type Decision struct {
 // DecisionPart is the Value of a confirmation that covers part of a group.
 const DecisionPart = "part"
 
+// decisionOut begins the Value of a dismissal of some of a group's copies; the
+// tokens of those follow. The others are not ruled on.
+const decisionOut = "out:"
+
+// DismissOnly is the Value of a dismissal of these tokens alone.
+func DismissOnly(out []string) string { return decisionOut + Signature(out) }
+
+// Out is what DismissOnly was given, nil for a ruling on the whole group.
+func (d Decision) Out() []string {
+	out, ok := strings.CutPrefix(d.Value, decisionOut)
+	if !ok {
+		return nil
+	}
+	return SignatureTokens(out)
+}
+
 // KeeperRef names a copy in a decision: its signature token, and its path for
 // when another copy in the group is byte-identical.
 func KeeperRef(token, path string) string { return token + "@" + path }
@@ -89,6 +105,24 @@ func (l *Ledger) ConfirmedParts(ctx context.Context) ([][]string, error) {
 	return out, rows.Err()
 }
 
+// PartDismissals are the dismissals of only some of a group's copies.
+func (l *Ledger) PartDismissals(ctx context.Context) ([]Decision, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT key, kind, value FROM decision WHERE kind = 'not_duplicate' AND value LIKE ? ORDER BY key`, decisionOut+"%")
+	if err != nil {
+		return nil, fmt.Errorf("ledger: reading the dismissals of single copies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		if err := rows.Scan(&d.Key, &d.Kind, &d.Value); err != nil {
+			return nil, fmt.Errorf("ledger: scanning the dismissal of a copy: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // Vetoes reports whether d rules the members of its group apart — "not a
 // duplicate", in either spelling the ledger has used for it. Such a decision
 // is also stored pair by pair (decision_pair), so it outlives the signature
@@ -117,7 +151,7 @@ func VetoReason(d Decision) string {
 		return fmt.Sprintf("holds a copy left out when part of its group was confirmed (decision %s; `custodian groups restore` it to judge this group again)", d.Key)
 	}
 	why := d.Notes
-	if why == "" {
+	if why == "" && d.Out() == nil {
 		why = d.Value
 	}
 	if why == "" {
@@ -127,7 +161,8 @@ func VetoReason(d Decision) string {
 }
 
 // PutDecision inserts or replaces the decision stored under d.Key, and with
-// it the pairs it rules apart: all of them when d.Vetoes(), none otherwise —
+// it the pairs it rules apart: all of them when d.Vetoes(), or those with a
+// copy in d.Out() when that names any; none otherwise —
 // so confirming a group that was once dismissed withdraws the old pairs in
 // the same transaction.
 //
@@ -153,12 +188,17 @@ func (l *Ledger) PutDecision(ctx context.Context, d Decision, apart ...string) e
 		return fmt.Errorf("ledger: clearing the pairs of decision %s: %w", d.Key, err)
 	}
 	if d.Vetoes() {
-		if err := putDecisionPairs(ctx, tx, d.Key); err != nil {
-			return err
+		if apart = append(slices.Clone(apart), d.Out()...); d.Out() == nil {
+			if err := putDecisionPairs(ctx, tx, d.Key); err != nil {
+				return err
+			}
 		}
 	}
 	for _, out := range apart {
 		for _, in := range SignatureTokens(d.Key) {
+			if slices.Contains(apart, in) {
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO decision_pair(a, b, decision_key) VALUES(?, ?, ?)`,
 				min(in, out), max(in, out), d.Key); err != nil {
 				return fmt.Errorf("ledger: storing a pair of decision %s: %w", d.Key, err)

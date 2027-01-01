@@ -628,7 +628,7 @@
           "type": "string"
         },
         "only": {
-          "description": "confirm only: the scenes that are duplicates, when not all of the group are; the others are ruled apart from them",
+          "description": "when the ruling is not on the whole group: with confirm, the scenes that are duplicates, the others being ruled apart from them; with dismiss, the scenes that do not belong, the others being judged again on their own by the next scan",
           "items": {
             "type": "string"
           },

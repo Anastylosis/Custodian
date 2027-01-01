@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 
@@ -77,4 +78,59 @@ func TestAConfirmedPartIsAGroupOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("restored", scan(all[0], all[2], all[3]), map[string]string{"h1+h3+h4": Conflicted})
+}
+
+// Of copies 1, 2 and 3 only 3 was dismissed.
+func TestTheCopiesADismissalLeftAloneAreJudgedOnTheirOwn(t *testing.T) {
+	ctx := context.Background()
+	l := newTestLedger(t)
+	sid := stash.StashID{Endpoint: "https://box.test/graphql", ID: "same"}
+	all := []stash.Scene{
+		fixtureScene("1", 1000, 900, "h1", sid), fixtureScene("2", 1000, 800, "h2", sid),
+		fixtureScene("3", 2000, 5000, "h3", sid), fixtureScene("4", 2000, 4000, "h4", sid),
+	}
+	check := func(what string, scenes []stash.Scene, want map[string]string) {
+		t.Helper()
+		seedScenes(t, l, scenes)
+		if _, err := Run(ctx, l, []Generator{StashIDGenerator{}}, Policy{Tolerance: DefaultTolerance}); err != nil {
+			t.Fatal(err)
+		}
+		groups, err := l.Groups(ctx, ledger.GroupFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, g := range groups {
+			got[g.Signature] = g.Verdict
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	dismiss := func(key string, out ...string) {
+		t.Helper()
+		d := ledger.Decision{Key: key, Kind: "not_duplicate", Notes: "seen"}
+		if len(out) > 0 {
+			d.Value = ledger.DismissOnly(out)
+		}
+		if err := l.PutDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dismiss("h1+h2+h3")
+	check("dismissed whole", all[:3], map[string]string{"h1+h2+h3": Dismissed})
+	dismiss("h1+h2+h3", "h3")
+	check("narrowed", all[:3], map[string]string{"h1+h2": Certain})
+	check("a copy joined", all, map[string]string{"h1+h2+h3+h4": Dismissed})
+	dismiss("h1+h2+h3+h4", "h3", "h4")
+	check("two dismissed", all, map[string]string{"h1+h2": Certain, "h3+h4": Certain})
+	dismiss("h1+h2+h3+h4")
+	check("dismissed whole again", all, map[string]string{"h1+h2+h3+h4": Dismissed})
+	for _, key := range []string{"h1+h2+h3", "h1+h2+h3+h4"} {
+		if err := l.DeleteDecision(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("restored", all, map[string]string{"h1+h2+h3+h4": Conflicted})
 }
