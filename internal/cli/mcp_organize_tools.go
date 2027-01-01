@@ -237,7 +237,7 @@ func (m *mcpServer) fileApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mc
 			plan := organize.BuildApplyPlan(scan.Entries)
 			other := func(e organize.Entry) bool { return approved[e.FileID] == "" }
 			plan.Moves, plan.Renames = slices.DeleteFunc(plan.Moves, other), slices.DeleteFunc(plan.Renames, other)
-			rep, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true, Approved: approved, Each: func() { j.Step("") }})
+			rep, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true, Approved: approved, Disk: followsDisk(m.cfg, client), Each: func() { j.Step("") }})
 			if rep != nil {
 				out.Run = rep.RunID
 				for _, f := range rep.Files {

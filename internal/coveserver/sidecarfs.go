@@ -253,14 +253,18 @@ func (fs *sidecarFS) rescan(ctx context.Context, ids []int) {
 	ctx, cancel := context.WithTimeout(ctx, rescanWait)
 	defer cancel()
 	for _, id := range ids {
-		job, err := fs.s.c.RescanVideo(ctx, id)
-		fs.s.wrote(id)
-		if err != nil {
-			continue
-		}
-		_, _ = fs.s.c.WaitJob(ctx, job, fs.s.poll)
-		fs.s.wrote(id)
+		_ = fs.s.rescanVideo(ctx, id)
 	}
+}
+
+// rescanVideo has Cove re-read one video, its captions with it.
+func (s *Server) rescanVideo(ctx context.Context, id int) error {
+	job, err := s.c.RescanVideo(ctx, id)
+	if err == nil {
+		_, err = s.c.WaitJob(ctx, job, s.poll)
+	}
+	s.wrote(id)
+	return err
 }
 
 func (fs *sidecarFS) MkdirAll(ctx context.Context, dir string) error {

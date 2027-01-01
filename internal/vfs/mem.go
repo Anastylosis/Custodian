@@ -127,6 +127,9 @@ func (m *Mem) Rename(_ context.Context, src, dst string) error {
 	return nil
 }
 
+// RenameOnly is Rename: a Mem is one disk.
+func (m *Mem) RenameOnly(ctx context.Context, src, dst string) error { return m.Rename(ctx, src, dst) }
+
 // Sorted returns the current file set, sorted — convenient for assertions.
 func (m *Mem) Sorted() []string {
 	out := make([]string, 0, len(m.Files))

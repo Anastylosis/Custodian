@@ -53,6 +53,8 @@ type backend struct {
 	open  func(ctx context.Context) (vfs.FS, error)
 	// keepsNames: the backend moves files but cannot rename them.
 	keepsNames bool
+	// videos: the backend reaches the videos too, and can rename them.
+	videos bool
 }
 
 // dialSSH opens the SFTP backend. It is a variable so tests can prove a run
@@ -141,8 +143,8 @@ func backendFor(cfg *config.Config, o options) (backend, error) {
 		return backend{}, ErrAccessOff
 	case "local":
 		return backend{
-			label: vfs.NewLocal().Describe(),
-			open:  func(context.Context) (vfs.FS, error) { return vfs.NewLocal(), nil },
+			label: vfs.NewLocal().Describe(), videos: true,
+			open: func(context.Context) (vfs.FS, error) { return vfs.NewLocal(), nil },
 		}, nil
 	case "ssh":
 		return sshBackend(cfg.Sidecars.SSH)
@@ -228,7 +230,7 @@ func sshBackend(sc config.SidecarSSHConfig) (backend, error) {
 	return backend{
 		// The same label vfs gives the open connection, so a report reads the
 		// same whether or not the run got as far as dialling.
-		label: fmt.Sprintf("ssh://%s@%s", sc.User, net.JoinHostPort(sc.Host, fmt.Sprint(port))),
+		label: fmt.Sprintf("ssh://%s@%s", sc.User, net.JoinHostPort(sc.Host, fmt.Sprint(port))), videos: true,
 		open: func(ctx context.Context) (vfs.FS, error) {
 			return dialSSH(ctx, sshconn.Config{
 				Host:             sc.Host,
@@ -242,6 +244,16 @@ func sshBackend(sc config.SidecarSSHConfig) (backend, error) {
 			})
 		},
 	}, nil
+}
+
+// ReachesVideos reports whether the configured backend can rename videos on
+// the library's disk, not only move their subtitles.
+func ReachesVideos(cfg *config.Config) bool {
+	if cfg == nil || !cfg.Sidecars.Enabled {
+		return false
+	}
+	b, err := backendFor(cfg, options{})
+	return err == nil && b.videos
 }
 
 // Connect opens a backend OpenFS returned, now rather than on first use. A
@@ -371,6 +383,18 @@ func (l *lazyFS) Rename(ctx context.Context, src, dst string) error {
 		return err
 	}
 	return fs.Rename(ctx, src, dst)
+}
+
+func (l *lazyFS) RenameOnly(ctx context.Context, src, dst string) error {
+	fs, err := l.get(ctx)
+	if err != nil {
+		return err
+	}
+	r, ok := fs.(vfs.VideoRenamer)
+	if !ok {
+		return fmt.Errorf("%s cannot rename a video", fs.Describe())
+	}
+	return r.RenameOnly(ctx, src, dst)
 }
 
 // envOrEmpty reads a named environment variable, tolerating an empty name.

@@ -137,6 +137,20 @@ func (s *SSH) MkdirAll(ctx context.Context, dir string) error {
 }
 
 func (s *SSH) Rename(ctx context.Context, src, dst string) error {
+	err := s.RenameOnly(ctx, src, dst)
+	if !errors.Is(err, errRefused) {
+		return err
+	}
+	// A NAS library often spans several mounts, where the server refuses a
+	// rename across them. Fall back to streaming the file over.
+	return s.copyThenRemove(src, dst)
+}
+
+// errRefused is a rename the server would not do, on a connection that works.
+var errRefused = errors.New("the server refused the rename (are the two folders on different disks?)")
+
+// RenameOnly is Rename that never copies the file.
+func (s *SSH) RenameOnly(ctx context.Context, src, dst string) error {
 	if err := s.ready(ctx); err != nil {
 		return err
 	}
@@ -160,9 +174,7 @@ func (s *SSH) Rename(ctx context.Context, src, dst string) error {
 	if sshconn.Lost(err) {
 		return s.wrap(fmt.Errorf("rename %q: %w", src, err))
 	}
-	// A NAS library often spans several mounts, where the server refuses a
-	// rename across them. Fall back to streaming the file over.
-	return s.copyThenRemove(src, dst)
+	return fmt.Errorf("rename %q → %q: %w: %w", src, dst, errRefused, err)
 }
 
 func (s *SSH) copyThenRemove(src, dst string) error {

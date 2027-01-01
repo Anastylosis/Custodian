@@ -1665,16 +1665,33 @@ Every command runs on Cove. Where Cove works differently from Stash:
   each URL; the empty fields are filled as on Stash. It needs no metadata
   server, unless a scrape names a stash-box entry, which is then handed to
   Cove's identify job.
-- `file` — Cove moves a file only into a folder that already exists inside
-  its library, and never renames it. So a scene moves only when its target
-  keeps the file's name and its folder is there; every other one is listed
-  as `[NOT POSSIBLE]` with the reason ("it would have to be renamed …",
-  "… does not exist on the Cove server …") and counted, and stays where it
-  is. Nothing is ever half-renamed. The `{stem}` template variable (the
-  file's current name) with `space_char: " "` keeps names, e.g.
-  `path_template: "{studio}/{stem}.{ext}"`; create the folders in the
-  library and scan them in Cove first. Subtitles follow through Cove as for
-  `apply`.
+- `file` — Cove cannot rename a file or create a folder, so Custodian does
+  both on the library's disk, if it can reach it:
+
+  ```yaml
+  sidecars:
+    access: ssh                  # or local, with the library mounted here
+    path_map:
+      - {stash: /media, local: /srv/media}     # Cove's path: the disk's
+    ssh: {host: nas.example, user: me}
+  ```
+
+  After each rename Cove scans that one file, recognises it and keeps its
+  video with everything on it. One Cove does not recognise is put back under
+  its old name and reported. Files under 64 KiB are left alone, since Cove
+  would take them for new videos. Files are never copied to another disk, and
+  never replace one. If Cove is busy with a long job for two minutes, the run
+  stops; run it again later. Subtitles follow their video; one that Cove had
+  as a text item is also listed under its old name until Cove's next clean.
+
+  Without access to the disk (`access: auto` or `cove`) Cove moves the files,
+  each only when its target keeps the file's name and its folder is there.
+  Every other one is listed as `[NOT POSSIBLE]` with the reason ("it would
+  have to be renamed …", "… does not exist on the Cove server …") and counted,
+  and stays where it is. The `{stem}` template variable (the file's current
+  name) with `space_char: " "` keeps names, e.g.
+  `path_template: "{studio}/{stem}.{ext}"`; create the folders in the library
+  and scan them in Cove first. Subtitles follow through Cove as for `apply`.
 - `captions` — `scan` works: performer and studio names come from Cove, and
   subtitles are read through Cove (`--dir` a Cove path; they must have been
   found by a Cove library scan) or from a folder on this machine. `apply`

@@ -73,6 +73,8 @@ type Mover struct {
 	src  vfs.FS
 	mp   *pathmap.Mapper
 	exts []string
+	// recaption, when set, is told of each video whose sidecars moved.
+	recaption func(ctx context.Context, fileID string) error
 }
 
 // NewMover builds a Mover. exts may be nil to use DefaultExtensions.
@@ -92,6 +94,47 @@ func (mv *Mover) WithSource(src vfs.FS) *Mover {
 	cp := *mv
 	cp.src = src
 	return &cp
+}
+
+// WithRecaption returns a copy that calls f after a video's sidecars moved on
+// disk, for a server that has to be told.
+func (mv *Mover) WithRecaption(f func(ctx context.Context, fileID string) error) *Mover {
+	if mv == nil {
+		return nil
+	}
+	cp := *mv
+	cp.recaption = f
+	return &cp
+}
+
+// Recaption tells the server that fileID's sidecars moved, if it wants to know.
+func (mv *Mover) Recaption(ctx context.Context, fileID string) error {
+	if mv == nil || mv.recaption == nil {
+		return nil
+	}
+	return mv.recaption(ctx, fileID)
+}
+
+// RenameVideo renames a video on the library's disk, making the folders it
+// needs. Both are Stash-space paths. It never replaces a file, and never
+// copies one to another disk.
+func (mv *Mover) RenameVideo(ctx context.Context, from, to string) error {
+	if mv == nil {
+		return errors.New("sidecar: no access to the library's files")
+	}
+	r, ok := mv.fs.(vfs.VideoRenamer)
+	if !ok {
+		return fmt.Errorf("%s cannot rename a video", mv.fs.Describe())
+	}
+	src, err := mv.mp.ToLocal(from)
+	if err != nil {
+		return err
+	}
+	dst, err := mv.mp.ToLocal(to)
+	if err != nil {
+		return err
+	}
+	return r.RenameOnly(ctx, src, dst)
 }
 
 // SourceFS reports where source files are read from.

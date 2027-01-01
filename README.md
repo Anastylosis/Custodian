@@ -60,7 +60,7 @@ and `--commit` asks you to type `YES` first.
 | Server | Versions | Notes |
 |---|---|---|
 | Stash | v0.32 or newer | Subtitles move through local or SSH access to the library, or the `custodian-fs` plugin |
-| Cove | 1.9.0 | Every command works; Cove cannot rename files or create folders, so a few moves are skipped (see the manual) |
+| Cove | 1.9.0 | Every command works; organizing files needs access to the library's disk, since Cove cannot rename them (see the manual) |
 
 ## Install
 

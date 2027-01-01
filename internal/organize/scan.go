@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Anastylosis/Custodian/internal/config"
+	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/server"
 	stash "github.com/Anastylosis/stash-go"
@@ -33,6 +34,9 @@ type ScanOptions struct {
 	// Fixed is the server when it cannot rename a file or create a folder
 	// (Cove): a move that needs either is "not_possible", with the reason.
 	Fixed server.NoRename
+	// Disk is set instead of Fixed when custodian reaches such a server's disk
+	// and renames the files there itself.
+	Disk server.FollowsDisk
 	// ServerName names that server in the reason.
 	ServerName string
 }
@@ -135,8 +139,8 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 			res.Moves++
 		}
 
-		if (e.Status == "move" || e.Status == "rename") && opts.Fixed != nil {
-			why, err := fixedReason(ctx, opts.Fixed, e, folders)
+		if (e.Status == "move" || e.Status == "rename") && (opts.Fixed != nil || opts.Disk != nil) {
+			why, err := opts.cannot(ctx, e, folders)
 			if err != nil {
 				return nil, err
 			}
@@ -195,6 +199,26 @@ func claimTarget(e *Entry, target, sceneID string, existing, stems map[string][]
 		return
 	}
 	targetSeen[stem] = e
+}
+
+// cannot says why the server cannot make e's move, or "" when it can.
+func (o *ScanOptions) cannot(ctx context.Context, e *Entry, folders map[string]string) (string, error) {
+	if o.Disk == nil {
+		return fixedReason(ctx, o.Fixed, e, folders)
+	}
+	dir := path.Dir(e.TargetPath)
+	why, ok := folders[dir]
+	if !ok {
+		var err error
+		if why, err = o.Disk.FollowsInto(ctx, dir); err != nil {
+			return "", fmt.Errorf("organize: checking folder %s: %w", dir, err)
+		}
+		folders[dir] = why
+	}
+	if least := o.Disk.SmallestFollowed(); why == "" && e.Size > 0 && e.Size < least {
+		why = fmt.Sprintf("the server does not recognise a file under %s under another name", confirm.HumanBytes(least))
+	}
+	return why, nil
 }
 
 // fixedReason says why a server that keeps names and creates no folder

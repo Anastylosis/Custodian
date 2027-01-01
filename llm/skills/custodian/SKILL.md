@@ -119,7 +119,8 @@ video under that video's name.
 `custodian undo --run <n>` for a whole apply; both are dry runs without `--commit`.
 After `prune` there is no undo.
 
-**File and rename videos.** `custodian file` is a dry run and lists every move.
+**File and rename videos.** `custodian file` is a dry run and lists every move. On Cove it
+needs `sidecars.access: local` or `ssh` to rename; otherwise most moves are `[NOT POSSIBLE]`.
 
 **Match loose subtitles.** `custodian captions scan --dir <folder>` reports the
 matches; `custodian captions apply --dir <folder>` is the dry run of moving them.

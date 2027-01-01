@@ -46,6 +46,12 @@ type NameKeeper interface {
 	KeepsNames() bool
 }
 
+// VideoRenamer is an FS that can rename a video: RenameOnly is Rename without
+// its fallback, so a file is never copied from one disk to another.
+type VideoRenamer interface {
+	RenameOnly(ctx context.Context, src, dst string) error
+}
+
 // Entry is one directory entry.
 type Entry struct {
 	Name  string

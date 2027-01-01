@@ -34,8 +34,9 @@ server's own file move and are logged to the ledger's mutation log; sidecar
 files (subtitles, and anything else sharing a video's stem) travel with
 their video, since the server's move does not carry them.
 
-On Cove a file can only move into a folder that already exists inside the
-library, under its own name: a move that would rename the file or needs a
+Cove cannot rename a file or make a folder itself. With sidecars.access set
+to local or ssh, custodian renames the files on the library's disk and has
+Cove follow each one. Without, a move that would rename the file or needs a
 new folder is reported as not possible, and left where it is.
 
 Scenes that are the losing side of a quarantined or partial duplicate
@@ -126,7 +127,11 @@ func runFile(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(out, "  %s: its file is no longer in the library; --commit stops tracking it\n", g.Src)
 		}
 		if total > 0 || len(pending) > 0 || len(gone) > 0 {
-			fmt.Fprintf(out, "\nDry run. Re-run with --commit to move these via %s.\n", serverName(cfg))
+			how := "via " + serverName(cfg)
+			if followsDisk(cfg, client) != nil {
+				how = "on the library's disk; " + serverName(cfg) + " is told after each one"
+			}
+			fmt.Fprintf(out, "\nDry run. Re-run with --commit to move these %s.\n", how)
 		}
 		return nil
 	}
@@ -172,7 +177,7 @@ func runFile(cmd *cobra.Command, _ []string) error {
 
 	runCtx, release := interruptible(cmd)
 	defer release()
-	report, err := organize.Execute(runCtx, client, l, plan, mover, organize.Options{Commit: true})
+	report, err := organize.Execute(runCtx, client, l, plan, mover, organize.Options{Commit: true, Disk: followsDisk(cfg, client)})
 	if err != nil {
 		// Execute returns a populated report even when it stops early — the
 		// per-file failures and the STOPPED EARLY line live there. Print it
@@ -193,7 +198,10 @@ func runFile(cmd *cobra.Command, _ []string) error {
 func scanFiles(ctx context.Context, l *ledger.Ledger, cfg *config.Config, client server.Server, limit int) (*organize.ScanResult, error) {
 	opts := organize.ScanOptions{Limit: limit}
 	if nr, ok := client.(server.NoRename); ok {
-		opts.Fixed, opts.ServerName = nr, serverName(cfg)
+		opts.ServerName = serverName(cfg)
+		if opts.Disk = followsDisk(cfg, client); opts.Disk == nil {
+			opts.Fixed = nr
+		}
 	}
 	return organize.Scan(ctx, l, cfg, opts)
 }

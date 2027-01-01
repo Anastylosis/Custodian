@@ -54,6 +54,10 @@ var _ Server = (*stash.Client)(nil)
 // as well.
 var ErrSceneGone = errors.New("scene not found")
 
+// ErrBusy is a server at work on something else for so long that waiting for
+// it makes no sense.
+var ErrBusy = errors.New("the server is busy with another job")
+
 // FullSyncOnly is a Server that cannot be mirrored incrementally; the
 // string says why, for the operator.
 type FullSyncOnly interface {
@@ -69,6 +73,24 @@ type NoRename interface {
 	// FolderNames is the basename of every file the server knows directly in
 	// dir, videos and sidecars alike.
 	FolderNames(ctx context.Context, dir string) ([]string, error)
+}
+
+// FollowsDisk is a NoRename Server that recognises a file renamed on its disk
+// and keeps its video (Cove). With access to the disk custodian renames the
+// file there and has the server look, one file at a time: a name another file
+// takes before the server looked would mix the two up.
+type FollowsDisk interface {
+	// FollowsInto says why a file renamed into dir would not be followed, or
+	// "" when it would. dir need not exist.
+	FollowsInto(ctx context.Context, dir string) (string, error)
+	// SmallestFollowed is the size in bytes below which a file is not
+	// recognised under another name.
+	SmallestFollowed() int64
+	// Follow has the server look for fileID at its new path. An error means it
+	// does not have the file there; ErrBusy, that it did not get to look.
+	Follow(ctx context.Context, fileID, to string) error
+	// Recaption has the server read the subtitles beside fileID again.
+	Recaption(ctx context.Context, fileID string) error
 }
 
 // Refresher is a Server that remembers what it read (Cove). Whoever keeps one for

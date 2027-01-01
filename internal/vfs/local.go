@@ -101,6 +101,17 @@ func (l *Local) MkdirAll(ctx context.Context, dir string) error {
 }
 
 func (l *Local) Rename(ctx context.Context, src, dst string) error {
+	err := l.RenameOnly(ctx, src, dst)
+	if !isCrossDevice(err) {
+		return err
+	}
+	// Different filesystems (a library spanning mounts, or a bind mount on a
+	// NAS): fall back to copy-then-delete.
+	return copyThenRemove(src, dst)
+}
+
+// RenameOnly is Rename that fails across filesystems.
+func (l *Local) RenameOnly(ctx context.Context, src, dst string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -119,14 +130,10 @@ func (l *Local) Rename(ctx context.Context, src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("mkdir for %q: %w", dst, err)
 	}
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	} else if !isCrossDevice(err) {
+	if err := os.Rename(src, dst); err != nil {
 		return fmt.Errorf("rename %q → %q: %w", src, dst, err)
 	}
-	// Different filesystems (a library spanning mounts, or a bind mount on a
-	// NAS): fall back to copy-then-delete.
-	return copyThenRemove(src, dst)
+	return nil
 }
 
 // isCrossDevice reports whether err is the "invalid cross-device link" that

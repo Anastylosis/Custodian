@@ -58,6 +58,7 @@ type Server struct {
 	// searchTimeout bounds the wait for a duplicate search.
 	searchTimeout time.Duration
 	staleWait     time.Duration
+	followWait    time.Duration
 	url           string
 	recent        recent
 	creators      creators
@@ -90,6 +91,7 @@ func New(o Options) *Server {
 		poll:          500 * time.Millisecond,
 		searchTimeout: 30 * time.Minute,
 		staleWait:     stale,
+		followWait:    followWait,
 		url:           strings.TrimRight(o.URL, "/"),
 	}
 }

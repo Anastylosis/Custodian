@@ -101,13 +101,18 @@ type Options struct {
 	// only if it would still show the same: its Plan there, by file id. nil
 	// limits nothing.
 	Approved map[string]string
+	// Disk is ScanOptions.Disk: files are renamed on the library's disk, and
+	// the server follows. It needs a mover that reaches the videos.
+	Disk server.FollowsDisk
 	// Each is called after every file.
 	Each func()
 }
 
 // ApplyReport summarizes one Execute call.
 type ApplyReport struct {
-	DryRun    bool
+	DryRun bool
+	// OnDisk: files were renamed on the library's disk (Options.Disk).
+	OnDisk    bool
 	RunID     int64
 	Succeeded int
 	Failed    int
@@ -181,7 +186,10 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 	if client == nil || l == nil || plan == nil {
 		return nil, errors.New("organize.Execute: nil dependency")
 	}
-	report := &ApplyReport{DryRun: !opts.Commit}
+	if opts.Disk != nil && mover == nil {
+		return nil, errors.New("organize.Execute: renaming on disk needs access to it")
+	}
+	report := &ApplyReport{DryRun: !opts.Commit, OnDisk: opts.Disk != nil}
 
 	all := plan.all()
 	if opts.Approved != nil {
@@ -191,7 +199,7 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 		return report, nil
 	}
 
-	a := &applier{client: client, l: l, mover: mover, commit: opts.Commit, approved: opts.Approved}
+	a := &applier{client: client, l: l, mover: mover, commit: opts.Commit, approved: opts.Approved, disk: opts.Disk}
 	if opts.Commit {
 		runID, err := l.BeginRun(ctx, "file", "")
 		if err != nil {
@@ -203,7 +211,7 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 	var stop error
 	attempted := 0
 	for _, e := range all {
-		if stop = a.watch.Stopped(); stop != nil {
+		if stop = a.stopped(); stop != nil {
 			break
 		}
 		if stop = ctx.Err(); stop != nil {
@@ -219,7 +227,7 @@ func Execute(ctx context.Context, client server.Server, l *ledger.Ledger, plan *
 	}
 	// The last entry can be the one that trips the watch.
 	if stop == nil {
-		stop = a.watch.Stopped()
+		stop = a.stopped()
 	}
 
 	notes := fmt.Sprintf("moved %d, failed %d", report.Succeeded, report.Failed)
@@ -248,6 +256,27 @@ type applier struct {
 	watch sidecar.Watch
 	// approved is Options.Approved.
 	approved map[string]string
+	// disk is Options.Disk.
+	disk server.FollowsDisk
+	// busy is set once the server did not get to look at a renamed file.
+	busy error
+}
+
+// stopped is why no further file may be tried, or nil.
+func (a *applier) stopped() error {
+	if a.busy != nil {
+		return a.busy
+	}
+	return a.watch.Stopped()
+}
+
+// follow has the server look for e at its target.
+func (a *applier) follow(ctx context.Context, e Entry) error {
+	err := a.disk.Follow(ctx, e.FileID, e.TargetPath)
+	if errors.Is(err, server.ErrBusy) {
+		a.busy = server.ErrBusy
+	}
+	return err
 }
 
 // one files e and notes in report.Files how that went.
@@ -308,6 +337,13 @@ func (a *applier) file(ctx context.Context, e Entry, report *ApplyReport) {
 			return
 		}
 		a.watch.Observe(nil)
+		if a.commit && a.disk != nil {
+			if err := a.follow(ctx, e); err != nil {
+				report.Failed++
+				report.Failures = append(report.Failures, fmt.Sprintf("file %s: it is at %s, but the server does not have it there: %v", e.FileID, e.TargetPath, err))
+				return
+			}
+		}
 		report.AlreadyThere++
 		a.recordPath(ctx, e, report)
 		a.moveSidecars(ctx, e, left, report)
@@ -334,9 +370,16 @@ func (a *applier) file(ctx context.Context, e Entry, report *ApplyReport) {
 		report.Failures = append(report.Failures, fmt.Sprintf("file %s: left where it is — %v", e.FileID, err))
 		return
 	}
+	note := "moveFiles"
+	if a.disk != nil {
+		note = "renamed on disk"
+	}
 	err := a.do(ctx, ledger.Mutation{
-		Kind: "move", Target: "file " + e.FileID, From: e.CurrentPath, To: e.TargetPath, Note: "moveFiles",
+		Kind: "move", Target: "file " + e.FileID, From: e.CurrentPath, To: e.TargetPath, Note: note,
 	}, func() error {
+		if a.disk != nil {
+			return a.renameOnDisk(ctx, e)
+		}
 		return a.client.MoveFiles(ctx, []string{e.FileID}, stash.MoveTarget{Folder: targetDir, Basename: targetBase})
 	})
 	if err != nil {
@@ -349,6 +392,22 @@ func (a *applier) file(ctx context.Context, e Entry, report *ApplyReport) {
 	report.Succeeded++
 	a.recordPath(ctx, e, report)
 	a.moveSidecars(ctx, e, sideMoves, report)
+}
+
+// renameOnDisk renames the file and has the server look for it at once. A
+// file the server does not follow goes back where it was.
+func (a *applier) renameOnDisk(ctx context.Context, e Entry) error {
+	if err := a.mover.RenameVideo(ctx, e.CurrentPath, e.TargetPath); err != nil {
+		return err
+	}
+	err := a.follow(ctx, e)
+	if err == nil {
+		return nil
+	}
+	if back := a.mover.RenameVideo(ctx, e.TargetPath, e.CurrentPath); back != nil {
+		return fmt.Errorf("%w; and it could not be put back, so it is at %s: %w", err, e.TargetPath, back)
+	}
+	return fmt.Errorf("%w; the file was put back", err)
 }
 
 // recordPath writes a moved file's new path to the ledger as soon as Stash
@@ -420,6 +479,11 @@ func (a *applier) settle(ctx context.Context, fileID string, res sidecar.Result,
 		}
 	}
 	report.SidecarsFailed += len(res.Failed)
+	if len(res.Moved) > 0 {
+		if err := a.mover.Recaption(logCtx, fileID); err != nil {
+			report.SidecarNotes = append(report.SidecarNotes, fmt.Sprintf("file %s: its subtitles moved, but the server could not be told: %v", fileID, err))
+		}
+	}
 	for _, m := range res.Moved {
 		a.logSidecar(ctx, m.SrcStash, m.DstStash, true, "")
 		_ = a.l.DeletePendingSidecar(logCtx, fileID, m.SrcStash)
@@ -561,7 +625,10 @@ func PrintApplyReport(w io.Writer, r *ApplyReport) error {
 			fmt.Fprintf(w, "  %s\n", n)
 		}
 	}
-	if r.SidecarsMoved > 0 && !r.DryRun {
+	if r.SidecarsMoved > 0 && !r.DryRun && r.OnDisk {
+		fmt.Fprintln(w, "\nA moved subtitle that Cove had as a text item is listed under its old")
+		fmt.Fprintln(w, "name too, until Cove's next clean.")
+	} else if r.SidecarsMoved > 0 && !r.DryRun {
 		fmt.Fprintln(w, "\nSidecars moved. Run a Stash scan over the affected folders so the")
 		fmt.Fprintln(w, "captions are re-attached to their scenes (Cove does this itself).")
 	}
