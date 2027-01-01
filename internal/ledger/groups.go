@@ -890,6 +890,7 @@ type PrimaryFile struct {
 	// Oshash is empty when the file carries none — the evidence generators'
 	// group-signature fallback ("scene:<id>") applies in that case.
 	Oshash string
+	Phash  string // hexadecimal, "" when Stash has none
 	// Identified: the scene carries a stash_id.
 	Identified bool
 }
@@ -909,7 +910,7 @@ func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[strin
 	// longer has, and the keeper rules would score it as if it did. Ordered
 	// so that where a ledger from before UpsertScenes retired files still
 	// holds two live primaries for a scene, the one seen last wins the map.
-	query := fmt.Sprintf(`SELECT scene_id, path, basename, size, width, height, duration, video_codec, bit_rate, oshash,
+	query := fmt.Sprintf(`SELECT scene_id, path, basename, size, width, height, duration, video_codec, bit_rate, oshash, COALESCE(phash, ''),
 			EXISTS (SELECT 1 FROM scene_stash_id s WHERE s.scene_id = file.scene_id) FROM file
 		WHERE is_primary = 1 AND gone_run IS NULL AND scene_id IN (%s)
 		ORDER BY seen_run, id`, placeholders)
@@ -925,7 +926,7 @@ func (l *Ledger) PrimaryFiles(ctx context.Context, sceneIDs []string) (map[strin
 		var pf PrimaryFile
 		var oshash sql.NullString
 		if err := rows.Scan(&sceneID, &pf.Path, &pf.Basename, &pf.Size, &pf.Width, &pf.Height,
-			&pf.Duration, &pf.VideoCodec, &pf.BitRate, &oshash, &pf.Identified); err != nil {
+			&pf.Duration, &pf.VideoCodec, &pf.BitRate, &oshash, &pf.Phash, &pf.Identified); err != nil {
 			return nil, fmt.Errorf("ledger: scanning primary file row: %w", err)
 		}
 		pf.Oshash = oshash.String

@@ -175,3 +175,19 @@ func TestPhashGeneratorMergesWithStashIDGeneratorBySignature(t *testing.T) {
 		t.Errorf("merged group evidence kinds = %v, want both shared_stash_id and phash_group", kinds)
 	}
 }
+
+func TestFurthestApart(t *testing.T) {
+	files := map[string]ledger.PrimaryFile{"1": {Phash: "8204cd675d6c6f39"}, "2": {Phash: "8244cd67b74c6f29"}, "3": {Phash: "8204cd675d6c6f38"}, "4": {}, "5": {Phash: "0"}}
+	for _, c := range []struct {
+		ids  []string
+		want int
+		ok   bool
+	}{
+		{[]string{"1", "3"}, 1, true}, {[]string{"1", "2", "3"}, 9, true}, {[]string{"1", "1"}, 0, true},
+		{[]string{"1", "4"}, 0, false}, {[]string{"4", "1"}, 0, false}, {[]string{"1"}, 0, false}, {[]string{"5", "5"}, 0, true},
+	} {
+		if got, ok := furthestApart(c.ids, files); got != c.want || ok != c.ok {
+			t.Errorf("%v: %d %v, want %d %v", c.ids, got, ok, c.want, c.ok)
+		}
+	}
+}

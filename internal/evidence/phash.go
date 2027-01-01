@@ -3,6 +3,8 @@ package evidence
 import (
 	"context"
 	"fmt"
+	"math/bits"
+	"strconv"
 
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/server"
@@ -87,6 +89,9 @@ func phashGroup(ctx context.Context, l *ledger.Ledger, g PhashGenerator, sceneID
 		Kind:      "phash_group",
 		Detail:    fmt.Sprintf("distance %d, duration_diff %gs", g.Distance, g.DurationDiff),
 	}}
+	if far, ok := furthestApart(sceneIDs, primaries); ok {
+		evs[0].Detail = fmt.Sprintf("%d bits apart (distance %d, duration_diff %gs)", far, g.Distance, g.DurationDiff)
+	}
 	for i := 0; i < len(sceneIDs); i++ {
 		for j := i + 1; j < len(sceneIDs); j++ {
 			evs = append(evs, durationSpreadEvidenceFor("phash", primaries[sceneIDs[i]].Duration, primaries[sceneIDs[j]].Duration))
@@ -105,4 +110,25 @@ func phashGroup(ctx context.Context, l *ledger.Ledger, g PhashGenerator, sceneID
 		Evidence:    evs,
 		Reclaimable: total - largest,
 	}, nil
+}
+
+// furthestApart is the largest distance between two of the scenes' phashes,
+// and whether every scene has one. It can be more than the distance searched
+// for, where scenes are grouped by way of another.
+func furthestApart(ids []string, primaries map[string]ledger.PrimaryFile) (int, bool) {
+	far := 0
+	for i, a := range ids {
+		x, err := strconv.ParseUint(primaries[a].Phash, 16, 64)
+		if err != nil {
+			return 0, false
+		}
+		for _, b := range ids[i+1:] {
+			y, err := strconv.ParseUint(primaries[b].Phash, 16, 64)
+			if err != nil {
+				return 0, false
+			}
+			far = max(far, bits.OnesCount64(x^y))
+		}
+	}
+	return far, len(ids) > 1
 }

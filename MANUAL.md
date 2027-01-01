@@ -1873,7 +1873,9 @@ Every command runs on Cove. Where Cove works differently from Stash:
 `findDuplicateScenes` and affect the `phash` generator only. Distance 0 is
 byte-equivalent perceptual hashes; 4 catches re-encodes; above 8 the false
 positives outnumber the finds. Loosening it is not the way to find more
-duplicates — the `stash_id` signal finds two orders of magnitude more.
+duplicates — the `stash_id` signal finds two orders of magnitude more. Each group
+says how far apart its copies really are (`3 bits apart`); that can be more than the
+distance set, since Stash also groups two copies that are only both close to a third.
 
 The duration tolerances that decide `certain` versus `conflicted` are `scan`
 flags, not config: they are a judgement call you make per run.
