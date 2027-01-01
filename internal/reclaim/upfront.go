@@ -9,14 +9,16 @@ import (
 	stash "github.com/Anastylosis/stash-go"
 )
 
-// StashIDDrop is a stash_id the union onto a keeper drops: the group joined
-// two scenes carrying different ids on one stash-box, which is that
-// stash-box listing one scene twice.
+// StashIDDrop is a stash_id the union onto a keeper drops. With Kept, the
+// group joined two scenes carrying different ids on one stash-box, which is
+// that stash-box listing one scene twice. Without, it was a loser's link to a
+// scene of another length than the keeper (Why): a wrong link stays behind.
 type StashIDDrop struct {
 	Signature string
 	Endpoint  string
 	Kept      string
 	Dropped   string
+	Why       string
 }
 
 // PlannedStashIDDrops is what apply's union will drop across groups, read
@@ -45,9 +47,14 @@ func PlannedStashIDDrops(ctx context.Context, l *ledger.Ledger, groups []ledger.
 				losers = append(losers, scene(id))
 			}
 		}
-		_, conflicts := stash.Union(scene(g.Keeper), losers, stash.DefaultUnionPolicy())
-		for _, c := range conflicts {
-			out = append(out, StashIDDrop{Signature: g.Signature, Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
+		rules, err := readLinkRules(ctx, l, g)
+		if err != nil {
+			return nil, err
+		}
+		_, drops := rules.union(scene(g.Keeper), losers)
+		for _, d := range drops {
+			d.Signature = g.Signature
+			out = append(out, d)
 		}
 	}
 	return out, nil
@@ -62,9 +69,25 @@ func WriteStashIDDrops(b *strings.Builder, drops []StashIDDrop, did bool) {
 	if did {
 		v = "dropped"
 	}
-	fmt.Fprintf(b, "stash_ids:  %s %d, where a group joined two entries of one stash-box — a duplicate entry there, worth reporting upstream:\n", v, len(drops))
+	var double, wrong []StashIDDrop
 	for _, d := range drops {
+		if d.Kept != "" {
+			double = append(double, d)
+		} else {
+			wrong = append(wrong, d)
+		}
+	}
+	if len(double) > 0 {
+		fmt.Fprintf(b, "stash_ids:  %s %d, where a group joined two entries of one stash-box — a duplicate entry there, worth reporting upstream:\n", v, len(double))
+	}
+	for _, d := range double {
 		fmt.Fprintf(b, "  group %s %s: keeps %s, drops %s\n", shortSignature(d.Signature), d.Endpoint, d.Kept, d.Dropped)
+	}
+	if len(wrong) > 0 {
+		fmt.Fprintf(b, "stash_ids:  %s %d that look wrong, so the keeper does not get them:\n", v, len(wrong))
+	}
+	for _, d := range wrong {
+		fmt.Fprintf(b, "  group %s %s %s: %s\n", shortSignature(d.Signature), d.Endpoint, d.Dropped, d.Why)
 	}
 }
 

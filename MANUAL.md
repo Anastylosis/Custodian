@@ -637,8 +637,15 @@ The `mistag` line counts every live `mistag` group, whatever `--verdict` is
 planned: `apply` tags them all, unless it is given signatures or `--no-mistag`. The `stash_ids` line lists the ids the planned
 unions drop: a scene holds one id per stash-box, so when a group joined two
 scenes carrying different ones (a `rejected` group the stash-box settled, or
-one you confirmed) the keeper keeps its own and the loser's is dropped. Both
-ids are shown so the duplicate entry can be reported to the stash-box.
+one you confirmed) one of them is dropped. Where `rejudge` settled which entry is
+the original, the keeper gets that one, whichever copy had it. Otherwise it keeps
+its own. Both ids are shown so the duplicate entry can be reported to the stash-box.
+
+A copy's link that looks wrong is not passed on: `plan` and `apply` list it as
+`would drop 1 that look wrong`. That is when the linked scene, as `canon` or
+`audit --lookup` last heard from the stash-box, is of another length than the kept
+file, by the limits `rejudge` uses, and so are most copies of it. A file marked with
+`groups complete` gets the link all the same.
 
 The last line before `reclaimable` names the rule that actually decided it, in
 its own terms — not a rule name and a shrug. On the reference library's 656

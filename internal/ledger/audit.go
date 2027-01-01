@@ -67,13 +67,19 @@ func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // Entries returns the answers that still describe their scene, by scene id:
 // those asked for a stash_id the scene carries on that endpoint now.
-func (l *Ledger) Entries(ctx context.Context) (map[string][]Entry, error) {
+// Of all scenes, or of those given.
+func (l *Ledger) Entries(ctx context.Context, sceneIDs ...string) (map[string][]Entry, error) {
+	where, args := "", []any(nil)
+	if len(sceneIDs) > 0 {
+		in, ids := inClause(sceneIDs)
+		where, args = " WHERE e.scene_id IN ("+in+")", ids
+	}
 	rows, err := l.db.QueryContext(ctx, `
 		SELECT e.scene_id, e.endpoint, e.entry_id, e.found, e.title, e.date, e.duration,
 		       e.studio_id, e.studio, e.parent_id, e.parent, e.performers, e.lengths, e.asked_at
 		FROM entry e
-		JOIN scene_stash_id x ON x.scene_id = e.scene_id AND x.endpoint = e.endpoint AND x.stash_id = e.entry_id
-		ORDER BY e.scene_id, e.endpoint`)
+		JOIN scene_stash_id x ON x.scene_id = e.scene_id AND x.endpoint = e.endpoint AND x.stash_id = e.entry_id`+where+`
+		ORDER BY e.scene_id, e.endpoint`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: reading entries: %w", err)
 	}

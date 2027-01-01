@@ -39,9 +39,8 @@ import (
 // (resolveRejection).
 
 // conflictResolution is resolveConflict's answer: the entry that reads as
-// the original, why, and what ties the entries together. Winner is reported
-// on the group and nowhere else: `apply` unions stash_ids keeper-first, so
-// the stash_id that survives is the keeper's, not necessarily this one.
+// the original, why, and what ties the entries together. `apply` puts Winner
+// on the keeper, whichever copy carried it (SettledLinks).
 type conflictResolution struct {
 	Endpoint string
 	Winner   string
@@ -62,6 +61,21 @@ func (r conflictResolution) evidence() Evidence {
 		Detail: fmt.Sprintf("%s %s over %s — %s; %s",
 			r.Endpoint, r.Winner, strings.Join(r.Losers, ", "), r.Identity, r.Why),
 	}
+}
+
+// SettledLinks reads back which stash_id won on each endpoint a group's
+// scenes disagreed on.
+func SettledLinks(evs []ledger.Evidence) map[string]string {
+	out := map[string]string{}
+	for _, e := range evs {
+		if e.Kind != "stash_id_resolved" {
+			continue
+		}
+		if f := strings.Fields(e.Detail); len(f) > 2 && f[2] == "over" {
+			out[f[0]] = f[1]
+		}
+	}
+	return out
 }
 
 // resolveConflict decides whether the scenes of a group rejected for a

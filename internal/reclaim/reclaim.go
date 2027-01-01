@@ -454,7 +454,7 @@ func (a *applier) group(ctx context.Context, g ledger.Group, files map[string]le
 		return gr
 	}
 	noteSharedBetweenLosers(plans, fresh.losers)
-	union, err := a.planUnion(ctx, fresh.keeper, fresh.losers, &gr)
+	union, err := a.planUnion(ctx, g, fresh.keeper, fresh.losers, &gr)
 	if err != nil {
 		gr.Errs = append(gr.Errs, err.Error())
 		return gr
@@ -766,7 +766,7 @@ type unionPlan struct {
 }
 
 // planUnion reads what union needs and writes nothing.
-func (a *applier) planUnion(ctx context.Context, keeper *stash.Scene, losers []stash.Scene, gr *GroupReport) (unionPlan, error) {
+func (a *applier) planUnion(ctx context.Context, g ledger.Group, keeper *stash.Scene, losers []stash.Scene, gr *GroupReport) (unionPlan, error) {
 	own, err := a.ownTags(ctx)
 	if err != nil {
 		return unionPlan{}, err
@@ -778,7 +778,11 @@ func (a *applier) planUnion(ctx context.Context, keeper *stash.Scene, losers []s
 	}
 	keeper, p.untag = a.withoutOwnTag(own, keeper, gr)
 
-	update, conflicts := stash.Union(*keeper, own.strippedFrom(losers), stash.DefaultUnionPolicy())
+	rules, err := readLinkRules(ctx, a.l, g)
+	if err != nil {
+		return unionPlan{}, err
+	}
+	update, drops := rules.union(*keeper, own.strippedFrom(losers))
 	fields := unionFields(update)
 	update.ID = keeper.ID
 	p.update = update
@@ -787,10 +791,13 @@ func (a *applier) planUnion(ctx context.Context, keeper *stash.Scene, losers []s
 		Before: snapshotBefore(keeper, fields), After: snapshotAfter(update),
 	}
 	p.step.Edits = names.edits(fields, p.step.Before, p.step.After)
-	for _, c := range conflicts {
-		p.step.Conflicts = append(p.step.Conflicts,
-			fmt.Sprintf("%s: kept %s, dropped %s", c.Endpoint, c.Kept, c.Dropped))
-		p.step.Dropped = append(p.step.Dropped, StashIDDrop{Endpoint: c.Endpoint, Kept: c.Kept, Dropped: c.Dropped})
+	p.step.Dropped = drops
+	for _, d := range drops {
+		line := fmt.Sprintf("%s: kept %s, dropped %s", d.Endpoint, d.Kept, d.Dropped)
+		if d.Kept == "" {
+			line = fmt.Sprintf("%s: %s is not carried over: %s", d.Endpoint, d.Dropped, d.Why)
+		}
+		p.step.Conflicts = append(p.step.Conflicts, line)
 	}
 	return p, nil
 }

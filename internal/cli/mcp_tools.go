@@ -567,8 +567,9 @@ const ownPathsNote = "this server was started with its own --config or --ledger;
 type mcpDrop struct {
 	Group    string `json:"group" show:"no"`
 	Endpoint string `json:"stash_box" show:"no"`
-	Kept     string `json:"kept" show:"no"`
+	Kept     string `json:"kept,omitempty" show:"no"`
 	Dropped  string `json:"dropped" show:"no"`
+	Why      string `json:"why,omitempty" show:"no" jsonschema:"set instead of kept for a link that looks wrong"`
 }
 
 type mcpEffects struct {
@@ -580,7 +581,7 @@ type mcpEffects struct {
 	Unplanned     int       `json:"groups_without_a_keeper" show:"yes" jsonschema:"skipped by apply"`
 	MistagGroups  int       `json:"mistag_groups" show:"yes"`
 	MistagScenes  int       `json:"mistag_scenes" show:"yes" jsonschema:"scenes that get the review tag; their files stay"`
-	DroppedLinks  int       `json:"stash_ids_dropped" show:"yes" jsonschema:"links lost where two entries of one stash-box meet in a group"`
+	DroppedLinks  int       `json:"stash_ids_dropped" show:"yes" jsonschema:"links that stay behind: one of two entries of one stash-box that meet in a group, or a link to a scene of another length than the kept file"`
 	Dropped       []mcpDrop `json:"dropped,omitempty"`
 	QuarantineDir string    `json:"quarantine_dir,omitempty" show:"no"`
 	Notes         []string  `json:"notes,omitempty" show:"yes"`
@@ -651,7 +652,7 @@ func (m *mcpServer) effects(ctx context.Context, _ mcpNoArgs) (mcpEffects, error
 		for _, d := range firstN(drops, mcpDetails) {
 			out.Dropped = append(out.Dropped, mcpDrop{
 				Group: ids(d.Signature), Endpoint: m.text(d.Endpoint, mcpText),
-				Kept: clipText(d.Kept, mcpText), Dropped: clipText(d.Dropped, mcpText),
+				Kept: clipText(d.Kept, mcpText), Dropped: clipText(d.Dropped, mcpText), Why: clipText(d.Why, mcpText),
 			})
 		}
 	}
