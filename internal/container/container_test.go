@@ -87,9 +87,9 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// Real files, as encoders write them.
+// Real files, as ffmpeg writes them: two seconds of its test picture.
 func TestCheckRealClips(t *testing.T) {
-	dir := "../../dev/cove/clips"
+	dir := "testdata/clips"
 	es, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -97,15 +97,15 @@ func TestCheckRealClips(t *testing.T) {
 	n := 0
 	for _, e := range es {
 		b, err := os.ReadFile(dir + "/" + e.Name())
-		if err != nil || len(b) < 1000 {
-			continue
+		if err != nil {
+			t.Fatal(err)
 		}
 		r, err := Check(bytes.NewReader(b), int64(len(b)))
 		if err != nil || r.Problem != "" {
 			t.Errorf("%s: %+v %v", e.Name(), r, err)
 		}
 		if r.Kind == "" {
-			continue
+			t.Errorf("%s is not known", e.Name())
 		}
 		n++
 		if r, _ := Check(bytes.NewReader(b[:len(b)*2/3]), int64(len(b)*2/3)); r.Problem == "" && r.Unsure == "" {
