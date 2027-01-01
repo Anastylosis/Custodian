@@ -26,7 +26,8 @@ var (
 	flagAuditLedger    string
 	flagAuditChecks    string
 	flagAuditPerformer string
-	flagAuditMen       bool
+	flagAuditGenders   []string
+	flagAuditNotGender []string
 	flagAuditLimit     int
 	flagAuditJSON      bool
 	flagAuditLookup    bool
@@ -82,7 +83,7 @@ that is can be corrected with "custodian audit fix".`,
 	f := cmd.Flags()
 	f.StringVar(&flagAuditChecks, "check", "", "only these checks, comma-separated")
 	f.StringVar(&flagAuditPerformer, "performer", "", "only videos listing this performer, by name or alias")
-	f.BoolVar(&flagAuditMen, "men", false, "report missing men too")
+	genderFlags(f, &flagAuditGenders, &flagAuditNotGender)
 	f.IntVar(&flagAuditLimit, "limit", 20, "findings printed per check (0 = all)")
 	f.BoolVar(&flagAuditJSON, "json", false, "emit every finding as JSON")
 	f.BoolVar(&flagAuditLookup, "lookup", false, "first ask the stash-box about linked videos it has not been asked about")
@@ -136,10 +137,11 @@ func runAudit(cmd *cobra.Command, _ []string) error {
 	if flagAuditFiles != "" && flagAuditFiles != filesQuick && flagAuditFiles != filesFull {
 		return fmt.Errorf("audit: --files is %s or %s, not %q", filesQuick, filesFull, flagAuditFiles)
 	}
-	if (flagAuditRefresh || flagAuditEndpoint != "") && !flagAuditLookup {
+	given := cmd.Flags().Changed
+	if (given("refresh") || given("endpoint")) && !flagAuditLookup {
 		return errors.New("audit: --refresh and --endpoint go with --lookup")
 	}
-	if flagAuditFor != 0 && !flagAuditLookup && flagAuditFiles == "" {
+	if given("for") && !flagAuditLookup && flagAuditFiles == "" {
 		return errors.New("audit: --for goes with --lookup or --files")
 	}
 	cfg, l, client, cleanup, err := loadLedgerAndClient(flagAuditLedger)
@@ -147,6 +149,10 @@ func runAudit(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer cleanup()
+	genders, err := gendersOf(cfg, flagAuditGenders, flagAuditNotGender)
+	if err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
 
 	ctx := context.Background()
 	runCtx, release := interruptible(cmd)
@@ -161,7 +167,7 @@ func runAudit(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	world.Only, world.Performer, world.Men = only, flagAuditPerformer, flagAuditMen
+	world.Only, world.Performer, world.Genders = only, flagAuditPerformer, genders
 
 	if flagAuditLookup {
 		if err := auditLookup(runCtx, progress, cfg, l, client, world); err != nil {
@@ -529,7 +535,10 @@ func runAuditOK(cmd *cobra.Command, args []string) error {
 	}
 	world.Only = []string{args[1]}
 	found := audit.Run(world).Findings
-	world.Men = true // --men words a finding differently: settle both
+	// A finding is worded by whom the audit leaves out: settle both.
+	if world.Genders, err = gendersOf(cfg, nil, nil); err != nil {
+		return fmt.Errorf("audit ok: %w", err)
+	}
 	found = append(found, audit.Run(world).Findings...)
 	n := 0
 	done := map[string]bool{}

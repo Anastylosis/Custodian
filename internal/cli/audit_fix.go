@@ -15,7 +15,8 @@ import (
 var (
 	flagFixChecks    string
 	flagFixPerformer string
-	flagFixMen       bool
+	flagFixGenders   []string
+	flagFixNotGender []string
 	flagFixCommit    bool
 	flagFixYes       bool
 )
@@ -50,7 +51,7 @@ default.`,
 	f := cmd.Flags()
 	f.StringVar(&flagFixChecks, "check", "", "the checks whose findings to correct, comma-separated (required)")
 	f.StringVar(&flagFixPerformer, "performer", "", "only videos listing this performer, by name or alias")
-	f.BoolVar(&flagFixMen, "men", false, "add missing men too")
+	genderFlags(f, &flagFixGenders, &flagFixNotGender)
 	f.BoolVar(&flagFixCommit, "commit", false, "actually make the changes")
 	f.BoolVar(&flagFixYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
 	f.StringVar(&flagAuditLedger, "ledger", "", ledgerFlagUsage)
@@ -103,11 +104,15 @@ func runAuditFix(cmd *cobra.Command, ids []string) error {
 		return err
 	}
 	defer cleanup()
+	genders, err := gendersOf(cfg, flagFixGenders, flagFixNotGender)
+	if err != nil {
+		return fmt.Errorf("audit fix: %w", err)
+	}
 	world, err := auditWorld(context.Background(), cfg, l, client)
 	if err != nil {
 		return err
 	}
-	world.Only, world.Performer, world.Men = only, flagFixPerformer, flagFixMen
+	world.Only, world.Performer, world.Genders = only, flagFixPerformer, genders
 	fixes, err := fixesFor(world, ids)
 	if err != nil {
 		return err

@@ -89,13 +89,29 @@
           "description": "only these checks, comma-separated: damaged, link, length, studio, performer-extra, performer-missing, name-says, same-person, bare",
           "type": "string"
         },
+        "genders": {
+          "description": "only performers of these genders: male, female, transgender_male, transgender_female, intersex, non_binary, unknown, or all; without it as the config says",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
         "limit": {
           "description": "how many findings, 25 by default and 100 at most",
           "type": "integer"
         },
-        "men": {
-          "description": "report missing men too; many libraries leave them out on purpose",
-          "type": "boolean"
+        "not_genders": {
+          "description": "all performers but those of these genders",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
         },
         "offset": {
           "description": "where to go on, from next_offset",
@@ -362,6 +378,16 @@
           "description": "whose findings to correct, comma-separated: link, length, studio, performer-extra, performer-missing, name-says",
           "type": "string"
         },
+        "genders": {
+          "description": "only performers of these genders: male, female, transgender_male, transgender_female, intersex, non_binary, unknown, or all; without it as the config says",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        },
         "ids": {
           "description": "only these scenes, by id; without it all with such a finding, except the doubtful",
           "items": {
@@ -372,9 +398,15 @@
             "array"
           ]
         },
-        "men": {
-          "description": "add missing men too",
-          "type": "boolean"
+        "not_genders": {
+          "description": "all performers but those of these genders",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
         },
         "offset": {
           "description": "where the part starts, from next_offset",

@@ -42,6 +42,15 @@ type Config struct {
 	Quarantine Quarantine     `yaml:"quarantine"`
 	Sources    Sources        `yaml:"sources"`
 	MCP        MCP            `yaml:"mcp"`
+	Performers Performers     `yaml:"performers"`
+}
+
+// Performers says which performers commands deal with that add or update them.
+type Performers struct {
+	// Genders are the only ones, when there are any; else NotGenders are left
+	// out.
+	Genders    []string `yaml:"genders"`
+	NotGenders []string `yaml:"not_genders"`
 }
 
 // Sources configures where `custodian canon` looks for canonical durations

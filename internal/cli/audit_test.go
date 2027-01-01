@@ -85,6 +85,7 @@ func (r *auditRig) try(args ...string) (string, error) {
 	var out, errOut bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&errOut)
+	root.SetIn(strings.NewReader(""))
 	root.SetArgs(append(args, "--config", filepath.Join(r.dir, "config.yaml"), "--ledger", filepath.Join(r.dir, "ledger.sqlite")))
 	err := root.ExecuteContext(context.Background())
 	return out.String(), err

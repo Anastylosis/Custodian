@@ -8,11 +8,12 @@ import (
 )
 
 type mcpAuditArgs struct {
-	Check     string `json:"check,omitempty" jsonschema:"only these checks, comma-separated: damaged, link, length, studio, performer-extra, performer-missing, name-says, same-person, bare"`
-	Performer string `json:"performer,omitempty" jsonschema:"only videos listing this performer, by name or alias"`
-	Men       bool   `json:"men,omitempty" jsonschema:"report missing men too; many libraries leave them out on purpose"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"how many findings, 25 by default and 100 at most"`
-	Offset    int    `json:"offset,omitempty" jsonschema:"where to go on, from next_offset"`
+	Check      string   `json:"check,omitempty" jsonschema:"only these checks, comma-separated: damaged, link, length, studio, performer-extra, performer-missing, name-says, same-person, bare"`
+	Performer  string   `json:"performer,omitempty" jsonschema:"only videos listing this performer, by name or alias"`
+	Genders    []string `json:"genders,omitempty" jsonschema:"only performers of these genders: male, female, transgender_male, transgender_female, intersex, non_binary, unknown, or all; without it as the config says"`
+	NotGenders []string `json:"not_genders,omitempty" jsonschema:"all performers but those of these genders"`
+	Limit      int      `json:"limit,omitempty" jsonschema:"how many findings, 25 by default and 100 at most"`
+	Offset     int      `json:"offset,omitempty" jsonschema:"where to go on, from next_offset"`
 }
 
 type mcpFinding struct {
@@ -55,6 +56,10 @@ func (m *mcpServer) audit(ctx context.Context, in mcpAuditArgs) (mcpAuditOut, er
 	if in.Limit < 0 || in.Offset < 0 {
 		return mcpAuditOut{}, mcpInvalid("limit and offset cannot be negative")
 	}
+	genders, err := gendersOf(m.cfg, in.Genders, in.NotGenders)
+	if err != nil {
+		return mcpAuditOut{}, mcpInvalid("%v", err)
+	}
 	l, err := m.open()
 	if err != nil {
 		return mcpAuditOut{}, err
@@ -68,7 +73,7 @@ func (m *mcpServer) audit(ctx context.Context, in mcpAuditArgs) (mcpAuditOut, er
 	if err != nil {
 		return mcpAuditOut{}, err
 	}
-	world.Only, world.Performer, world.Men = only, in.Performer, in.Men
+	world.Only, world.Performer, world.Genders = only, in.Performer, genders
 	rep := audit.Run(world)
 
 	out := mcpAuditOut{

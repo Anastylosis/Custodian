@@ -1365,7 +1365,7 @@ custodian audit --json                   # every finding
 | `length` | none of the video's files is near the length of the linked scene: a wrong link, or a cut copy. Another cut that at least three others have is left out, unless it is under three quarters or over four thirds of the entry |
 | `studio` | another studio than the linked scene has. A studio and its parent count as the same |
 | `performer-extra` | a performer the linked scene doesn't list |
-| `performer-missing` | a performer the linked scene lists and your library doesn't. Men only with `--men`, as many libraries leave them out on purpose |
+| `performer-missing` | a performer the linked scene lists and your library doesn't. Without men, as many libraries leave them out on purpose: [`performers`](#performers) changes that |
 | `name-says` | the file name holds the name of a performer you have, and the video doesn't list them. Names made only of words your file names are full of are left out |
 | `same-person` | two performers with one stash-box link, or one's name is the other's alias |
 | `bare` | no title, performers, studio or link |
@@ -1456,7 +1456,7 @@ video since.
 |---|---|---|
 | `--check` | | whose findings to correct, comma-separated (required) |
 | `--performer` | | only videos listing this performer |
-| `--men` | off | add missing men too |
+| `--genders`, `--not-genders` | [`performers`](#performers) | whose missing performers to add |
 | `--commit` | off | make the changes |
 | `--yes` | off | skip the typed `YES` |
 
@@ -1761,6 +1761,10 @@ sources:
 mcp:                             # what an AI app may do (custodian mcp)
   allow: []                      # any of ledger, apply, organize, identify
   caption_dirs: {}               # name: folder with loose subtitles
+
+performers:                      # whom audit is about
+  genders: []                    # only these
+  not_genders: [male]            # everybody but these
 ```
 
 ### `stash`
@@ -2004,6 +2008,13 @@ Read by `custodian mcp` only. `allow` lists what an AI app may do beyond reading
 previewing, and an unknown name in it stops the server from starting. `caption_dirs`
 gives folders with loose subtitles a name the AI can use; each needs its full path,
 or one in the media server's own notation. See [`custodian mcp`](#custodian-mcp).
+
+### `performers`
+
+Which performers `audit` is about, by gender: `male`, `female`,
+`transgender_male`, `transgender_female`, `intersex`, `non_binary` and `unknown`. `genders`
+names those you want, `not_genders` those you don't; `genders` wins when it names any.
+Without either in your config, men are left out. `not_genders: []` takes everybody.
 
 ### Retired keys
 

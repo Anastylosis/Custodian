@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Anastylosis/Custodian/internal/gender"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	stash "github.com/Anastylosis/stash-go"
 )
@@ -16,6 +17,7 @@ func ref(id string) ledger.StashIDRef { return ledger.StashIDRef{Endpoint: box, 
 // library has two women, a man, and a studio under a network.
 func library() World {
 	return World{
+		Genders: gender.Filter{Not: []string{"male"}},
 		People: []Person{
 			{ID: "1", Name: "Ada Example", Gender: "FEMALE", Aliases: []string{"Ada E"}, StashIDs: []ledger.StashIDRef{ref("p-ada")}},
 			{ID: "2", Name: "Bea Sample", Gender: "FEMALE"},
@@ -47,7 +49,7 @@ func TestAgainstTheEntry(t *testing.T) {
 		note   string
 	}{
 		"all agree":          {func(*scene, *entry, *World) {}, "", ""},
-		"missing man, asked": {func(_ *scene, _ *entry, w *World) { w.Men = true }, "performer-missing: Ada Example | Carl Instance", ""},
+		"missing man, asked": {func(_ *scene, _ *entry, w *World) { w.Genders = gender.Filter{} }, "performer-missing: Ada Example | Carl Instance", ""},
 		"missing woman":      {func(_ *scene, e *entry, _ *World) { e.Performers[1] = ledger.EntryPerson{ID: "x", Name: "Dee"} }, "performer-missing: Ada Example | Dee", ""},
 		"nobody listed":      {func(s *scene, _ *entry, _ *World) { s.Performers = nil }, "performer-missing: nobody | Ada", ""},
 		"found by local id": {func(_ *scene, e *entry, _ *World) {
@@ -159,7 +161,7 @@ func TestNamesAndBareScenes(t *testing.T) {
 }
 
 func TestSamePerson(t *testing.T) {
-	w := World{People: []Person{
+	w := World{Genders: gender.Filter{Not: []string{"male"}}, People: []Person{
 		{ID: "1", Name: "Ada Example"},
 		{ID: "2", Name: "Adele Other", Aliases: []string{"ada example"}},
 		{ID: "3", Name: "Bea", StashIDs: []ledger.StashIDRef{ref("b")}},

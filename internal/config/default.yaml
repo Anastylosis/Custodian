@@ -292,3 +292,14 @@ mcp:
   #   caption_dirs:
   #     downloads: /home/me/subtitles
   caption_dirs: {}
+
+# === Performers by gender ===
+#
+# Which performers `audit` reports as missing. Of: male, female, transgender_male, transgender_female, intersex,
+# non_binary, and unknown for those with none stated.
+performers:
+  # Only these, e.g. [female] or [female, transgender_female]. When it names
+  # any, not_genders is not looked at. [all] is everybody.
+  genders: []
+  # All but these. Empty it to have men too.
+  not_genders: [male]

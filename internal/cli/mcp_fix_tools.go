@@ -20,10 +20,11 @@ func (m *mcpServer) addFixTools(s *mcp.Server) {
 }
 
 type mcpFixArgs struct {
-	Check     string   `json:"check,omitempty" jsonschema:"whose findings to correct, comma-separated: link, length, studio, performer-extra, performer-missing, name-says"`
-	IDs       []string `json:"ids,omitempty" jsonschema:"only these scenes, by id; without it all with such a finding, except the doubtful"`
-	Performer string   `json:"performer,omitempty" jsonschema:"only videos listing this performer, by name or alias"`
-	Men       bool     `json:"men,omitempty" jsonschema:"add missing men too"`
+	Check      string   `json:"check,omitempty" jsonschema:"whose findings to correct, comma-separated: link, length, studio, performer-extra, performer-missing, name-says"`
+	IDs        []string `json:"ids,omitempty" jsonschema:"only these scenes, by id; without it all with such a finding, except the doubtful"`
+	Performer  string   `json:"performer,omitempty" jsonschema:"only videos listing this performer, by name or alias"`
+	Genders    []string `json:"genders,omitempty" jsonschema:"only performers of these genders: male, female, transgender_male, transgender_female, intersex, non_binary, unknown, or all; without it as the config says"`
+	NotGenders []string `json:"not_genders,omitempty" jsonschema:"all performers but those of these genders"`
 	mcpPage
 }
 
@@ -49,7 +50,11 @@ func (m *mcpServer) fixPreview(ctx context.Context, in mcpFixArgs) (mcpJobOf[mcp
 			return mcpJobOf[mcpPreviewOf[mcpFixEntry]]{}, mcpInvalid("%s", strings.ReplaceAll(strings.TrimPrefix(err.Error(), "audit fix: "), "--check", "check"))
 		}
 	}
-	return runPreview(ctx, m, toolFixPreview, in.mcpPage, in.Check != "" || len(in.IDs) > 0 || in.Performer != "" || in.Men, func(ctx context.Context, j *jobs.Job) (*previewed[mcpFixEntry], error) {
+	genders, err := gendersOf(m.cfg, in.Genders, in.NotGenders)
+	if err != nil {
+		return mcpJobOf[mcpPreviewOf[mcpFixEntry]]{}, mcpInvalid("%v", err)
+	}
+	return runPreview(ctx, m, toolFixPreview, in.mcpPage, in.Check != "" || len(in.IDs) > 0 || in.Performer != "" || len(in.Genders)+len(in.NotGenders) > 0, func(ctx context.Context, j *jobs.Job) (*previewed[mcpFixEntry], error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -66,7 +71,7 @@ func (m *mcpServer) fixPreview(ctx context.Context, in mcpFixArgs) (mcpJobOf[mcp
 		if err != nil {
 			return nil, err
 		}
-		world.Only, world.Performer, world.Men = only, in.Performer, in.Men
+		world.Only, world.Performer, world.Genders = only, in.Performer, genders
 		fixes, err := fixesFor(world, in.IDs)
 		if err != nil {
 			return nil, mcpInvalid("%s", m.text(strings.TrimPrefix(err.Error(), "audit fix: "), mcpLongText))
@@ -104,9 +109,7 @@ func (m *mcpServer) fixPreview(ctx context.Context, in mcpFixArgs) (mcpJobOf[mcp
 			if in.Performer != "" {
 				command += " --performer " + quoteArg(in.Performer)
 			}
-			if in.Men {
-				command += " --men"
-			}
+			command += genderArgs(in.Genders, in.NotGenders)
 			for _, id := range in.IDs {
 				command += " " + quoteArg(id)
 			}

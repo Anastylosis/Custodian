@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/Anastylosis/Custodian/internal/evidence"
+	"github.com/Anastylosis/Custodian/internal/gender"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"golang.org/x/text/unicode/norm"
 )
@@ -71,9 +72,9 @@ type World struct {
 	// Leaving are scenes about to go as duplicates: nobody will fix them.
 	Leaving map[string]bool
 	Settled []ledger.AuditOK
-	// Men reports missing men too; leaving them out is a habit of many
-	// libraries, not a mistake.
-	Men bool
+	// Genders are the performers worth reporting as missing; leaving men out
+	// is a habit of many libraries.
+	Genders gender.Filter
 	// Only, when not empty, is the checks to run.
 	Only []string
 	// Performer, when not empty, keeps to scenes listing them, by name.
@@ -471,7 +472,7 @@ func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding
 	on := &Fix{Seen: sc, Doubt: doubt}
 	for _, e := range found {
 		for _, q := range e.Performers {
-			if !r.Men && r.isMan(q) || slices.Contains(missing, q.Name) ||
+			if !r.wanted(q) || slices.Contains(missing, q.Name) ||
 				slices.ContainsFunc(sc.Performers, func(p ledger.AuditPerson) bool { return r.same(p, q, e.Endpoint) }) {
 				continue
 			}
@@ -491,12 +492,13 @@ func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding
 	}
 }
 
-func (r *run) isMan(q ledger.EntryPerson) bool {
+// wanted reports whether a performer an entry lists is worth reporting.
+func (r *run) wanted(q ledger.EntryPerson) bool {
 	g := q.Gender
 	if p := r.people[q.LocalID]; g == "" && p != nil {
 		g = p.Gender
 	}
-	return strings.EqualFold(g, "male")
+	return r.Genders.Allows(g)
 }
 
 // same compares a scene's performer with an entry's: by stash-box id, by the
@@ -605,7 +607,7 @@ func (r *run) nameSays(sc *ledger.AuditScene, at Finding) {
 			}
 			i += n - 1 // these words are taken
 			if !slices.ContainsFunc(who, func(p *person) bool { return listed[p] }) &&
-				(r.Men || !strings.EqualFold(who[0].Gender, "male")) && !r.everyday(words[i-n+1:i+1]) {
+				r.Genders.Allows(who[0].Gender) && !r.everyday(words[i-n+1:i+1]) {
 				name := who[0].Name
 				if fold(name) != said {
 					name += ", as " + said // an alias may be a character, or anybody
