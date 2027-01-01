@@ -61,7 +61,11 @@ func (s *Server) FindStudios(ctx context.Context, filter stash.StudioFilter, pag
 		}
 		all := make([]stash.Studio, 0, len(ss))
 		for _, st := range ss {
-			all = append(all, stash.Studio{ID: strconv.Itoa(st.ID), Name: st.Name, Aliases: st.Aliases})
+			out := stash.Studio{ID: strconv.Itoa(st.ID), Name: st.Name, Aliases: st.Aliases}
+			if st.ParentID != nil {
+				out.ParentStudio = &stash.Studio{ID: strconv.Itoa(*st.ParentID), Name: deref(st.ParentName)}
+			}
+			all = append(all, out)
 		}
 		s.creators.studios = all
 	}

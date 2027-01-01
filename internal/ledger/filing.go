@@ -14,6 +14,7 @@ type FilingScene struct {
 	SceneID    string
 	Title      string
 	Date       string
+	StudioID   string
 	StudioName string
 	Performers []string
 	FileID     string
@@ -39,7 +40,7 @@ const filingPerformerSep = "\x1f"
 // need instead of paging Stash directly.
 func (l *Ledger) FilingInputs(ctx context.Context, filter FilingFilter) ([]FilingScene, error) {
 	query := `
-		SELECT s.id, s.title, s.date, s.studio_name, f.id, f.path, f.basename,
+		SELECT s.id, s.title, s.date, s.studio_id, s.studio_name, f.id, f.path, f.basename,
 		       f.height, f.size, f.duration,
 		       (SELECT GROUP_CONCAT(sp.name, char(31)) FROM scene_performer sp WHERE sp.scene_id = s.id)
 		FROM scene s
@@ -62,7 +63,7 @@ func (l *Ledger) FilingInputs(ctx context.Context, filter FilingFilter) ([]Filin
 	for rows.Next() {
 		var fs FilingScene
 		var performers sql.NullString
-		if err := rows.Scan(&fs.SceneID, &fs.Title, &fs.Date, &fs.StudioName,
+		if err := rows.Scan(&fs.SceneID, &fs.Title, &fs.Date, &fs.StudioID, &fs.StudioName,
 			&fs.FileID, &fs.Path, &fs.Basename, &fs.Height, &fs.Size, &fs.Duration, &performers); err != nil {
 			return nil, fmt.Errorf("ledger: scanning filing input row: %w", err)
 		}

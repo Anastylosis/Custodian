@@ -203,6 +203,10 @@ func scanFiles(ctx context.Context, l *ledger.Ledger, cfg *config.Config, client
 			opts.Fixed = nr
 		}
 	}
+	var err error
+	if opts.Studios, err = organize.StudioPaths(ctx, &cfg.Organize, client); err != nil {
+		return nil, err
+	}
 	return organize.Scan(ctx, l, cfg, opts)
 }
 

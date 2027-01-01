@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -211,6 +212,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Scan.DurationDiffSeconds < 0 {
 		return fmt.Errorf("config: scan.duration_diff_seconds must be >= 0, got %v", c.Scan.DurationDiffSeconds)
+	}
+	if name := path.Base(c.Organize.PathTemplate); strings.Contains(name, "{studio_path}") {
+		return errors.New("config: organize.path_template: {studio_path} is one or more folders, so it cannot be in the file name; use {studio} there")
 	}
 	for _, part := range strings.Split(c.Organize.PathTemplate, "/") {
 		if part == ".." {

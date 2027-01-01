@@ -39,6 +39,9 @@ type ScanOptions struct {
 	Disk server.FollowsDisk
 	// ServerName names that server in the reason.
 	ServerName string
+	// Studios is every studio's folder names for {studio_path}, by studio id:
+	// see StudioPaths.
+	Studios map[string][]string
 }
 
 // ScanResult summarizes the scan for the CLI and carries the per-scene entries.
@@ -115,7 +118,7 @@ func Scan(ctx context.Context, l *ledger.Ledger, cfg *config.Config, opts ScanOp
 			res.MultiFileWarning++
 		}
 
-		scene, file := filingScene(fs)
+		scene, file := filingScene(fs, opts.Studios)
 		target, skipReason := ComputeTargetPath(scene, file, orgCfg)
 
 		e := &Entry{SceneID: fs.SceneID, FileID: fs.FileID, CurrentPath: fs.Path, Size: fs.Size}
@@ -271,10 +274,17 @@ func conflict(e *Entry, res *ScanResult, reason string) {
 // filingScene builds the stash-go Scene/File pair ComputeTargetPath expects
 // out of one ledger.FilingScene. Only the fields extractVars (template.go)
 // reads are populated.
-func filingScene(fs ledger.FilingScene) (*stash.Scene, *stash.File) {
+func filingScene(fs ledger.FilingScene, studios map[string][]string) (*stash.Scene, *stash.File) {
 	var studio *stash.Studio
 	if fs.StudioName != "" {
 		studio = &stash.Studio{Name: fs.StudioName}
+		if names := studios[fs.StudioID]; len(names) > 0 {
+			// The parents, each above the last.
+			for st, i := studio, len(names)-2; i >= 0; i-- {
+				st.ParentStudio = &stash.Studio{Name: names[i]}
+				st = st.ParentStudio
+			}
+		}
 	}
 	performers := make([]stash.Performer, len(fs.Performers))
 	for i, name := range fs.Performers {

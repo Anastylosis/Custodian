@@ -1786,6 +1786,7 @@ Template variables, filled from the scene's metadata:
 | `{performer}` | primary performer, per `performer_strategy` |
 | `{performers}` | all performers joined by `_`, omitted entirely above `max_performers_in_filename` |
 | `{studio}` | studio name |
+| `{studio_path}` | the studio under its parents, a folder each: `Network/Studio`, or just `Studio` without a parent. For folders only, not the file name |
 | `{title}` | scene title |
 | `{date}` | scene date, `YYYY-MM-DD` |
 | `{year}` | the first four characters of the date |
@@ -1813,6 +1814,13 @@ Two studio-first alternatives, for a Whisparr-compatible layout:
 ```yaml
 path_template: "{studio}/{date} - {title}/{date}_{performer}-{title}_{resolution}.{ext}"
 path_template: "{studio}/{date}_{performer}-{title}_{resolution}.{ext}"
+```
+
+With parent studios as folders, the parents are read from the server on every
+run, so a studio given a parent there moves with the next `custodian file`:
+
+```yaml
+path_template: "{studio_path}/{year}/{date} - {performers} - {title}.{ext}"
 ```
 
 A scene with no studio is left where it is under these (`{studio} is

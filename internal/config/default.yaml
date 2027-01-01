@@ -82,6 +82,9 @@ organize:
   #
   # Studio-first minimal (simpler, one level deep):
   # path_template: "{studio}/{date}_{performer}-{title}_{resolution}.{ext}"
+  #
+  # With the studio's parents as folders above it (Network/Studio):
+  # path_template: "{studio_path}/{year}/{date} - {performers} - {title}.{ext}"
 
   # How spaces are rendered in filename components.
   space_char: "."              # "Some Performer" → "Some.Performer" in filenames

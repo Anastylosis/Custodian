@@ -5,6 +5,7 @@ package organize
 import (
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -76,6 +77,7 @@ func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfi
 		"year":       "",
 		"performer":  "",
 		"studio":     "",
+		studioPath:   "",
 		"resolution": "",
 		"ext":        "",
 	}
@@ -86,6 +88,7 @@ func extractVars(scene *stash.Scene, file *stash.File, cfg *config.OrganizeConfi
 
 	if scene.Studio != nil && scene.Studio.Name != "" {
 		vars["studio"] = scene.Studio.Name
+		vars[studioPath] = strings.Join(studioNames(scene.Studio), folderSep)
 	}
 
 	// Performer selection.
@@ -182,13 +185,48 @@ func substituteVars(s string, vars map[string]string, spaceChar string) string {
 		if !ok {
 			return ph
 		}
-		rendered := sanitizeValue(val)
-		if spaceChar != " " && spaceChar != "" {
-			rendered = strings.ReplaceAll(rendered, " ", spaceChar)
+		if ph == "{"+studioPath+"}" {
+			parts := strings.Split(val, folderSep)
+			for i, part := range parts {
+				parts[i] = spaced(sanitizeValue(part), spaceChar)
+			}
+			return strings.Join(parts, "/")
 		}
-		return rendered
+		return spaced(sanitizeValue(val), spaceChar)
 	})
 }
+
+// spaced writes v's spaces as spaceChar.
+func spaced(rendered, spaceChar string) string {
+	if spaceChar != " " && spaceChar != "" {
+		return strings.ReplaceAll(rendered, " ", spaceChar)
+	}
+	return rendered
+}
+
+// studioPath is the one variable that is more than one folder: the studio
+// under its parents. folderSep is between its names until they are cleaned,
+// since a studio's own name may hold a slash.
+const (
+	studioPath = "studio_path"
+	folderSep  = "\x1f"
+)
+
+// studioNames is st's parents, topmost first, and st itself. One named like
+// the folder above it gets no folder of its own.
+func studioNames(st *stash.Studio) []string {
+	var names []string
+	for ; st != nil && st.Name != "" && len(names) < maxStudioDepth; st = st.ParentStudio {
+		if n := len(names); n == 0 || !strings.EqualFold(names[n-1], st.Name) {
+			names = append(names, st.Name)
+		}
+	}
+	slices.Reverse(names)
+	return names
+}
+
+// maxStudioDepth bounds a chain of parents, which a server may have in a ring.
+const maxStudioDepth = 10
 
 var placeholderRe = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
 
@@ -389,7 +427,12 @@ func lostComponent(tmpl, rendered string, vars map[string]string) string {
 		}
 		return strings.Count(strings.Trim(d, "/"), "/") + 1
 	}
-	if folders(rendered) < folders(tmpl) {
+	want := folders(tmpl)
+	if strings.Contains(path.Dir(tmpl), "{"+studioPath+"}") {
+		// A parent whose name came to nothing counts as lost too.
+		want += strings.Count(vars[studioPath], folderSep)
+	}
+	if folders(rendered) < want {
 		for key, v := range vars {
 			if v == "" && strings.Contains(path.Dir(tmpl), "{"+key+"}") {
 				return "not fileable: {" + key + "} is missing, and it names a folder in path_template"
