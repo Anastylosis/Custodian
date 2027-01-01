@@ -70,6 +70,13 @@ and `--commit` asks you to type `YES` first.
 brew install anastylosis/tap/custodian
 ```
 
+**Scoop** (Windows)
+
+```powershell
+scoop bucket add anastylosis https://github.com/Anastylosis/homebrew-tap
+scoop install anastylosis/custodian
+```
+
 **Arch Linux** (AUR)
 
 ```sh
