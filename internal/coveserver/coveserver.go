@@ -245,27 +245,32 @@ func (s *Server) scenes(ctx context.Context, ids []int) ([]stash.Scene, error) {
 }
 
 func (s *Server) videos(ctx context.Context, ids []int) ([]*cove.Video, error) {
+	return readEach(ctx, s.concurrency, "video", ids, s.getVideo)
+}
+
+// readEach reads things one by one, several at a time; one that is gone is nil.
+func readEach[T any](ctx context.Context, concurrency int, kind string, ids []int, read func(context.Context, int) (*T, error)) ([]*T, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	out := make([]*cove.Video, len(ids))
+	out := make([]*T, len(ids))
 	next := make(chan int)
 	var (
 		wg       sync.WaitGroup
 		once     sync.Once
 		firstErr error
 	)
-	workers := max(1, min(s.concurrency, len(ids)))
+	workers := max(1, min(concurrency, len(ids)))
 	for range workers {
 		wg.Go(func() {
 			for i := range next {
-				v, err := s.getVideo(ctx, ids[i])
+				v, err := read(ctx, ids[i])
 				switch {
 				case err == nil:
 					out[i] = v
 				case errors.Is(err, cove.ErrNotFound):
 				default:
 					once.Do(func() {
-						firstErr = fmt.Errorf("cove: reading video %d: %w", ids[i], err)
+						firstErr = fmt.Errorf("cove: reading %s %d: %w", kind, ids[i], err)
 						cancel()
 					})
 				}

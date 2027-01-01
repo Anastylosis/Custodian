@@ -42,6 +42,7 @@ var chain = []struct{ name, what string }{
 	{"file", "move and rename files to match the organize template"},
 	{"captions", "match loose subtitles to scenes and move them into place"},
 	{"audit", "report details and files that look wrong, changing nothing"},
+	{"refresh", "bring details in step with the stash-boxes"},
 	{"groups", "list duplicate-candidate groups"},
 	{"log", "print the mutation log"},
 	{"status", "print where the library stands"},
@@ -114,6 +115,7 @@ Run the commands in the order below.`,
 	root.AddCommand(newGroupsCmd())
 	root.AddCommand(newLogCmd())
 	root.AddCommand(newAuditCmd())
+	root.AddCommand(newRefreshCmd())
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newConfigCmd())
 	root.AddCommand(newDoctorCmd())

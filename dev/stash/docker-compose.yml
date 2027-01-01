@@ -1,0 +1,16 @@
+# Throwaway Stash for the refresh test (dev/stash/run-tests.sh). Pinned to the
+# release in the README's table; bump deliberately.
+name: custodian-ci-stash
+services:
+  stash:
+    image: stashapp/stash:v0.32.1
+    restart: "no"
+    environment:
+      STASH_CONFIG_FILE: /data/config.yml
+      STASH_PORT: "9999"
+    ports:
+      - "127.0.0.1:${STASH_PORT:-9997}:9999"
+    tmpfs:
+      - /data
+    volumes:
+      - ../cove/clips:/media:ro

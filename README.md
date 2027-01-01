@@ -159,13 +159,14 @@ custodian prune --commit    # weeks later: delete them for good
 | `rejudge` | re-check groups against those runtimes |
 | `plan` | choose the copy to keep in every group |
 | `apply` | merge metadata into the keeper and quarantine the rest |
-| `undo` | reverse an apply |
+| `undo` | reverse an apply, a refresh or an audit fix |
 | `prune` | delete quarantined duplicates once they are old enough |
 | `adopt` | after changing servers: take over what the earlier ledger quarantined |
 | `file` | move and rename files to match your folder template |
 | `captions` | match loose subtitle files to their videos |
 | `identify` | link scenes to a stash-box, only when you ask |
 | `groups` | list, review side by side, confirm or dismiss duplicate groups |
+| `refresh` | keep details, performers, studios and tags in step with the stash-boxes, once or every month |
 | `status` | summarize the library and what can be reclaimed |
 | `audit` | report wrong-looking details and damaged files; `audit fix` corrects the details you pick |
 | `log` | show every change Custodian has made |

@@ -295,7 +295,9 @@ mcp:
 
 # === Performers by gender ===
 #
-# Which performers `audit` reports as missing. Of: male, female, transgender_male, transgender_female, intersex,
+# Which performers `refresh` adds, makes and updates, and `audit` reports as
+# missing. One that is left out is not touched at all: not taken off a video
+# either. Of: male, female, transgender_male, transgender_female, intersex,
 # non_binary, and unknown for those with none stated.
 performers:
   # Only these, e.g. [female] or [female, transgender_female]. When it names
@@ -399,6 +401,20 @@ commands:
     limit: 0
     quarantine_dir: ""            # empty: quarantine.dir
     submit_fingerprints: false
+  refresh:
+    create: [performers, studios, tags]
+    differences: false
+    endpoint: []
+    for: 0s
+    genders: []                   # empty: performers.genders
+    json: false
+    limit: 20
+    max_age: 24h                  # go by answers up to this old
+    max_changes: 0                # change nothing when more would change; 0: no limit
+    not_genders: []               # empty: performers.not_genders
+    overwrite: []
+    skip_tags: []
+    what: [title, date, details, studio, performers, tags, performer-details, studio-details, tag-details]
   rejudge:
     trimmed_pct: 5
     trimmed_seconds: 90

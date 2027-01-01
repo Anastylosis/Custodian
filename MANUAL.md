@@ -76,7 +76,7 @@ Each step reads what the last one wrote into the ledger. `canon` and `rejudge`
 are optional and only matter for groups whose copies disagree on runtime.
 `identify` is opt-in and off by default — it never runs unless you pass
 `--via` — and feeds newly-identified scenes back through the chain above on
-your next `sync`. `undo` reverses an `apply`. `file` and `captions` are
+your next `sync`. `refresh` keeps the details of linked scenes up to date. `undo` reverses an `apply`. `file` and `captions` are
 hygiene that rides along with the library rather than steps in the chain.
 
 Running `custodian` with no arguments prints this list.
@@ -397,6 +397,159 @@ ledger and reports how many scenes gained a `stash_id`.
 | `--commit` | off | actually write to Stash |
 | `--yes` | off | skip the interactive YES prompt (still needs `--commit`) |
 | `--ledger PATH` | — | ledger file to use |
+
+### `custodian refresh`
+
+Keeps your library in step with the stash-boxes it is linked to, such as StashDB or
+ThePornDB: when somebody corrects a date, renames a tag or adds a performer there, it
+comes over. What is missing in your library is made. **Dry run by default.**
+
+```sh
+custodian refresh                                # ask, and show what would change
+custodian refresh --commit                       # do it, after a typed YES
+custodian refresh 1234 1240                      # only these videos
+custodian refresh --what tags,tag-details        # only tags
+custodian refresh --genders female               # only add and update women
+custodian undo --run 61                          # take a run back
+```
+
+**Whose word counts.** It remembers what each stash-box said the last time, so it can
+tell who changed something since:
+
+| Since the last time | What happens |
+|---|---|
+| changed on the box | it comes over |
+| changed by you | yours stays |
+| changed on both sides | yours stays, and the report says so |
+| a tag, performer, alias or URL added on the box | added |
+| one the box took off | taken off, unless another box still lists it |
+| one you took off | stays off |
+| one you added | stays |
+| empty on the box | nothing: an empty answer never clears anything |
+
+The first time there is nothing to remember. It then only fills in what is empty and
+adds what is missing, and lists what is different: `--differences` shows all of it. Where the
+box is right after all, say so with `--overwrite`, for example `--overwrite date,title`.
+
+**What it covers.** `--what` takes any of these; the ones in bold are on by default.
+
+| | |
+|---|---|
+| of videos | **`title`**, **`date`**, **`details`**, **`studio`**, **`performers`**, **`tags`**, `code`, `director`, `urls` |
+| of what they refer to | **`performer-details`**, **`studio-details`**, **`tag-details`**: names, aliases, birthdates, descriptions, parent studios and so on, and a picture where there is none |
+
+Only what is linked to a stash-box is looked at: videos by their link, and performers, studios and
+tags by theirs. Use [`identify`](#custodian-identify) to link videos first.
+
+**What is made.** A performer, studio or tag your library doesn't have is made with its
+details, picture and link, and a studio with its parent. `--create tags` makes only tags,
+`--create none` nothing; what is left out is then listed. Before making one it looks for
+it by link, by name and by alias, so it doesn't make a second "Blonde Hair". A name two of
+your performers share is left to you.
+
+**Only some performers.** Say whom you want in the config, once for `refresh` and `audit`:
+
+```yaml
+performers:
+  genders: [female, transgender_female]   # only these, or
+  not_genders: [male]                     # everybody but these (this is the default)
+```
+
+The genders are `male`, `female`, `transgender_male`, `transgender_female`, `intersex`,
+`non_binary` and `unknown`, for those with none stated. `genders` wins when both are
+set. `--genders` and `--not-genders` do the same for one run, and `--genders all` takes
+everybody. The others are left alone altogether: not added to videos, not taken off, not updated.
+
+**Several stash-boxes.** All the server has are asked, in its order, and each field comes from
+the first that has something in it: the title, and the list of tags or performers too.
+`--endpoint` picks some, by name or address, the most trusted first:
+`--endpoint StashDB,ThePornDB`. A tag the first one takes off stays while another lists it.
+
+**How long it takes.** About half a second for every performer, studio, tag and
+video, so the first run over a large library takes hours. The answers are kept
+in the ledger, also by a dry run, and are good for a day (`--max-age`). Stop it
+with Ctrl-C whenever you like, or give it a time, such as `--for 2h`: the next run
+goes on from there. What it hasn't asked about yet stays as it is.
+
+**On Cove.** Cove passes on fewer details than Stash. For performers that are already
+there it follows the name, disambiguation, gender, birthdate, country, aliases and
+URLs, and for studios the name, aliases, URLs and parent. A new performer gets
+all Cove has.
+
+Video covers and the order of tags (their parents) are never touched.
+
+#### Once a month by itself
+
+Run it by hand until a dry run has nothing surprising left. Then let the computer do it,
+with a limit on how much one run may change:
+
+```yaml
+commands:
+  refresh:
+    max_changes: 500      # change nothing when more than this would
+    for: 6h
+```
+
+*cron* (Linux, macOS), at 3:00 on the first of the month:
+
+```cron
+STASH_API_KEY=your-key
+0 3 1 * * /usr/local/bin/custodian refresh --commit --yes >> $HOME/custodian-refresh.log 2>&1
+```
+
+*systemd*, which also catches up when the computer was off:
+
+```ini
+# ~/.config/systemd/user/custodian-refresh.service
+[Service]
+Type=oneshot
+# Holds STASH_API_KEY=your-key, readable only by you.
+EnvironmentFile=%h/.config/custodian/env
+ExecStart=/usr/local/bin/custodian refresh --commit --yes
+
+# ~/.config/systemd/user/custodian-refresh.timer
+[Timer]
+OnCalendar=monthly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user enable --now custodian-refresh.timer
+loginctl enable-linger                     # also when you are not logged in
+journalctl --user -u custodian-refresh     # what it did
+```
+
+*Windows* Task Scheduler, in a command prompt. Set the key for your user first, with
+`setx STASH_API_KEY your-key`:
+
+```bat
+schtasks /Create /TN "Custodian refresh" /SC MONTHLY /D 1 /ST 03:00 /TR "C:\Tools\custodian.exe refresh --commit --yes"
+```
+
+`custodian log` lists every change, and `custodian undo --run` takes a run back: fields
+go back to what they were unless somebody has changed them since, and what the run made
+goes if nothing uses it. Pictures stay.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--what` | see above | what to keep in step, comma-separated, or `all` |
+| `--create` | `performers,studios,tags` | what to make when it is missing, or `none` |
+| `--genders` | `performers.genders` | only performers of these genders, or `all` |
+| `--not-genders` | `performers.not_genders` | all performers but these |
+| `--endpoint` | all | the stash-boxes to go by, the most trusted first |
+| `--skip-tags` | | tags never to add or take off |
+| `--overwrite` | | where the box is right even if you changed it |
+| `--max-age` | `24h` | go by answers up to this old; `0s` asks about everything again |
+| `--for` | | stop asking after this long |
+| `--limit` | `20` | how many entries to print; `0` prints all |
+| `--differences` | off | list what differs and stays |
+| `--max-changes` | | change nothing when more entries than this would change |
+| `--json` | off | print the plan as JSON, and change nothing |
+| `--commit` | off | make the changes |
+| `--yes` | off | skip the typed `YES` |
 
 ### `custodian rejudge`
 
@@ -908,7 +1061,8 @@ names.
 
 Reverses what `apply` did to one group — or, with `--run`, to every group one
 apply invocation quarantined — by reading what it wrote to the mutation log.
-With `--run` it also takes back a run of [`audit fix`](#audit-fix).
+With `--run` it also takes back a run of [`audit fix`](#audit-fix) or
+[`refresh`](#custodian-refresh).
 **Dry run by default.**
 
 1. Remove the quarantine tag from each loser.
@@ -1762,7 +1916,7 @@ mcp:                             # what an AI app may do (custodian mcp)
   allow: []                      # any of ledger, apply, organize, identify
   caption_dirs: {}               # name: folder with loose subtitles
 
-performers:                      # whom audit is about
+performers:                      # whom refresh and audit are about
   genders: []                    # only these
   not_genders: [male]            # everybody but these
 
@@ -1770,6 +1924,8 @@ ledger: ""                       # empty → ~/.local/share/custodian/custodian.
 verbose: 0                       # 1 and 2 are -v and -vv
 
 commands:                        # any option of any command
+  refresh:
+    what: [title, date, tags]
   prune:
     age: 60d
 ```
@@ -2018,7 +2174,7 @@ or one in the media server's own notation. See [`custodian mcp`](#custodian-mcp)
 
 ### `performers`
 
-Which performers `audit` is about, by gender: `male`, `female`,
+Which performers `refresh` and `audit` are about, by gender: `male`, `female`,
 `transgender_male`, `transgender_female`, `intersex`, `non_binary` and `unknown`. `genders`
 names those you want, `not_genders` those you don't; `genders` wins when it names any.
 Without either in your config, men are left out. `not_genders: []` takes everybody.
@@ -2032,8 +2188,9 @@ that lists them all with their defaults.
 
 ```yaml
 commands:
-  prune:
-    age: 60d
+  refresh:
+    what: [title, date, tags]
+    max_changes: 500
   audit fix:
     check: performer-missing
 ```

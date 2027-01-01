@@ -356,3 +356,18 @@ CREATE TABLE IF NOT EXISTS audit_ok (
   decided_at TEXT NOT NULL,
   PRIMARY KEY(subject, name, facts)
 );
+
+-- What the stash-boxes say about everything linked to them, for `custodian
+-- refresh`. base is the part of an answer the library was last made to agree
+-- with: what it holds and the library no longer has, someone took off.
+CREATE TABLE IF NOT EXISTS refresh (
+  kind     TEXT NOT NULL,                -- video | performer | studio | tag
+  item_id  TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  entry_id TEXT NOT NULL,                -- the link when it was asked
+  found    INTEGER NOT NULL,
+  answer   TEXT NOT NULL,
+  asked_at TEXT NOT NULL,
+  base     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(kind, item_id, endpoint)
+);

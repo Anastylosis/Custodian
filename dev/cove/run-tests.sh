@@ -2,7 +2,7 @@
 # Run Custodian's Cove integration tests against the rig, each from a fresh
 # reset. With no arguments, all of them; or name some:
 #
-#   dev/cove/run-tests.sh [seeded] [reclaim] [commands] [disk] [fuzz]
+#   dev/cove/run-tests.sh [seeded] [reclaim] [commands] [refresh] [disk] [fuzz]
 #
 # COVE_PORT (default 5081) is the host port; FUZZ_SEEDS and FUZZ_STEPS
 # (default 10 and 15) size the fuzz cross-check.
@@ -10,7 +10,7 @@ set -eu
 
 cd "$(dirname "$0")"
 HERE=$PWD
-[ $# -gt 0 ] || set -- seeded reclaim commands disk fuzz
+[ $# -gt 0 ] || set -- seeded reclaim commands refresh disk fuzz
 trap './stop-helpers.sh' EXIT
 
 gotest() { # gotest TIMEOUT NAME
@@ -42,6 +42,13 @@ for t in "$@"; do
 		CUSTODIAN_INT_COVE_CMD_URL=$COVE_URL CUSTODIAN_INT_COVE_CMD_USER=$COVE_USER CUSTODIAN_INT_COVE_CMD_PASSWORD=$COVE_PASSWORD \
 			CUSTODIAN_INT_COVE_CMD_MEDIA=$HERE/media CUSTODIAN_INT_COVE_CMD_BOX=$BOX CUSTODIAN_INT_COVE_CMD_BOXDB=$BOXDB \
 			CUSTODIAN_INT_COVE_CMD_SITE=$SITE gotest 10m TestIntegrationCoveCommands
+		./stop-helpers.sh
+		;;
+	refresh)
+		reset commands
+		. ./_run/commands.env
+		CUSTODIAN_INT_REFRESH_URL=$COVE_URL CUSTODIAN_INT_REFRESH_USER=$COVE_USER CUSTODIAN_INT_REFRESH_PASSWORD=$COVE_PASSWORD \
+			CUSTODIAN_INT_REFRESH_BOX=$BOX CUSTODIAN_INT_REFRESH_BOXDB=$BOXDB gotest 10m TestIntegrationRefresh
 		./stop-helpers.sh
 		;;
 	disk)

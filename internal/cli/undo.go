@@ -7,6 +7,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/confirm"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
+	"github.com/Anastylosis/Custodian/internal/refresh"
 	"github.com/spf13/cobra"
 )
 
@@ -47,13 +48,16 @@ run between writes; running the same undo again finishes it. Dry run by
 default.
 
 --run also takes a run of "custodian audit fix", and puts the performers,
-studios and links it changed back, except where someone changed them since.`,
+studios and links it changed back, except where someone changed them since. And
+it takes a run of "custodian refresh": fields go back to what they were unless
+someone changed them since, and what the run made is removed if nothing uses it.
+Pictures it fetched stay. The next refresh does not do it all again.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: runUndo,
 	}
 	cmd.Flags().BoolVar(&flagUndoCommit, "commit", false, "actually reverse the quarantine")
 	cmd.Flags().BoolVar(&flagUndoYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
-	cmd.Flags().Int64Var(&flagUndoRun, "run", 0, "undo everything this run of apply or of audit fix did, instead of naming a signature")
+	cmd.Flags().Int64Var(&flagUndoRun, "run", 0, "undo everything this run of apply, audit fix or refresh did, instead of naming a signature")
 	cmd.Flags().StringVar(&flagUndoQuarantine, "quarantine-dir", "", "the directory apply quarantined into, in the server's path notation; nothing is restored into it")
 	cmd.Flags().StringVar(&flagUndoBackupDir, "backup-dir", "",
 		"accepted for symmetry with apply/prune; undo takes no backup of its own — it only reverses already-logged, already-backed-up writes")
@@ -86,6 +90,9 @@ func runUndo(cmd *cobra.Command, args []string) error {
 		run, err := l.RunByID(ctx, flagUndoRun)
 		if err != nil {
 			return err
+		}
+		if run != nil && run.Kind == refresh.RunKind {
+			return undoRefresh(cmd, client, l, flagUndoRun)
 		}
 		if run != nil && run.Kind == reclaim.FixRun {
 			return runFix(cmd, undoFixAction, flagUndoCommit, flagUndoYes, func(ctx context.Context, o reclaim.FixOptions) (reclaim.FixReport, error) {

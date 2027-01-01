@@ -133,6 +133,8 @@ jobs:
         run: dev/cove/run-tests.sh reclaim
       - name: Commands
         run: dev/cove/run-tests.sh commands
+      - name: Refresh
+        run: dev/cove/run-tests.sh refresh
       - name: Random sessions against a real Cove
         env:
           FUZZ_SEEDS: "10"
@@ -141,3 +143,19 @@ jobs:
       - name: Cove logs
         if: failure()
         run: docker logs custodian-ci-cove-cove-1 2>&1 | tail -n 300
+
+  # refresh makes and changes performers, studios and tags by what a stash-box
+  # says, so it gets a Stash of its own and a fake stash-box.
+  stash-refresh:
+    name: Refresh against a real Stash
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Refresh
+        run: dev/stash/run-tests.sh

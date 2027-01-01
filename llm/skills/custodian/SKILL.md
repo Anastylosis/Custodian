@@ -51,6 +51,7 @@ There is no common JSON format. These commands take `--json`:
 | `custodian status --json` | one object with the totals, such as `ScenesLive`, `GroupsCertain`, `ReclaimableBytes`, `LastSync` |
 | `custodian groups --json` | a list of groups; `--verdict` and `--limit` narrow it |
 | `custodian audit --json` | `findings`, each with `check`, `id`, `here` and `there`, and how much was checked |
+| `custodian refresh --json` | `changes` (each with `changes`, `differ` and `not_done`), `to_make`, and `counts`; it never changes anything |
 | `custodian plan --json` | the groups it planned, with `Keeper` and `Steps` filled in |
 | `custodian doctor --json` | only what the ledger lacks, not whether the setup works |
 
@@ -138,6 +139,13 @@ with the stash-box or the file name: performers, the studio, or a wrong link tak
 off. Without ids it takes every finding of the check, so show the dry run and let the
 user pick. `custodian undo --run <n>` takes it back.
 
+**Keep details in step with the stash-boxes.** `custodian refresh` asks what changed
+there and shows what it would bring over and make. What the user changed themselves
+stays. The first run over a library can take hours: add `--for 10m` and run it again to go
+on, or name videos by id. `--genders` or `--not-genders` choose the performers,
+`--what` the fields. `custodian undo --run <n>` takes it back. MANUAL.md has examples for a monthly
+run; set one up only when asked to.
+
 **See what was done.** `custodian log` lists every write, newest first.
 
 ## Dry runs, and `--commit`
@@ -160,6 +168,8 @@ Always show the dry run first. Agreement to one run does not cover the next one.
   `--include-likely`, less certain subtitle matches are moved too.
 - `custodian identify --commit`. It links scenes to a stash-box. A wrong link
   invents duplicates, so do not suggest it as a routine step.
+- `custodian refresh --commit`. It changes details all over the library and makes
+  performers, studios and tags. Say how many, and name what would be made.
 - `custodian doctor --generate-phashes --commit`. It starts a job on the server
   that can take hours, and blocks other custodian runs until it ends.
 - `custodian groups confirm`, `custodian groups dismiss`,

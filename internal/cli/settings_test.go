@@ -103,6 +103,10 @@ commands:
   prune: {age: 60d, submit_fingerprints: true}
   scan:
     tolerance_pct: 3.5
+  refresh:
+    what: [tags, tag-details]
+    for: 2h
+    skip-tags: []
   audit: {endpoint: https://box.example/graphql, for: 1h}
   captions apply: {dir: /subs}
 `)
@@ -132,6 +136,8 @@ commands:
 		{[]string{"prune"}, map[string]string{"age": "60d", "submit-fingerprints": "true", "ledger": "/somewhere/l.sqlite", "commit": "false"}},
 		{[]string{"prune", "--age", "9d", "--ledger", "x"}, map[string]string{"age": "9d", "ledger": "x"}},
 		{[]string{"scan"}, map[string]string{"tolerance-pct": "3.5", "tolerance-seconds": "120"}},
+		{[]string{"refresh"}, map[string]string{"what": "[tags,tag-details]", "for": "2h0m0s", "skip-tags": "[]", "create": "[performers,studios,tags]"}},
+		{[]string{"refresh", "--what", "title"}, map[string]string{"what": "[title]"}},
 	} {
 		cmd := use(c.args...)
 		for f, want := range c.want {

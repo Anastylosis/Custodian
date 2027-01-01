@@ -210,9 +210,7 @@ func scrapedFromMatch(m cove.MetadataServerVideo) stash.ScrapedScene {
 			sc.Fingerprints = append(sc.Fingerprints, out)
 		}
 	}
-	for _, t := range m.TagNames {
-		sc.Tags = append(sc.Tags, stash.ScrapedTag{Name: t})
-	}
+	sc.Tags = scrapedTags(m)
 	return sc
 }
 

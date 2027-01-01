@@ -29,6 +29,9 @@ type Summary struct {
 	Limit int
 	// ScenesOnly leaves out the groups and bytes, for a run that has none.
 	ScenesOnly bool
+	// EntryCount, when set, is all a run has: videos, performers, studios and
+	// tags it changes, and MakeCount those it makes.
+	EntryCount, MakeCount int
 }
 
 // PromptYES displays the summary and reads from in. Returns true only when
@@ -87,6 +90,14 @@ func formatSummary(s Summary) string {
 	}
 	fmt.Fprintf(&b, "  ABOUT TO %s — this will mutate your %s library.\n", strings.ToUpper(s.Action), server)
 	b.WriteString("================================================================\n")
+	if s.EntryCount > 0 {
+		fmt.Fprintf(&b, "  Entries affected:   %d\n", s.EntryCount)
+		if s.MakeCount > 0 {
+			fmt.Fprintf(&b, "  Entries made:       %d\n", s.MakeCount)
+		}
+		b.WriteString("================================================================\n")
+		return b.String()
+	}
 	if s.ScenesOnly {
 		fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)
 		b.WriteString("================================================================\n")

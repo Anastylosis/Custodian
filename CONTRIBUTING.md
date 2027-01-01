@@ -138,9 +138,10 @@ throwaway Cove 1.9.0 that `dev/cove` boots in Docker, the way CI's
 `Cove integration` job does:
 
 ```sh
-dev/cove/run-tests.sh                  # all four, each from a fresh reset
-dev/cove/run-tests.sh seeded commands  # or pick: seeded, reclaim, commands, fuzz
+dev/cove/run-tests.sh                  # all of them, each from a fresh reset
+dev/cove/run-tests.sh seeded commands  # or pick: seeded, reclaim, commands, refresh, disk, fuzz
 COVE_PORT=5090 FUZZ_SEEDS=3 dev/cove/run-tests.sh fuzz
+dev/stash/run-tests.sh                 # refresh, against a throwaway Stash
 ```
 
 It needs Docker and python3. `reset.sh` wipes `dev/cove/_cove-data` and
