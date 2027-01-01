@@ -1,0 +1,23 @@
+{
+    "version": "__VERSION__",
+    "description": "Finds and resolves duplicate video scenes in a Stash or Cove library",
+    "homepage": "https://github.com/Anastylosis/Custodian",
+    "license": "GPL-3.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Anastylosis/Custodian/releases/download/v__VERSION__/custodian-v__VERSION__-windows-amd64.zip",
+            "hash": "__SHA256_WINDOWS_AMD64__"
+        }
+    },
+    "bin": "custodian.exe",
+    "checkver": {
+        "github": "https://github.com/Anastylosis/Custodian"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Anastylosis/Custodian/releases/download/v$version/custodian-v$version-windows-amd64.zip"
+            }
+        }
+    }
+}
