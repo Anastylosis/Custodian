@@ -110,6 +110,7 @@ const (
 	toolSetup   = "check_setup"
 	toolNext    = "next_step"
 	toolLog     = "show_log"
+	toolAudit   = "audit_library"
 
 	toolPlanPreview     = "plan_preview"
 	toolApplyPreview    = "apply_preview"
@@ -148,7 +149,7 @@ type mcpToolRule struct {
 
 var mcpToolRules = []mcpToolRule{
 	{name: toolStatus}, {name: toolGroups}, {name: toolExplain}, {name: toolEffects},
-	{name: toolSetup}, {name: toolNext}, {name: toolLog}, {name: toolPlanPreview},
+	{name: toolSetup}, {name: toolNext}, {name: toolLog}, {name: toolAudit}, {name: toolPlanPreview},
 	{name: toolApplyPreview, named: true}, {name: toolUndoPreview, named: true},
 	{name: toolFilePreview, named: true}, {name: toolCaptionsPreview, named: true},
 	{name: toolIdentifyPreview, named: true},
@@ -295,6 +296,9 @@ func newMCPServer(cfg mcpConfig) (*mcp.Server, *mcpServer, error) {
 	addMCPTool(s, m, mcpTool{name: toolNext, title: "Suggest the next command", network: false,
 		description: "Which custodian commands to run next and why, in order, for the person to run in a terminal; where a step names a tool, that tool does it or previews it. It goes by the last sync and cannot see newer files: when the person has just added some, a sync, a scan and a plan come first."},
 		m.next)
+	addMCPTool(s, m, mcpTool{name: toolAudit, title: "Report what looks wrong", network: true,
+		description: "Details and files that look wrong: a performer, studio or length that differs from the linked stash-box entry, a name in the file name the video does not list, two performers who look like one person, damaged files. A difference, not a verdict: stash-boxes are wrong too. Changes nothing. It goes by what `custodian audit --lookup` and `custodian audit --files` have gathered, which the person runs in a terminal; the counts say how much was checked. Comes in parts: call again with next_offset."},
+		m.audit)
 	m.addLedgerTools(s)
 	m.addReclaimTools(s)
 	m.addOrganizeTools(s)

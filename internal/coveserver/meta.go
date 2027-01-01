@@ -40,7 +40,11 @@ func (s *Server) FindPerformers(ctx context.Context, filter stash.PerformerFilte
 		}
 		all := make([]stash.Performer, 0, len(ps))
 		for _, p := range ps {
-			all = append(all, stash.Performer{ID: strconv.Itoa(p.ID), Name: p.Name, Disambiguation: deref(p.Disambiguation), Aliases: p.Aliases})
+			out := stash.Performer{ID: strconv.Itoa(p.ID), Name: p.Name, Disambiguation: deref(p.Disambiguation), Aliases: p.Aliases, StashIDs: stashIDs(p.RemoteIDs)}
+			if p.Gender != nil {
+				out.Gender = string(*p.Gender)
+			}
+			all = append(all, out)
 		}
 		s.creators.performers = all
 	}
@@ -61,7 +65,7 @@ func (s *Server) FindStudios(ctx context.Context, filter stash.StudioFilter, pag
 		}
 		all := make([]stash.Studio, 0, len(ss))
 		for _, st := range ss {
-			out := stash.Studio{ID: strconv.Itoa(st.ID), Name: st.Name, Aliases: st.Aliases}
+			out := stash.Studio{ID: strconv.Itoa(st.ID), Name: st.Name, Aliases: st.Aliases, StashIDs: stashIDs(st.RemoteIDs)}
 			if st.ParentID != nil {
 				out.ParentStudio = &stash.Studio{ID: strconv.Itoa(*st.ParentID), Name: deref(st.ParentName)}
 			}
@@ -182,13 +186,49 @@ func scrapedFromMatch(m cove.MetadataServerVideo) stash.ScrapedScene {
 	if n := deref(m.StudioName); n != "" {
 		sc.Studio = &stash.ScrapedStudio{Name: n}
 	}
-	for _, p := range m.PerformerNames {
-		sc.Performers = append(sc.Performers, stash.ScrapedPerformer{Name: p})
+	if st := m.StudioCandidate; st != nil && sc.Studio != nil {
+		sc.Studio.RemoteSiteID, sc.Studio.StoredID = st.RemoteID, localID(st.LocalID)
+	}
+	if len(m.PerformerCandidates) > 0 {
+		for _, p := range m.PerformerCandidates {
+			sc.Performers = append(sc.Performers, stash.ScrapedPerformer{
+				Name: p.Name, Disambiguation: deref(p.Disambiguation), Gender: deref(p.Gender),
+				Aliases: strings.Join(p.Aliases, ", "), RemoteSiteID: p.RemoteID, StoredID: localID(p.LocalID),
+			})
+		}
+	} else {
+		for _, p := range m.PerformerNames {
+			sc.Performers = append(sc.Performers, stash.ScrapedPerformer{Name: p})
+		}
+	}
+	for _, f := range m.Fingerprints {
+		if f.Duration != nil {
+			out := stash.ScrapedFingerprint{Algorithm: f.Algorithm, Hash: f.Hash, Duration: *f.Duration, Submissions: 1}
+			if f.Submissions != nil {
+				out.Submissions = *f.Submissions
+			}
+			sc.Fingerprints = append(sc.Fingerprints, out)
+		}
 	}
 	for _, t := range m.TagNames {
 		sc.Tags = append(sc.Tags, stash.ScrapedTag{Name: t})
 	}
 	return sc
+}
+
+func localID(id *int) string {
+	if id == nil {
+		return ""
+	}
+	return strconv.Itoa(*id)
+}
+
+func stashIDs(rs []cove.RemoteID) []stash.StashID {
+	var out []stash.StashID
+	for _, r := range rs {
+		out = append(out, stash.StashID{Endpoint: r.Endpoint, ID: r.RemoteID})
+	}
+	return out
 }
 
 // ScrapeSceneURL has Cove scrape a page with the first of its video scrapers

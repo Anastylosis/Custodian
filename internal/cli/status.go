@@ -92,5 +92,9 @@ func formatStats(stats ledger.Stats) string {
 	} else {
 		s += "last scan:         never — run `custodian scan`\n"
 	}
+	if stats.LastAudit != nil {
+		s += fmt.Sprintf("last audit:        %s, %s\n", stats.LastAudit.StartedAt, stats.LastAudit.Notes)
+	}
+
 	return s
 }

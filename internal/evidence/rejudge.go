@@ -773,6 +773,12 @@ func classify(d, c float64, t Trimmed) class {
 	}
 }
 
+// LengthAgrees reports whether a file this long can be the whole of a scene
+// whose known runtime is canon, by the line Rejudge draws.
+func LengthAgrees(actual, canon float64, t Trimmed) bool {
+	return classify(actual, canon, t) == classMatch
+}
+
 // sceneCanonical picks one scene's canonical value from its (possibly
 // several) canonical rows. More than one row disagreeing by more than the
 // trimmed tolerance is reported as such — REBUILD.md §4.2's "sources

@@ -18,7 +18,7 @@ weeks later `custodian prune`.
 
 If custodian's MCP tools are available, use them. These only read:
 `library_status`, `list_duplicates`, `explain_group`, `pending_effects`,
-`check_setup`, `next_step` and `show_log`. `plan_preview`, `apply_preview`,
+`check_setup`, `next_step`, `show_log` and `audit_library`. `plan_preview`, `apply_preview`,
 `undo_preview`, `file_preview`, `captions_preview` and `identify_preview` show what
 a change would do and change nothing.
 
@@ -50,6 +50,7 @@ There is no common JSON format. These commands take `--json`:
 |---|---|
 | `custodian status --json` | one object with the totals, such as `ScenesLive`, `GroupsCertain`, `ReclaimableBytes`, `LastSync` |
 | `custodian groups --json` | a list of groups; `--verdict` and `--limit` narrow it |
+| `custodian audit --json` | `findings`, each with `check`, `id`, `here` and `there`, and how much was checked |
 | `custodian plan --json` | the groups it planned, with `Keeper` and `Steps` filled in |
 | `custodian doctor --json` | only what the ledger lacks, not whether the setup works |
 
@@ -124,6 +125,13 @@ needs `sidecars.access: local` or `ssh` to rename; otherwise most moves are `[NO
 
 **Match loose subtitles.** `custodian captions scan --dir <folder>` reports the
 matches; `custodian captions apply --dir <folder>` is the dry run of moving them.
+
+**Find wrong details or damaged files.** `custodian audit` reports and changes
+nothing. `--lookup` (asks the stash-box) and `--files` (reads the files' headers)
+gather what it goes by and can take long: add `--for 10m`, and run it again to go
+on. A finding is a difference, not a mistake: show both sides and let the user
+judge. `custodian audit ok <id> <check>` settles one, only when the user says it is
+right.
 
 **See what was done.** `custodian log` lists every write, newest first.
 

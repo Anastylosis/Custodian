@@ -38,6 +38,7 @@ type Stats struct {
 	CutMarksUnanswered int
 	LastSync           *Run // most recent full/incremental run
 	LastScan           *Run // most recent scan run
+	LastAudit          *Run // most recent audit of the whole library
 }
 
 // Stats computes the current library summary from the ledger.
@@ -112,6 +113,10 @@ func (l *Ledger) Stats(ctx context.Context) (Stats, error) {
 		return Stats{}, err
 	}
 	st.LastScan = lastScan
+
+	if st.LastAudit, err = l.LastFinishedRunOfKind(ctx, "audit"); err != nil {
+		return Stats{}, err
+	}
 
 	return st, nil
 }

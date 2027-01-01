@@ -42,46 +42,61 @@ func (s StashBoxSource) Identity() (source, origin string) { return "stash-box",
 // pausing between chunks and honouring ctx cancellation.
 func (s StashBoxSource) Lookup(ctx context.Context, scenes []ledger.SceneRef) ([]ledger.Canonical, error) {
 	var out []ledger.Canonical
-	var gone []string
-	for i := 0; i < len(scenes); i += stashBoxChunkSize {
-		end := min(i+stashBoxChunkSize, len(scenes))
-		chunk := scenes[i:end]
-
-		ids := make([]string, len(chunk))
-		for j, sc := range chunk {
-			ids[j] = sc.ID
+	byID := make(map[string]ledger.SceneRef, len(scenes))
+	ids := make([]string, len(scenes))
+	for i, sc := range scenes {
+		ids[i], byID[sc.ID] = sc.ID, sc
+	}
+	gone, err := s.Each(ctx, ids, func(id string, results []stash.ScrapedScene) error {
+		if c, ok := matchStashBox(byID[id], s.Endpoint, results); ok {
+			out = append(out, c)
 		}
+		return nil
+	})
+	if err == nil && len(gone) > 0 {
+		err = &ScenesGone{IDs: gone}
+	}
+	return out, err
+}
+
+// Each asks the endpoint about the scenes, a chunk at a time, and hands each
+// one's answers to f. It returns the scenes the server no longer has, which
+// the stash-box was never asked about.
+func (s StashBoxSource) Each(ctx context.Context, sceneIDs []string, f func(id string, results []stash.ScrapedScene) error) (gone []string, err error) {
+	for i := 0; i < len(sceneIDs); i += stashBoxChunkSize {
+		end := min(i+stashBoxChunkSize, len(sceneIDs))
+		ids := sceneIDs[i:end]
+		missing := map[string]bool{}
 		results, err := s.Client.ScrapeMultiScenes(ctx, s.Endpoint, ids)
 		if sceneNotFound(err) {
 			// One scene gone from Stash fails the whole call: ask for each
 			// alone, and leave out the ones Stash no longer has.
 			var g []string
 			results, g, err = s.oneByOne(ctx, ids)
+			for _, id := range g {
+				missing[id] = true
+			}
 			gone = append(gone, g...)
 		}
 		if err != nil {
-			return out, fmt.Errorf("stash-box %s: %w", s.Endpoint, err)
+			return gone, fmt.Errorf("stash-box %s: %w", s.Endpoint, err)
 		}
-		for j, sc := range chunk {
-			if j >= len(results) {
+		for j, id := range ids {
+			if j >= len(results) || missing[id] {
 				continue
 			}
-			if c, ok := matchStashBox(sc, s.Endpoint, results[j]); ok {
-				out = append(out, c)
+			if err := f(id, results[j]); err != nil {
+				return gone, err
 			}
 		}
-
-		if end >= len(scenes) {
+		if end >= len(sceneIDs) {
 			break
 		}
 		if err := s.wait(ctx); err != nil {
-			return out, err
+			return gone, err
 		}
 	}
-	if len(gone) > 0 {
-		return out, &ScenesGone{IDs: gone}
-	}
-	return out, nil
+	return gone, nil
 }
 
 // ScenesGone names scenes the server did not have: the stash-box was never asked

@@ -28,6 +28,8 @@ one command that removes things.
   and tagged; `undo` puts them back; `prune` removes them only after a
   database backup.
 - **Subtitles follow their videos** when files are moved.
+- **Reports what looks wrong**: details that differ from the stash-box, and
+  damaged files. It only reports.
 - **Organizes files** into folders and names from a template, if you want it
   to.
 - **Works on Stash and Cove**, from one local ledger that keeps every step
@@ -165,6 +167,7 @@ custodian prune --commit    # weeks later: delete them for good
 | `identify` | link scenes to a stash-box, only when you ask |
 | `groups` | list, review side by side, confirm or dismiss duplicate groups |
 | `status` | summarize the library and what can be reclaimed |
+| `audit` | report wrong-looking details and damaged files, changing nothing |
 | `log` | show every change Custodian has made |
 | `doctor` | check the setup |
 | `config` | create, show and check the config file |

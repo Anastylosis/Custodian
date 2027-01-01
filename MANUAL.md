@@ -1314,6 +1314,79 @@ another machine, use an SSH tunnel with a fixed `--port`
 `--network host`, since the container's own `127.0.0.1` is not reachable from
 outside.
 
+### `custodian audit`
+
+Reports details and files that look wrong. It changes nothing: not on the server,
+not on disk, not on a stash-box. It doesn't say who is right either, because
+stash-boxes are wrong too.
+
+```sh
+custodian sync
+custodian audit                          # everything that can be checked now
+custodian audit --lookup                 # first ask the stash-box about linked videos
+custodian audit --files                  # first check the files for damage
+custodian audit --check length,studio    # only these checks
+custodian audit --performer "Jane Eyre"  # only their videos
+custodian audit --json                   # every finding
+```
+
+| Check | Reports |
+|---|---|
+| `damaged` | files that are cut short, empty, gone from the disk, or otherwise broken |
+| `link` | the stash-box knows the file as another scene than the linked one |
+| `length` | none of the video's files is near the length of the linked scene: a wrong link, or a cut copy. Another cut that at least three others have is left out, unless it is under three quarters or over four thirds of the entry |
+| `studio` | another studio than the linked scene has. A studio and its parent count as the same |
+| `performer-extra` | a performer the linked scene doesn't list |
+| `performer-missing` | a performer the linked scene lists and your library doesn't. Men only with `--men`, as many libraries leave them out on purpose |
+| `name-says` | the file name holds the name of a performer you have, and the video doesn't list them. Names made only of words your file names are full of are left out |
+| `same-person` | two performers with one stash-box link, or one's name is the other's alias |
+| `bare` | no title, performers, studio or link |
+
+Performers are compared by stash-box id first, then by name and aliases. `name-says`
+looks only at names of two words or more, and only at videos without a stash-box
+answer. Copies that wait in quarantine are left out.
+
+The report prints 20 findings per check; `--limit 0` prints all. Its last lines say
+how much was checked. A video that couldn't be checked is counted there, never
+passed as fine.
+
+**The stash-box's side.** `--lookup` asks about every linked video once and keeps
+the answers in the ledger, several videos a second at best, so a large library takes
+hours. Stop it with Ctrl-C whenever you like, or give it a time, as in
+`--for 2h`. The next `--lookup` goes on from there, and later ones ask only about
+new links. `--refresh` asks about all of them again. It asks the stash-box in
+`sources.stash_box_endpoint`, or all the server has when that is not set.
+
+**Damaged files.** `--files` needs the library's disk: `sidecars.access` set to
+`local` or `ssh`, and `sidecars.path_map` ([access](#access)).
+
+| | `--files` | `--files=full` |
+|---|---|---|
+| How | compares the sizes in each file's header with the file | plays every file to the end with ffmpeg |
+| Finds | cut downloads, a missing index, empty files | the same, and damage in the middle |
+| Reads | a few KB per file | everything |
+| Kinds | MP4, M4V, MOV, MKV, WebM, AVI, WMV | whatever ffmpeg plays |
+| Takes | minutes to an hour | days for a large library |
+
+Both keep their results and check a file again only when its size or date has
+changed, or when it was damaged the last time. `--for` works here too. The full one
+needs ffmpeg on the computer that runs custodian, and with `access: ssh` every file
+crosses the network. Bytes after the end of a complete video, which some shops add,
+are not damage. A file whose bytes decay on the disk while its size and date stay
+the same is not noticed by later runs: that is what the file system's own checks are
+for, such as a ZFS scrub.
+
+**A finding that is no mistake** can be settled, by the id and the check it was
+printed with:
+
+```sh
+custodian audit ok 1234 length           # this is right, leave it out from now on
+custodian audit ok --list
+custodian audit ok 1234 length --remove
+```
+
+It comes back when either side changes what it says.
+
 ### `custodian log`
 
 Prints the mutation log, newest first: every write Custodian made, recorded
@@ -1473,6 +1546,7 @@ update.
 | `check_setup` | | whether the server, the ledger and the library's files can be reached |
 | `next_step` | | what to run next, and why |
 | `show_log` | | every write Custodian made, as `custodian log` |
+| `audit_library` | | what looks wrong: details that differ from the stash-box, names, damaged files. Goes by what `audit --lookup` and `audit --files` have gathered |
 | `plan_preview` | | which copy `plan` would keep, and why, without storing it |
 | `apply_preview` | | every file `apply` would move, every field and tag it would change, and what it would leave alone |
 | `undo_preview` | | the same for `undo`, of one group or one apply run |

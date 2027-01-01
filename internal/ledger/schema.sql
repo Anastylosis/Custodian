@@ -311,3 +311,48 @@ CREATE TABLE IF NOT EXISTS server_identity (
 CREATE TABLE IF NOT EXISTS upgrade_todo (
   name TEXT PRIMARY KEY
 );
+
+-- What a stash-box says about a linked scene, for `custodian audit` alone.
+-- Kept apart from canonical, which decides what apply may quarantine.
+-- found = 0: the box was asked and did not give the linked entry back; then
+-- title is what it knows the file as instead, '' when nothing.
+CREATE TABLE IF NOT EXISTS entry (
+  scene_id    TEXT NOT NULL,
+  endpoint    TEXT NOT NULL,
+  entry_id    TEXT NOT NULL,             -- the scene's stash_id when it was asked
+  found       INTEGER NOT NULL,
+  title       TEXT NOT NULL DEFAULT '',
+  date        TEXT NOT NULL DEFAULT '',
+  duration    REAL NOT NULL DEFAULT 0,
+  studio_id   TEXT NOT NULL DEFAULT '',  -- the studio's id on the stash-box
+  studio      TEXT NOT NULL DEFAULT '',
+  parent_id   TEXT NOT NULL DEFAULT '',  -- and its parent's
+  parent      TEXT NOT NULL DEFAULT '',
+  performers  TEXT NOT NULL DEFAULT '[]',
+  lengths     TEXT NOT NULL DEFAULT '[]', -- of other people's copies, most submitted first
+  asked_at    TEXT NOT NULL,
+  PRIMARY KEY(scene_id, endpoint)
+);
+
+-- The last damage check of a file, for the size and date it had then.
+CREATE TABLE IF NOT EXISTS file_check (
+  file_id    TEXT NOT NULL,
+  full       INTEGER NOT NULL,           -- 1: read through, 0: the header only
+  size       INTEGER NOT NULL,
+  mod_time   TEXT NOT NULL,
+  result     TEXT NOT NULL,              -- ok | damaged | unknown
+  detail     TEXT NOT NULL DEFAULT '',
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY(file_id, full)
+);
+
+-- Audit findings the user has called right. facts is what both sides said
+-- then: when that changes, the finding is back.
+CREATE TABLE IF NOT EXISTS audit_ok (
+  subject    TEXT NOT NULL,              -- the primary file's oshash, or scene:<id>
+  name       TEXT NOT NULL,              -- the check
+  facts      TEXT NOT NULL,
+  label      TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL,
+  PRIMARY KEY(subject, name, facts)
+);

@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Anastylosis/Custodian/internal/pathmap"
 )
@@ -27,15 +28,14 @@ type Mem struct {
 	// have been answered: every call after them fails with ErrBackendDown, the
 	// way an SSH backend does when its connection drops mid-run.
 	DownAfter int
-	calls     int
+	calls     atomic.Int64
 }
 
 // up counts one call and reports whether the backend is still there for it.
 func (m *Mem) up() error {
-	if m.DownAfter > 0 && m.calls >= m.DownAfter {
+	if n := m.calls.Add(1); m.DownAfter > 0 && n > int64(m.DownAfter) {
 		return fmt.Errorf("%w: %s: connection lost", ErrBackendDown, m.Describe())
 	}
-	m.calls++
 	return nil
 }
 
@@ -90,8 +90,13 @@ func (m *Mem) Open(_ context.Context, p string) (io.ReadCloser, error) {
 	if !m.Files[p] {
 		return nil, fmt.Errorf("%w: %s", ErrNotExist, p)
 	}
-	return io.NopCloser(strings.NewReader(m.Contents[p])), nil
+	return memFile{strings.NewReader(m.Contents[p])}, nil
 }
+
+// memFile reads anywhere in a file, as the real backends' files do.
+type memFile struct{ *strings.Reader }
+
+func (memFile) Close() error { return nil }
 
 func (m *Mem) Exists(_ context.Context, path string) (bool, error) {
 	if err := m.up(); err != nil {

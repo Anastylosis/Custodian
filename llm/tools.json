@@ -3,14 +3,14 @@
     "type": "function",
     "function": {
       "name": "run_custodian",
-      "description": "Run the custodian command-line tool and return its stdout, stderr and exit code. Pass the arguments after 'custodian' as a list, e.g. [\"groups\", \"--json\", \"--verdict\", \"certain\"]. Only status, groups, plan and doctor take --json. Without --commit, commands that change the library are dry runs. Never pass --commit, --yes or --rebind-server, or use groups confirm, dismiss, restore or complete, unless the user has just agreed to it.",
+      "description": "Run the custodian command-line tool and return its stdout, stderr and exit code. Pass the arguments after 'custodian' as a list, e.g. [\"groups\", \"--json\", \"--verdict\", \"certain\"]. Only status, groups, plan, audit and doctor take --json. Without --commit, commands that change the library are dry runs. Never pass --commit, --yes or --rebind-server, or use groups confirm, dismiss, restore or complete, or audit ok, unless the user has just agreed to it.",
       "parameters": {
         "type": "object",
         "properties": {
           "args": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Arguments after 'custodian', one per element. The first is the command: status, sync, scan, canon, rejudge, plan, groups, apply, undo, prune, file, captions, identify, log, doctor, config."
+            "description": "Arguments after 'custodian', one per element. The first is the command: status, sync, scan, canon, rejudge, plan, groups, apply, undo, prune, file, captions, identify, audit, log, doctor, config."
           }
         },
         "required": ["args"],

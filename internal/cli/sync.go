@@ -162,7 +162,7 @@ func openLedgerAndClient(ledgerOverride string, lock bool) (*config.Config, *led
 		return nil, nil, nil, nil, fmt.Errorf("ledger at %s: %w", ledgerPath, err)
 	}
 
-	srv, err := newServer(cfg)
+	srv, err := connect(cfg)
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, nil, err
@@ -209,6 +209,9 @@ var serverLabel string
 
 // rebindServer lets sync record a moved server's new address.
 var rebindServer bool
+
+// connect is newServer, which tests replace.
+var connect = newServer
 
 // newServer is the client for the server the config selects.
 func newServer(cfg *config.Config) (server.Server, error) {

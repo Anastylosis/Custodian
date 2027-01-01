@@ -44,7 +44,7 @@ var uriEscaper = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
 var schemaTables = regexp.MustCompile(`(?mi)^PRAGMA [^;]*;\s*$`).ReplaceAllString(schemaSQL, "")
 
 // currentSchemaVersion is the schema version this build knows how to apply.
-const currentSchemaVersion = 12
+const currentSchemaVersion = 13
 
 // Ledger wraps a database/sql connection to the ledger's SQLite file.
 type Ledger struct {

@@ -40,7 +40,7 @@ func (m *metaCove) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/videos/7":
 		_, _ = w.Write([]byte(`{"id":7,"primaryFileId":70,"files":[{"id":70,"path":"/m/a.mp4","basename":"a.mp4"}],"remoteIds":[]}`))
 	case "/api/videos/7/metadata-server/search":
-		_, _ = w.Write([]byte(`[{"id":"e1","title":"T1","duration":600,"studioName":"S","performerNames":["A"],"tagNames":["t"],"urls":["u"],"details":"d"},{"id":"e2","duration":null}]`))
+		_, _ = w.Write([]byte(`[{"id":"e1","title":"T1","duration":600,"studioName":"S","studioCandidate":{"remoteId":"st1","name":"S"},"performerNames":["A"],"performerCandidates":[{"remoteId":"pe1","name":"A","gender":"Female","localId":4,"aliases":["A1","A2"]}],"fingerprints":[{"algorithm":"OSHASH","hash":"h","duration":599,"submissions":3},{"algorithm":"PHASH","hash":"i"}],"tagNames":["t"],"urls":["u"],"details":"d"},{"id":"e2","duration":null}]`))
 	case "/api/system/scrapers/scrape-url-auto":
 		if strings.Contains(string(b), "nomatch") {
 			w.WriteHeader(http.StatusNotFound)
@@ -116,6 +116,11 @@ func TestScrapeOfAnUnlinkedVideoSearchesByFingerprint(t *testing.T) {
 	if c.RemoteSiteID != "e1" || c.Duration != 600 || c.Title != "T1" || c.Studio.Name != "S" || c.Performers[0].Name != "A" ||
 		c.Tags[0].Name != "t" || c.URLs[0] != "u" || c.Details != "d" || res[0][1].Duration != 0 {
 		t.Errorf("candidate = %+v", c)
+	}
+	// What an audit compares people, studios and lengths by.
+	if p := c.Performers[0]; p.RemoteSiteID != "pe1" || p.StoredID != "4" || p.Gender != "Female" || p.Aliases != "A1, A2" ||
+		c.Studio.RemoteSiteID != "st1" || c.Studio.StoredID != "" || len(c.Fingerprints) != 1 || c.Fingerprints[0].Duration != 599 || c.Fingerprints[0].Submissions != 3 {
+		t.Errorf("who and how long = %+v", c)
 	}
 	if m.count("POST /api/videos/metadata-server/find-by-ids") != 0 {
 		t.Error("an unlinked video was looked up by id")

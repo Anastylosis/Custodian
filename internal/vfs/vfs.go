@@ -61,6 +61,12 @@ type Entry struct {
 	Link bool
 }
 
+// File is an open file that can be read anywhere.
+type File interface {
+	io.ReadSeekCloser
+	io.ReaderAt
+}
+
 // FS is the minimum filesystem surface needed to relocate sidecar files and
 // to scan a folder of loose subtitles.
 type FS interface {
@@ -70,6 +76,7 @@ type FS interface {
 	ReadDir(ctx context.Context, dir string) ([]Entry, error)
 
 	// Open returns the contents of a file for reading. The caller closes it.
+	// It is a File too, which a command that reads here and there asks for.
 	Open(ctx context.Context, path string) (io.ReadCloser, error)
 
 	// Create opens path for writing, truncating any existing file. The caller

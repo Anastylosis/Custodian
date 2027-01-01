@@ -223,7 +223,7 @@ func (l *mcpLab) wantCode(t *testing.T, code, tool string, args toolArgs) {
 
 // callAllArgs are the calls that work on the seeded ledger and change nothing.
 var callAllArgs = map[string]toolArgs{
-	toolStatus: {}, toolGroups: {}, toolEffects: {}, toolSetup: {}, toolNext: {}, toolLog: {},
+	toolStatus: {}, toolGroups: {}, toolEffects: {}, toolSetup: {}, toolNext: {}, toolLog: {}, toolAudit: {},
 	toolPlanPreview: {}, toolApplyPreview: {}, toolIdentifyPreview: {"via": "stash-box"}, toolJobStatus: {},
 }
 
