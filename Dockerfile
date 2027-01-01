@@ -20,6 +20,8 @@ RUN CGO_ENABLED=0 go build \
 FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=builder /custodian /usr/local/bin/custodian
+# The publish workflow generates the second file; a build without it passes too.
+COPY LICENSE THIRD_PARTY_LICENSES.tx[t] /usr/share/doc/custodian/
 # Config in /config/custodian/config.yaml, ledger and backups in
 # /data/custodian/; mount both to keep them between runs.
 ENV XDG_CONFIG_HOME=/config XDG_DATA_HOME=/data
