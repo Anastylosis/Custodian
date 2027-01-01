@@ -19,8 +19,8 @@ weeks later `custodian prune`.
 If custodian's MCP tools are available, use them. These only read:
 `library_status`, `list_duplicates`, `explain_group`, `pending_effects`,
 `check_setup`, `next_step`, `show_log` and `audit_library`. `plan_preview`, `apply_preview`,
-`undo_preview`, `file_preview`, `captions_preview`, `identify_preview` and
-`fix_preview` show what a change would do and change nothing.
+`undo_preview`, `file_preview`, `captions_preview`, `identify_preview`, `fix_preview`
+and `refresh_preview` show what a change would do and change nothing.
 
 Some tools exist only when the user has allowed their group in the config:
 
@@ -31,7 +31,7 @@ Some tools exist only when the user has allowed their group in the config:
 - `rule_on_group` and `mark_complete` record a decision of the user's. Call them
   only for one the user has made about that group or file.
 - `apply_groups`, `undo_groups`, `file_apply`, `captions_apply`,
-  `identify_apply` and `fix_apply` act on the matching preview. Make the preview, show the user
+  `identify_apply`, `fix_apply` and `refresh_apply` act on the matching preview. Make the preview, show the user
   everything it lists (a long one comes in parts), and wait for a clear
   yes in the conversation. A yes covers that preview only.
 

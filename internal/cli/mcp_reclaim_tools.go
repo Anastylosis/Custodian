@@ -10,6 +10,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
+	"github.com/Anastylosis/Custodian/internal/refresh"
 	"github.com/Anastylosis/shared/jobs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -453,7 +454,7 @@ func (m *mcpServer) undoPreview(ctx context.Context, in mcpUndoArgs) (mcpJobOf[m
 		} else if groups, err := l.GroupsByAppliedRun(ctx, in.Run); err != nil {
 			return nil, err
 		} else if len(groups) == 0 {
-			if run, err := l.RunByID(ctx, in.Run); err == nil && run != nil && run.Kind == reclaim.FixRun {
+			if run, err := l.RunByID(ctx, in.Run); err == nil && run != nil && (run.Kind == reclaim.FixRun || run.Kind == refresh.RunKind) {
 				return nil, &mcpError{Code: "refused", Message: "that run corrected details; the user takes it back with `" + m.command(fmt.Sprintf("custodian undo --run %d", in.Run)) + "`, a dry run until --commit"}
 			}
 			return nil, m.whichUndo(ctx)

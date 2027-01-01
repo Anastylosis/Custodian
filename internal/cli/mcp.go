@@ -119,6 +119,7 @@ const (
 	toolCaptionsPreview = "captions_preview"
 	toolIdentifyPreview = "identify_preview"
 	toolFixPreview      = "fix_preview"
+	toolRefreshPreview  = "refresh_preview"
 	toolJobStatus       = "job_status"
 	toolStopJob         = "stop_job"
 
@@ -136,6 +137,7 @@ const (
 	toolCaptionsApply = "captions_apply"
 	toolIdentifyApply = "identify_apply"
 	toolFixApply      = "fix_apply"
+	toolRefreshApply  = "refresh_apply"
 )
 
 // mcpToolRule is what a tool's being offered hangs on.
@@ -155,6 +157,7 @@ var mcpToolRules = []mcpToolRule{
 	{name: toolApplyPreview, named: true}, {name: toolUndoPreview, named: true},
 	{name: toolFilePreview, named: true}, {name: toolCaptionsPreview, named: true},
 	{name: toolIdentifyPreview, named: true}, {name: toolFixPreview, named: true},
+	{name: toolRefreshPreview, named: true},
 	{name: toolJobStatus}, {name: toolStopJob},
 
 	{name: toolSync, group: config.MCPLedger}, {name: toolScan, group: config.MCPLedger},
@@ -168,6 +171,7 @@ var mcpToolRules = []mcpToolRule{
 	{name: toolCaptionsApply, group: config.MCPOrganize, needs: toolCaptionsPreview, named: true},
 	{name: toolIdentifyApply, group: config.MCPIdentify, needs: toolIdentifyPreview, named: true},
 	{name: toolFixApply, group: config.MCPIdentify, needs: toolFixPreview, named: true},
+	{name: toolRefreshApply, group: config.MCPIdentify, needs: toolRefreshPreview, named: true},
 }
 
 // mcpToolNames are all tools there are, offered or not.
@@ -307,6 +311,7 @@ func newMCPServer(cfg mcpConfig) (*mcp.Server, *mcpServer, error) {
 	m.addOrganizeTools(s)
 	m.addIdentifyTools(s)
 	m.addFixTools(s)
+	m.addRefreshTools(s)
 	addMCPTool(s, m, mcpTool{name: toolJobStatus, title: "Follow a job",
 		description: "How a job is going and, once it has ended, its result. Slow tools answer with a job that is still running after 25 seconds. Pass wait_seconds instead of asking again and again, and tell the user when it will take long."},
 		m.jobStatus)

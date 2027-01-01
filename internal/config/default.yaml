@@ -282,7 +282,8 @@ mcp:
   #   apply     quarantine duplicates, and undo that.
   #   organize  move and rename files as `custodian file` does, and move
   #             subtitles as `custodian captions apply` does.
-  #   identify  link scenes to a stash-box.
+  #   identify  link scenes to a stash-box, correct their details, and keep
+  #             them in step with it.
   # Each of the last three shows a preview first and does only what it showed.
   # `prune` is in no group: an AI app can never delete.
   allow: []

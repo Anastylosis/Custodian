@@ -1781,6 +1781,7 @@ update.
 | `captions_preview` | | which loose subtitles match which scenes, and where they would go |
 | `identify_preview` | | what scenes would be identified as, by their URL or through a stash-box |
 | `fix_preview` | | what correcting findings of `audit_library` would change |
+| `refresh_preview` | | what `refresh` would change, asking about 500 entries at most |
 | `job_status` | | how a slow job is going, and its result |
 | `stop_job` | | stops one; what was done stays done and is reported |
 | `sync_library` | `ledger` | `sync`, also `--full` |
@@ -1796,6 +1797,7 @@ update.
 | `captions_apply` | `organize` | does what `captions_preview` showed |
 | `identify_apply` | `identify` | does what `identify_preview` showed |
 | `fix_apply` | `identify` | does what `fix_preview` showed; `custodian undo --run` takes it back |
+| `refresh_apply` | `identify` | does what `refresh_preview` showed, and makes what that needs; `custodian undo --run` takes it back |
 
 **Preview, then apply.** The tools of `apply`, `organize` and `identify` take
 nothing but the id of a preview, and optionally a choice among its entries. They do

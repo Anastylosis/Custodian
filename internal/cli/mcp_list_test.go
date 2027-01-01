@@ -74,7 +74,7 @@ func TestMCPGroupsDecideTheTools(t *testing.T) {
 		"ledger":   {toolSync, toolScan, toolRuntimes, toolRejudge, toolPlan, toolRule, toolComplete},
 		"apply":    {toolApply, toolUndo},
 		"organize": {toolFileApply},
-		"identify": {toolIdentifyApply, toolFixApply},
+		"identify": {toolIdentifyApply, toolFixApply, toolRefreshApply},
 	} {
 		cfg := &config.Config{MCP: config.MCP{Allow: strings.Fields(allow)}}
 		var got []string
