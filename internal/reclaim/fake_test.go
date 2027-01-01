@@ -35,6 +35,8 @@ var writeOps = map[string]bool{
 	"sceneMerge":      true,
 	"deleteFiles":     true,
 	"backupDatabase":  true,
+
+	"submitStashBoxFingerprints": true,
 }
 
 // fakeStash is a GraphQL server keyed on the field name in the request body.
@@ -191,6 +193,7 @@ func opOf(query string) string {
 		{"moveFiles(input:", "moveFiles"},
 		{"sceneMerge(input:", "sceneMerge"},
 		{"deleteFiles(ids:", "deleteFiles"},
+		{"submitStashBoxFingerprints(input:", "submitStashBoxFingerprints"},
 		{"backupDatabase(input:", "backupDatabase"},
 		{"systemStatus { os }", "systemStatusOS"},
 		{"systemStatus {", "systemStatus"},
@@ -241,6 +244,8 @@ func (f *fakeStash) answer(op string, vars map[string]any) string {
 	case "deleteFiles":
 		f.applyDeleteFiles(vars)
 		return `{"data":{"deleteFiles":true}}`
+	case "submitStashBoxFingerprints":
+		return `{"data":{"submitStashBoxFingerprints":true}}`
 	case "backupDatabase":
 		return `{"data":{"backupDatabase":"/downloadBackup?t=1&filename=local.sqlite.85.20260101"}}`
 	case "systemStatus":

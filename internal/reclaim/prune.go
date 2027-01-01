@@ -35,6 +35,9 @@ type PruneOptions struct {
 	// keeper lacks follows it, one the keeper already has goes with the
 	// video. nil leaves them in quarantine and says so in the report.
 	Sidecars *sidecar.Mover
+	// SubmitFingerprints tells the stash-boxes the keeper is linked on about
+	// every copy, before the copies are deleted.
+	SubmitFingerprints bool
 }
 
 func (o PruneOptions) withDefaults() PruneOptions {
@@ -99,9 +102,13 @@ type PruneGroup struct {
 	// Multifile marks a group whose losers are files of the SAME scene as
 	// Keeper (REBUILD.md's Phase 5b) — no sceneMerge, just deleteFiles.
 	Multifile bool
-	Errs      []string
-	Bytes     int64
-	Done      bool
+	// Submitted are the stash-boxes told about the copies, Unsubmitted why
+	// one was not.
+	Submitted   []string
+	Unsubmitted []string
+	Errs        []string
+	Bytes       int64
+	Done        bool
 	// sent: a merge or delete went out for the group, so --limit counts it.
 	sent bool
 	// Settled says why a group with nothing left to delete was closed.
@@ -224,6 +231,12 @@ func writePruneGroup(b *strings.Builder, g PruneGroup, dryRun bool) {
 	case len(g.Leftovers) > 0:
 		fmt.Fprintf(b, "  %s — the merge was already made\n", verb(dryRun, "deleteFiles", "would deleteFiles"))
 	}
+	for _, endpoint := range g.Submitted {
+		fmt.Fprintf(b, "  fingerprints: %s to %s\n", verb(dryRun, "submitted", "would submit"), endpoint)
+	}
+	for _, why := range g.Unsubmitted {
+		fmt.Fprintf(b, "  fingerprints: not submitted to %s\n", why)
+	}
 	for _, m := range g.SidecarsRescued {
 		fmt.Fprintf(b, "  sidecar: %s → %s (%s — the keeper had none)\n",
 			m.SrcStash, m.DstStash, verb(dryRun, "moved", "would move"))
@@ -298,6 +311,8 @@ type pruner struct {
 	l      *ledger.Ledger
 	opts   PruneOptions
 	runID  int64
+	// submitFailed stops the run from merging more groups it could not finish.
+	submitFailed bool
 	// watch reads the sidecar plans' errors across the run. Prune is where it
 	// matters most: the video a stranded subtitle belonged to is deleted.
 	watch sidecar.Watch
@@ -492,6 +507,9 @@ func (p *pruner) group(ctx context.Context, g ledger.Group) PruneGroup {
 		return pg
 	}
 
+	if !p.planSubmit(ctx, g, keeper, &pg) {
+		return pg
+	}
 	if p.opts.Commit {
 		// Before the merge: once it is sent the losers cannot be read back,
 		// and the keeper stays held to the longest copy it absorbs.
@@ -729,6 +747,10 @@ func (p *pruner) mergeAndDelete(ctx context.Context, keeperID, keeperPath string
 	// in this group: a merge with no delete after it leaves the losers' files
 	// hanging off the keeper inside quarantine.
 	ctx = context.WithoutCancel(ctx)
+	if err := p.submit(ctx, a, keeperID, pg); err != nil {
+		return fmt.Errorf("the losers are merged into keeper %s and their files were NOT deleted, because their fingerprints could not be submitted — the files hang off the keeper inside %s, the group stays `quarantined`, and the next `custodian prune` finishes it, with --submit-fingerprints or without: %w",
+			keeperID, p.opts.QuarantineDir, err)
+	}
 	if err := a.do(ctx, ledger.Mutation{
 		Kind: "delete", Target: strings.Join(fileIDs, ", "),
 		From: pathsOf(pg.Losers, pg.Leftovers), Note: "deleteFiles — removes the videos from disk",

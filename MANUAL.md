@@ -872,6 +872,17 @@ anything is removed.
 | `--quarantine-dir PATH` | `quarantine.dir` | the directory `apply` quarantined into; nothing outside it is deleted |
 | `--backup-dir PATH` | `quarantine.backup_dir` | where the verified backup is written |
 | `--limit N` | 0 | cap how many groups are acted on; held groups do not count |
+| `--submit-fingerprints` | off | tell the stash-box about the copies before they are deleted |
+
+`--submit-fingerprints` is a favour to the next person with one of those files: a
+copy is often another encode, whose fingerprints the stash-box does not have, and
+after the delete nobody can send them. They go out between the merge and the
+delete, for every stash-box the keeper is linked on, **under the account your media
+server uses there**. A link is used only when its runtime is known (`canon`, or
+`audit --lookup`) and agrees with the keeper and every copy; the report says which
+were not, and why. When the stash-box refuses or cannot be reached, the copies are
+not deleted: that group stays `quarantined` for the next `prune`, and no further
+group is touched in that run.
 
 An interrupt (Ctrl-C) stops `prune` between groups, never between a group's
 merge and its delete.

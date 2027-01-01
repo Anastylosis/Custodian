@@ -194,6 +194,7 @@ var (
 	flagPruneQuarantine string
 	flagPruneBackupDir  string
 	flagPruneLedger     string
+	flagPruneSubmit     bool
 )
 
 func newPruneCmd() *cobra.Command {
@@ -222,7 +223,13 @@ and its own logged merge — and deletes them. Dry run by default.
 
 On Cove the backup is Cove's own, written on the Cove server, and the merge
 leaves the keeper's metadata as it was (Cove's own merge would add the
-losers' tags, the quarantine tag among them).`,
+losers' tags, the quarantine tag among them).
+
+--submit-fingerprints tells the stash-box the keeper is linked on about every
+copy before it is deleted, so that the next person with that file finds the
+scene. They go out under the account your media server uses there. Only for a
+link whose runtime is known ("custodian canon", "custodian audit --lookup") and
+agrees with every copy.`,
 		RunE: runPrune,
 	}
 	cmd.Flags().StringVar(&flagPruneAge, "age", "30d", "how long a quarantine must have sat before it is pruned")
@@ -231,6 +238,7 @@ losers' tags, the quarantine tag among them).`,
 	cmd.Flags().IntVar(&flagPruneLimit, "limit", 0, "limit the number of groups acted on (0 = no limit)")
 	cmd.Flags().StringVar(&flagPruneQuarantine, "quarantine-dir", "", "the directory apply quarantined into, in the server's path notation; nothing outside it is deleted")
 	cmd.Flags().StringVar(&flagPruneBackupDir, "backup-dir", "", "where the verified database backup is written")
+	cmd.Flags().BoolVar(&flagPruneSubmit, "submit-fingerprints", false, "send the copies' fingerprints to the stash-box their scene is linked on, before they are deleted")
 	cmd.Flags().StringVar(&flagPruneLedger, "ledger", "", ledgerFlagUsage)
 	return cmd
 }
@@ -262,6 +270,8 @@ func runPrune(cmd *cobra.Command, _ []string) error {
 		Tag:           cfg.Quarantine.Tag,
 		Commit:        flagPruneCommit,
 		Limit:         flagPruneLimit,
+
+		SubmitFingerprints: flagPruneSubmit,
 	}
 
 	mover, moverCleanup, err := buildMover(ctx, cfg, client)

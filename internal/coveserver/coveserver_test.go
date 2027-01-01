@@ -60,6 +60,7 @@ type fakeCove struct {
 	finds    []string
 	searches []string
 	deleted  []string
+	submits  []string
 	groups   [][]int
 	jobPolls int
 	jobFails bool
@@ -125,6 +126,13 @@ func (f *fakeCove) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"id":"job-1","type":"duplicate-search","status":"failed","error":"boom"}`))
 		default:
 			_, _ = w.Write([]byte(`{"id":"job-1","type":"duplicate-search","status":"completed","progress":1}`))
+		}
+	case strings.HasSuffix(p, "/metadata-server/submit-fingerprints"):
+		f.mu.Lock()
+		f.submits = append(f.submits, p+" "+string(body))
+		f.mu.Unlock()
+		if strings.Contains(p, "/9/") {
+			problem(w, 400, "no remote id")
 		}
 	case strings.HasSuffix(p, "/groups"):
 		f.writeGroups(w)
@@ -524,5 +532,19 @@ func TestLoginIsUsedWhenAUsernameIsSet(t *testing.T) {
 	s := New(Options{URL: srv.URL, Username: "admin", Password: "pw", APIToken: "ignored", Timeout: 5 * time.Second})
 	if _, err := s.LibraryStats(context.Background()); err != nil || logins.Load() == 0 {
 		t.Errorf("stats: %v, logins %d", err, logins.Load())
+	}
+}
+
+func TestSubmitFingerprints(t *testing.T) {
+	f, s := newFake(t)
+	ok, err := s.SubmitFingerprints(t.Context(), "https://stashdb.org/graphql", "3", "4")
+	if want := `/api/videos/3/metadata-server/submit-fingerprints {"endpoint":"https://stashdb.org/graphql"}`; err != nil || !ok || len(f.submits) != 2 || f.submits[0] != want {
+		t.Errorf("%v %v, sent %q", ok, err, f.submits)
+	}
+	if ok, err := s.SubmitFingerprints(t.Context(), "https://stashdb.org/graphql", "9"); err == nil || ok {
+		t.Error("a refusal is not reported")
+	}
+	if ok, err := s.SubmitFingerprints(t.Context(), "https://stashdb.org/graphql", "x"); err == nil || ok {
+		t.Error("sent something for what is no video")
 	}
 }

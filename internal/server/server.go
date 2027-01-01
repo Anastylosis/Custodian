@@ -58,6 +58,14 @@ var ErrSceneGone = errors.New("scene not found")
 // it makes no sense.
 var ErrBusy = errors.New("the server is busy with another job")
 
+// FingerprintSubmitter is a Server that tells a stash-box the fingerprints of
+// every file of a scene, for the entry the scene is linked to there.
+type FingerprintSubmitter interface {
+	SubmitFingerprints(ctx context.Context, endpoint string, sceneIDs ...string) (bool, error)
+}
+
+var _ FingerprintSubmitter = (*stash.Client)(nil)
+
 // FullSyncOnly is a Server that cannot be mirrored incrementally; the
 // string says why, for the operator.
 type FullSyncOnly interface {

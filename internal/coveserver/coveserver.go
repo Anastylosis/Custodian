@@ -376,6 +376,20 @@ func tagID(t *cove.Tag, err error) (string, bool, error) {
 	return strconv.Itoa(t.ID), true, nil
 }
 
+// SubmitFingerprints sends the videos' fingerprints to a metadata server.
+func (s *Server) SubmitFingerprints(ctx context.Context, endpoint string, sceneIDs ...string) (bool, error) {
+	ids, err := intIDs("video", sceneIDs)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if err := s.c.SubmitVideoFingerprints(ctx, id, endpoint); err != nil {
+			return false, err
+		}
+	}
+	return len(ids) > 0, nil
+}
+
 // StashBoxes are the metadata servers Cove is configured with.
 func (s *Server) StashBoxes(ctx context.Context) ([]stash.StashBox, error) {
 	ms, err := s.c.MetadataServers(ctx)
