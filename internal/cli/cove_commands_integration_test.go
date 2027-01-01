@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,6 +302,54 @@ func TestIntegrationCoveCommands(t *testing.T) {
 	run("audit", "ok", strconv.Itoa(charlie), "length")
 	if got := audited(); got[fmt.Sprintf("length %d", charlie)] != "" || got[fmt.Sprintf("damaged %d", charlie)] == "" {
 		t.Errorf("audit after ok: %v", got)
+	}
+
+	// audit fix, and back: a performer on a video that has none, and the only
+	// link of another.
+	if _, err := c.CreatePerformer(ctx, cove.PerformerCreate{Name: "Ada Example"}); err != nil {
+		t.Fatal(err)
+	}
+	low := ids["charlie-low.mp4"]
+	state := func(id int) (people []string, links int) {
+		t.Helper()
+		v, err := c.GetVideo(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range v.Performers {
+			people = append(people, p.Name)
+		}
+		return people, len(v.RemoteIDs)
+	}
+	_, had := state(low)
+	out = run("audit", "fix", "--check", "performer-missing,length")
+	if people, _ := state(alpha); len(people) != 0 || !strings.Contains(out, "performers: + Ada Example") || !strings.Contains(out, fmt.Sprintf("name the id %d to do it", low)) {
+		t.Errorf("audit fix, dry (%v):\n%s", people, out)
+	}
+	takenBack := regexp.MustCompile(`custodian undo --run (\d+)`)
+	var fixes []string
+	for _, args := range [][]string{{"--check", "performer-missing"}, {strconv.Itoa(low), "--check", "length"}} {
+		m := takenBack.FindStringSubmatch(run(append([]string{"audit", "fix", "--commit", "--yes"}, args...)...))
+		if m == nil {
+			t.Fatalf("audit fix %v made no run", args)
+		}
+		fixes = append(fixes, m[1])
+	}
+	if people, _ := state(alpha); !slices.Equal(people, []string{"Ada Example"}) {
+		t.Errorf("audit fix: performers of alpha: %v", people)
+	}
+	if _, links := state(low); links != had-1 {
+		t.Errorf("audit fix: charlie-low has %d links, had %d", links, had)
+	}
+	if got := audited(); got[fmt.Sprintf("performer-missing %d", alpha)] != "" || got[fmt.Sprintf("length %d", low)] != "" {
+		t.Errorf("audit after the fix: %v", got)
+	}
+	for _, n := range fixes {
+		run("undo", "--run", n, "--commit", "--yes")
+	}
+	people, _ := state(alpha)
+	if _, links := state(low); len(people) != 0 || links != had {
+		t.Errorf("after undo: performers of alpha %v, links of charlie-low %d, had %d", people, links, had)
 	}
 	if err := os.WriteFile(charlieFile, whole, 0o666); err != nil {
 		t.Fatal(err)

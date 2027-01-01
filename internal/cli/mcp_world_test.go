@@ -178,11 +178,18 @@ func (s *memServer) UpdateScene(_ context.Context, u stash.SceneUpdate) error {
 		if u.PerformerIDs != nil {
 			sc.Performers = nil
 			for _, id := range u.PerformerIDs {
-				sc.Performers = append(sc.Performers, stash.Performer{ID: id, Name: "Pearl Prynne"})
+				name := "Pearl Prynne"
+				if id == "p1" {
+					name = "Hester Prynne"
+				}
+				sc.Performers = append(sc.Performers, stash.Performer{ID: id, Name: name})
 			}
 		}
 		if u.StashIDs != nil {
 			sc.StashIDs = u.StashIDs
+		}
+		if u.StudioID != nil {
+			sc.Studio = &stash.Studio{ID: *u.StudioID, Name: "Scarlet"}
 		}
 	})
 	return nil
@@ -205,6 +212,10 @@ func (s *memServer) ClearSceneFields(_ context.Context, id string, fields ...str
 				sc.URLs = nil
 			case "performer_ids":
 				sc.Performers = nil
+			case "stash_ids":
+				sc.StashIDs = nil
+			case "studio_id":
+				sc.Studio = nil
 			case "tag_ids":
 				sc.Tags = nil
 			}

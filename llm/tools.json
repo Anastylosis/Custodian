@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "run_custodian",
-      "description": "Run the custodian command-line tool and return its stdout, stderr and exit code. Pass the arguments after 'custodian' as a list, e.g. [\"groups\", \"--json\", \"--verdict\", \"certain\"]. Only status, groups, plan, audit and doctor take --json. Without --commit, commands that change the library are dry runs. Never pass --commit, --yes or --rebind-server, or use groups confirm, dismiss, restore or complete, or audit ok, unless the user has just agreed to it.",
+      "description": "Run the custodian command-line tool and return its stdout, stderr and exit code. Pass the arguments after 'custodian' as a list, e.g. [\"groups\", \"--json\", \"--verdict\", \"certain\"]. Only status, groups, plan, audit and doctor take --json. Without --commit, commands that change the library are dry runs (audit fix too). Never pass --commit, --yes or --rebind-server, or use groups confirm, dismiss, restore or complete, or audit ok, unless the user has just agreed to it.",
       "parameters": {
         "type": "object",
         "properties": {

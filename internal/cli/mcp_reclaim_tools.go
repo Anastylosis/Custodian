@@ -453,6 +453,9 @@ func (m *mcpServer) undoPreview(ctx context.Context, in mcpUndoArgs) (mcpJobOf[m
 		} else if groups, err := l.GroupsByAppliedRun(ctx, in.Run); err != nil {
 			return nil, err
 		} else if len(groups) == 0 {
+			if run, err := l.RunByID(ctx, in.Run); err == nil && run != nil && run.Kind == reclaim.FixRun {
+				return nil, &mcpError{Code: "refused", Message: "that run corrected details; the user takes it back with `" + m.command(fmt.Sprintf("custodian undo --run %d", in.Run)) + "`, a dry run until --commit"}
+			}
 			return nil, m.whichUndo(ctx)
 		} else {
 			j.Phase("", len(groups))

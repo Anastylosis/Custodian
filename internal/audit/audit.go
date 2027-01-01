@@ -30,20 +30,21 @@ const (
 	Bare             = "bare"
 )
 
-// Check names a check and what it reports.
-type Check struct{ Name, What string }
+// Check names a check, what it reports and what Fix does about it. ByHand says
+// what to do where there is no fix.
+type Check struct{ Name, What, Fix, ByHand string }
 
 // Checks lists them all.
 var Checks = []Check{
-	{Damaged, "files that are cut short, empty, gone or otherwise broken"},
-	{Link, "the stash-box knows the file as another scene than the linked one"},
-	{Length, "no file is near the length of the linked scene"},
-	{Studio, "another studio than the linked scene has"},
-	{PerformerExtra, "a performer the linked scene does not list"},
-	{PerformerMissing, "a performer the linked scene lists and the library does not"},
-	{NameSays, "the file name holds a known performer the video does not list"},
-	{SamePerson, "two performers who look like one person"},
-	{Bare, "no title, performers, studio or link"},
+	{Damaged, "files that are cut short, empty, gone or otherwise broken", "", "it needs another copy of the file"},
+	{Link, "the stash-box knows the file as another scene than the linked one", "takes the link off", ""},
+	{Length, "no file is near the length of the linked scene", "takes the link off", ""},
+	{Studio, "another studio than the linked scene has", "sets the linked scene's studio", ""},
+	{PerformerExtra, "a performer the linked scene does not list", "takes the performer off", ""},
+	{PerformerMissing, "a performer the linked scene lists and the library does not", "adds the performer", ""},
+	{NameSays, "the file name holds a known performer the video does not list", "adds the performer", ""},
+	{SamePerson, "two performers who look like one person", "", "merge the two on the media server"},
+	{Bare, "no title, performers, studio or link", "", "\"custodian identify\" can find out what it is"},
 }
 
 // Person is a performer of the library.
@@ -95,6 +96,7 @@ type Finding struct {
 	// Subject and Facts key a settled finding.
 	Subject string `json:"-"`
 	Facts   string `json:"-"`
+	Fix     *Fix   `json:"-"`
 }
 
 // Report is what an audit found.
@@ -212,16 +214,18 @@ func (r *run) called(p ledger.AuditPerson, name string) bool {
 
 func (r *run) wants(check string) bool { return len(r.Only) == 0 || slices.Contains(r.Only, check) }
 
-func (r *run) add(f Finding) {
-	if !r.wants(f.Check) {
-		return
-	}
+// add reports a finding, and whether it stands: one that is settled does not.
+func (r *run) add(f Finding) bool {
 	f.Facts = key(f.Here, f.There)
-	if r.settled[key(f.Subject, f.Check, f.Facts)] {
+	settled := r.settled[key(f.Subject, f.Check, f.Facts)]
+	switch {
+	case !r.wants(f.Check):
+	case settled:
 		r.out.Settled++
-		return
+	default:
+		r.out.Findings = append(r.out.Findings, f)
 	}
-	r.out.Findings = append(r.out.Findings, f)
+	return !settled
 }
 
 func (r *run) scene(sc *ledger.AuditScene) {
@@ -243,6 +247,7 @@ func (r *run) scene(sc *ledger.AuditScene) {
 			case e.Title != "":
 				f := at
 				f.Check, f.Here, f.There, f.Source = Link, e.EntryID, e.Title, host(e.Endpoint)
+				f.Fix = &Fix{Seen: sc, Unlink: []ledger.StashIDRef{linkOf(e)}, Doubt: doubtLink}
 				r.add(f)
 			default:
 				silent = true
@@ -259,9 +264,12 @@ func (r *run) scene(sc *ledger.AuditScene) {
 	}
 	if len(found) > 0 {
 		at.Source = host(found[0].Endpoint)
-		r.length(sc, found, at)
-		r.studio(sc, found, at)
-		r.performers(sc, found, at)
+		doubt := ""
+		if r.length(sc, found, at) {
+			doubt = doubtEntry
+		}
+		r.studio(sc, found, at, doubt)
+		r.performers(sc, found, at, doubt)
 	} else {
 		r.nameSays(sc, at)
 	}
@@ -295,7 +303,8 @@ func (r *run) files(sc *ledger.AuditScene, at Finding) {
 	}
 }
 
-func (r *run) length(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
+// length reports whether the linked scene may be another one, by its length.
+func (r *run) length(sc *ledger.AuditScene, found []ledger.Entry, at Finding) bool {
 	var here []string
 	var known []float64
 	for _, f := range sc.Files {
@@ -307,7 +316,7 @@ func (r *run) length(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
 		}
 	}
 	if len(known) == 0 {
-		return
+		return false
 	}
 	near := func(l float64) bool {
 		return slices.ContainsFunc(known, func(d float64) bool { return evidence.LengthAgrees(d, l, evidence.DefaultTrimmed) })
@@ -318,13 +327,13 @@ func (r *run) length(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
 		case e.Duration <= 0:
 			continue
 		case near(e.Duration), len(e.Lengths) > 0 && near(float64(e.Lengths[0].Seconds)), knownCut(known, e):
-			return
+			return false
 		case off == nil:
 			off = &found[i]
 		}
 	}
 	if off == nil {
-		return
+		return false
 	}
 	at.Check, at.Here, at.There = Length, strings.Join(here, ", "), clock(off.Duration)
 	var others []string
@@ -334,7 +343,16 @@ func (r *run) length(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
 	if len(others) > 0 {
 		at.Note = "other copies last " + strings.Join(others, ", ")
 	}
-	r.add(at)
+	at.Fix = &Fix{Seen: sc, Doubt: doubtLink}
+	for _, e := range found {
+		if e.Duration > 0 {
+			at.Fix.Unlink = append(at.Fix.Unlink, linkOf(e))
+		}
+	}
+	if r.damaged(sc) {
+		at.Fix = &Fix{Seen: sc, Not: "its file is damaged, so the length says nothing about the link"}
+	}
+	return r.add(at)
 }
 
 // knownCut: several others have a copy just as long, and it is neither an
@@ -363,7 +381,7 @@ func clock(seconds float64) string {
 }
 
 // studio accepts the entry's studio, its parents, and the studios under it.
-func (r *run) studio(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
+func (r *run) studio(sc *ledger.AuditScene, found []ledger.Entry, at Finding, doubt string) {
 	var off *ledger.Entry
 	for i, e := range found {
 		if e.Studio == "" {
@@ -380,6 +398,12 @@ func (r *run) studio(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
 		return
 	}
 	at.Check, at.Here, at.There = Studio, cmp.Or(sc.Studio, "none"), off.Studio
+	at.Fix = &Fix{Seen: sc, Doubt: doubt}
+	if h, why := r.house(*off); why == "" {
+		at.Fix.Studio = &h
+	} else {
+		at.Fix.Not = why
+	}
 	r.add(at)
 }
 
@@ -408,9 +432,10 @@ func (r *run) related(sc *ledger.AuditScene, e ledger.Entry) bool {
 	return false
 }
 
-func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding) {
+func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding, doubt string) {
 	told := false
 	var extra []string
+	off := &Fix{Seen: sc, Doubt: doubt}
 	for _, e := range found {
 		told = told || len(e.Performers) > 0
 	}
@@ -423,13 +448,14 @@ func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding
 				continue
 			}
 			extra = append(extra, p.Name)
+			off.Remove = append(off.Remove, p)
 			if r.onlyInFolder(p, sc) {
 				folderOnly = append(folderOnly, p.Name)
 			}
 		}
 		if len(extra) > 0 {
 			f := at
-			f.Check, f.Here = PerformerExtra, strings.Join(extra, ", ")
+			f.Check, f.Here, f.Fix = PerformerExtra, strings.Join(extra, ", "), off
 			var there []string
 			for _, q := range found[0].Performers {
 				there = append(there, q.Name)
@@ -442,6 +468,7 @@ func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding
 		}
 	}
 	var missing []string
+	on := &Fix{Seen: sc, Doubt: doubt}
 	for _, e := range found {
 		for _, q := range e.Performers {
 			if !r.Men && r.isMan(q) || slices.Contains(missing, q.Name) ||
@@ -449,11 +476,12 @@ func (r *run) performers(sc *ledger.AuditScene, found []ledger.Entry, at Finding
 				continue
 			}
 			missing = append(missing, q.Name)
+			on.add(r.entryPerson(q, e.Endpoint))
 		}
 	}
 	if len(missing) > 0 {
 		f := at
-		f.Check, f.There = PerformerMissing, strings.Join(missing, ", ")
+		f.Check, f.There, f.Fix = PerformerMissing, strings.Join(missing, ", "), on
 		var here []string
 		for _, p := range sc.Performers {
 			here = append(here, p.Name)
@@ -567,6 +595,7 @@ func (r *run) nameSays(sc *ledger.AuditScene, at Finding) {
 		}
 	}
 	var says []string
+	fix := &Fix{Seen: sc}
 	for i := 0; i < len(words); i++ {
 		for n := min(longest, len(words)-i); n >= 2; n-- {
 			said := strings.Join(words[i:i+n], " ")
@@ -583,6 +612,15 @@ func (r *run) nameSays(sc *ledger.AuditScene, at Finding) {
 				}
 				if !slices.Contains(says, name) {
 					says = append(says, name)
+					switch {
+					case len(who) > 1 && own(who[0], said) == own(who[1], said):
+						fix.add(ledger.AuditPerson{}, "more than one performer is called "+name)
+					case own(who[0], said) != "a":
+						fix.Doubt = "the file name only has an alias"
+						fallthrough
+					default:
+						fix.add(ledger.AuditPerson{ID: who[0].ID, Name: who[0].Name}, "")
+					}
 				}
 			}
 			break
@@ -599,6 +637,7 @@ func (r *run) nameSays(sc *ledger.AuditScene, at Finding) {
 		}
 	}
 	at.Check, at.Here, at.There, at.Source = NameSays, cmp.Or(strings.Join(here, ", "), "nobody"), strings.Join(says, "; "), "the file name"
+	at.Fix = fix
 	if len(folder) > 0 {
 		at.Note = "only the folder's name has " + strings.Join(folder, ", ")
 	}

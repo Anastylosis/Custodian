@@ -74,7 +74,8 @@ ffmpeg, which finds damage in the middle too and takes as long as reading the
 whole library. Both keep their results and only look at new, changed and
 damaged files the next time.
 
-A finding that is no mistake can be settled with "custodian audit ok".`,
+A finding that is no mistake can be settled with "custodian audit ok", and one
+that is can be corrected with "custodian audit fix".`,
 		Args: cobra.NoArgs,
 		RunE: runAudit,
 	}
@@ -91,7 +92,7 @@ A finding that is no mistake can be settled with "custodian audit ok".`,
 	f.Lookup("files").NoOptDefVal = filesQuick
 	f.DurationVar(&flagAuditFor, "for", 0, "stop --lookup and --files after this long, e.g. 2h, and report")
 	f.StringVar(&flagAuditLedger, "ledger", "", ledgerFlagUsage)
-	cmd.AddCommand(newAuditOKCmd())
+	cmd.AddCommand(newAuditOKCmd(), newAuditFixCmd())
 	return cmd
 }
 
@@ -426,6 +427,9 @@ func formatAudit(rep audit.Report, limit int) string {
 			b.WriteString(formatFinding(f))
 		}
 		b.WriteByte('\n')
+	}
+	if slices.ContainsFunc(rep.Findings, func(f audit.Finding) bool { return !f.Fix.Empty() }) {
+		b.WriteString("to correct some: custodian audit fix --check <check> [id…], a dry run\n\n")
 	}
 	if len(rep.Findings) == 0 {
 		b.WriteString("nothing looks wrong in what was checked\n\n")

@@ -27,6 +27,8 @@ type Summary struct {
 	// Limit, when set below GroupCount, means the run acts on at most Limit
 	// of the groups counted, chosen as it goes: held ones are passed over.
 	Limit int
+	// ScenesOnly leaves out the groups and bytes, for a run that has none.
+	ScenesOnly bool
 }
 
 // PromptYES displays the summary and reads from in. Returns true only when
@@ -85,6 +87,11 @@ func formatSummary(s Summary) string {
 	}
 	fmt.Fprintf(&b, "  ABOUT TO %s — this will mutate your %s library.\n", strings.ToUpper(s.Action), server)
 	b.WriteString("================================================================\n")
+	if s.ScenesOnly {
+		fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)
+		b.WriteString("================================================================\n")
+		return b.String()
+	}
 	fmt.Fprintf(&b, "  Groups affected:    %d\n", s.GroupCount)
 	fmt.Fprintf(&b, "  Scenes affected:    %d\n", s.SceneCount)
 	fmt.Fprintf(&b, "  Reclaimable bytes:  %s (%d bytes)\n", HumanBytes(s.ReclaimableBytes), s.ReclaimableBytes)

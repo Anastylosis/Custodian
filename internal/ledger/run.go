@@ -143,6 +143,11 @@ func (l *Ledger) LastCompleteSync(ctx context.Context) (*Run, error) {
 }
 
 // runColumns is the column list scanRun expects, in its order.
+// RunByID returns one run, or nil if there is none with that id.
+func (l *Ledger) RunByID(ctx context.Context, id int64) (*Run, error) {
+	return scanRun(l.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM run WHERE id = ?`, id), fmt.Sprintf("reading run %d", id))
+}
+
 const runColumns = `id, started_at, finished_at, kind, since, scenes_seen, files_seen,
 		        scenes_gone, stash_version, notes, high_water`
 

@@ -19,8 +19,8 @@ weeks later `custodian prune`.
 If custodian's MCP tools are available, use them. These only read:
 `library_status`, `list_duplicates`, `explain_group`, `pending_effects`,
 `check_setup`, `next_step`, `show_log` and `audit_library`. `plan_preview`, `apply_preview`,
-`undo_preview`, `file_preview`, `captions_preview` and `identify_preview` show what
-a change would do and change nothing.
+`undo_preview`, `file_preview`, `captions_preview`, `identify_preview` and
+`fix_preview` show what a change would do and change nothing.
 
 Some tools exist only when the user has allowed their group in the config:
 
@@ -30,8 +30,8 @@ Some tools exist only when the user has allowed their group in the config:
   acts on every planned one unless it is given signatures.
 - `rule_on_group` and `mark_complete` record a decision of the user's. Call them
   only for one the user has made about that group or file.
-- `apply_groups`, `undo_groups`, `file_apply`, `captions_apply` and
-  `identify_apply` act on the matching preview. Make the preview, show the user
+- `apply_groups`, `undo_groups`, `file_apply`, `captions_apply`,
+  `identify_apply` and `fix_apply` act on the matching preview. Make the preview, show the user
   everything it lists (a long one comes in parts), and wait for a clear
   yes in the conversation. A yes covers that preview only.
 
@@ -132,6 +132,11 @@ gather what it goes by and can take long: add `--for 10m`, and run it again to g
 on. A finding is a difference, not a mistake: show both sides and let the user
 judge. `custodian audit ok <id> <check>` settles one, only when the user says it is
 right.
+
+**Correct them.** `custodian audit fix <id> --check <check>` makes the library agree
+with the stash-box or the file name: performers, the studio, or a wrong link taken
+off. Without ids it takes every finding of the check, so show the dry run and let the
+user pick. `custodian undo --run <n>` takes it back.
 
 **See what was done.** `custodian log` lists every write, newest first.
 

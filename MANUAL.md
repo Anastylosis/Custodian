@@ -908,6 +908,7 @@ names.
 
 Reverses what `apply` did to one group — or, with `--run`, to every group one
 apply invocation quarantined — by reading what it wrote to the mutation log.
+With `--run` it also takes back a run of [`audit fix`](#audit-fix).
 **Dry run by default.**
 
 1. Remove the quarantine tag from each loser.
@@ -1345,7 +1346,7 @@ outside.
 
 Reports details and files that look wrong. It changes nothing: not on the server,
 not on disk, not on a stash-box. It doesn't say who is right either, because
-stash-boxes are wrong too.
+stash-boxes are wrong too. To correct what it found, see [`audit fix`](#audit-fix).
 
 ```sh
 custodian sync
@@ -1413,6 +1414,51 @@ custodian audit ok 1234 length --remove
 ```
 
 It comes back when either side changes what it says.
+
+#### `audit fix`
+
+Makes the library agree with the other side of a finding: the stash-box entry, or
+the file name. **Dry run by default.**
+
+```sh
+custodian audit fix --check name-says                # show what it would do for all of them
+custodian audit fix --check name-says --commit       # do it, after a typed YES
+custodian audit fix 1234 1240 --check length         # only these videos
+custodian undo --run 57                              # take a run back
+```
+
+| Check | What it does |
+|---|---|
+| `performer-extra` | takes the performer off the video |
+| `performer-missing`, `name-says` | adds the performer |
+| `studio` | sets the entry's studio |
+| `link`, `length` | takes the stash-box link off. Titles and other details that came with it stay |
+| `damaged`, `same-person`, `bare` | nothing: get another copy, merge the two on the server, or try `custodian identify` |
+
+Without ids it takes every finding of the check, so settle those that are no mistake
+first (`audit ok`), or name the videos. These are done only for videos named by
+their id, because they are often wrong:
+
+- taking a link off
+- a performer whose alias is in the file name, not their name
+- anything from an entry when the video's length says the link may be wrong
+
+It makes no performers or studios. One your library doesn't have is left out, and the
+report names it: add it on the server, sync, and run it again. The same goes for a
+name that two of your performers share.
+
+It goes by the last sync. A video whose performers, studio or links have changed
+since is left alone. With `--commit` it shows the changes first and then makes exactly
+those. `custodian undo --run` puts them back, except where somebody has changed the
+video since.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--check` | | whose findings to correct, comma-separated (required) |
+| `--performer` | | only videos listing this performer |
+| `--men` | off | add missing men too |
+| `--commit` | off | make the changes |
+| `--yes` | off | skip the typed `YES` |
 
 ### `custodian log`
 
@@ -1580,6 +1626,7 @@ update.
 | `file_preview` | | what `file` would move and rename |
 | `captions_preview` | | which loose subtitles match which scenes, and where they would go |
 | `identify_preview` | | what scenes would be identified as, by their URL or through a stash-box |
+| `fix_preview` | | what correcting findings of `audit_library` would change |
 | `job_status` | | how a slow job is going, and its result |
 | `stop_job` | | stops one; what was done stays done and is reported |
 | `sync_library` | `ledger` | `sync`, also `--full` |
@@ -1594,6 +1641,7 @@ update.
 | `file_apply` | `organize` | does what `file_preview` showed |
 | `captions_apply` | `organize` | does what `captions_preview` showed |
 | `identify_apply` | `identify` | does what `identify_preview` showed |
+| `fix_apply` | `identify` | does what `fix_preview` showed; `custodian undo --run` takes it back |
 
 **Preview, then apply.** The tools of `apply`, `organize` and `identify` take
 nothing but the id of a preview, and optionally a choice among its entries. They do

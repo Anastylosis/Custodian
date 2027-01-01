@@ -44,13 +44,16 @@ signature, a planned group the log shows an older custodian left part-way
 without recording it. "custodian prune" has already merged and deleted a
 reclaimed one, and its verified backup is the only way back. Ctrl-C stops the
 run between writes; running the same undo again finishes it. Dry run by
-default.`,
+default.
+
+--run also takes a run of "custodian audit fix", and puts the performers,
+studios and links it changed back, except where someone changed them since.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: runUndo,
 	}
 	cmd.Flags().BoolVar(&flagUndoCommit, "commit", false, "actually reverse the quarantine")
 	cmd.Flags().BoolVar(&flagUndoYes, "yes", false, "skip the interactive YES prompt (still needs --commit)")
-	cmd.Flags().Int64Var(&flagUndoRun, "run", 0, "undo every group quarantined by this apply run, instead of naming a signature")
+	cmd.Flags().Int64Var(&flagUndoRun, "run", 0, "undo everything this run of apply or of audit fix did, instead of naming a signature")
 	cmd.Flags().StringVar(&flagUndoQuarantine, "quarantine-dir", "", "the directory apply quarantined into, in the server's path notation; nothing is restored into it")
 	cmd.Flags().StringVar(&flagUndoBackupDir, "backup-dir", "",
 		"accepted for symmetry with apply/prune; undo takes no backup of its own — it only reverses already-logged, already-backed-up writes")
@@ -77,6 +80,18 @@ func runUndo(cmd *cobra.Command, args []string) error {
 	opts := reclaim.UndoOptions{
 		Signature: signature, RunID: flagUndoRun, Commit: flagUndoCommit,
 		QuarantineDir: pick(flagUndoQuarantine, cfg.Quarantine.Dir),
+	}
+
+	if flagUndoRun != 0 {
+		run, err := l.RunByID(ctx, flagUndoRun)
+		if err != nil {
+			return err
+		}
+		if run != nil && run.Kind == reclaim.FixRun {
+			return runFix(cmd, undoFixAction, flagUndoCommit, flagUndoYes, func(ctx context.Context, o reclaim.FixOptions) (reclaim.FixReport, error) {
+				return reclaim.UndoFix(ctx, client, l, flagUndoRun, o)
+			})
+		}
 	}
 
 	mover, moverCleanup, err := buildMover(ctx, cfg, client)
