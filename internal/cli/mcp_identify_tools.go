@@ -8,6 +8,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/identify"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/shared/jobs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -67,7 +68,7 @@ func (m *mcpServer) identifyPreview(ctx context.Context, in mcpIdentifyArgs) (mc
 	if in.PreviewID == "" && in.Via != "url" && in.Via != "stash-box" {
 		return none, mcpInvalid("via must be url or stash-box; ask the user which")
 	}
-	return runPreview(ctx, m, toolIdentifyPreview, in.mcpPage, in.Via != "" || in.Limit != 0 || in.Skip != 0, func(ctx context.Context, j *job) (*previewed[mcpIdentifyEntry], error) {
+	return runPreview(ctx, m, toolIdentifyPreview, in.mcpPage, in.Via != "" || in.Limit != 0 || in.Skip != 0, func(ctx context.Context, j *jobs.Job) (*previewed[mcpIdentifyEntry], error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -86,7 +87,7 @@ func (m *mcpServer) identifyPreview(ctx context.Context, in mcpIdentifyArgs) (mc
 			return nil, err
 		}
 		defer func() { _ = l.Close() }()
-		rep, err := identify.Identify(ctx, client, l, identify.Options{Via: in.Via, Endpoint: endpoint, Limit: limit, Skip: in.Skip, Progress: j.progress})
+		rep, err := identify.Identify(ctx, client, l, identify.Options{Via: in.Via, Endpoint: endpoint, Limit: limit, Skip: in.Skip, Progress: func(done, of int) { j.Progress("", done, of) }})
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +189,7 @@ func (m *mcpServer) names(list []string) []string {
 }
 
 func (m *mcpServer) identifyApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChanges], error) {
-	return actOnPreview(ctx, m, toolIdentifyApply, toolIdentifyPreview, in, func(ctx context.Context, j *job, kept any, chosen []string) (*mcpChanges, error) {
+	return actOnPreview(ctx, m, toolIdentifyApply, toolIdentifyPreview, in, func(ctx context.Context, j *jobs.Job, kept any, chosen []string) (*mcpChanges, error) {
 		keep := kept.(identifyPlan)
 		client, err := m.server()
 		if err != nil {
@@ -202,7 +203,7 @@ func (m *mcpServer) identifyApply(ctx context.Context, in mcpApplyArgs) (mcpJobO
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		approved := map[string]string{}
@@ -210,7 +211,7 @@ func (m *mcpServer) identifyApply(ctx context.Context, in mcpApplyArgs) (mcpJobO
 			approved[id] = keep.scenes[id]
 		}
 		rep, _, gained, err := identifyAndSync(ctx, client, l, identify.Options{
-			Via: keep.via, Endpoint: keep.endpoint, Commit: true, Approved: approved, Progress: j.progress,
+			Via: keep.via, Endpoint: keep.endpoint, Commit: true, Approved: approved, Progress: func(done, of int) { j.Progress("", done, of) },
 		})
 		out := &mcpChanges{Run: rep.RunID}
 		handed := 0

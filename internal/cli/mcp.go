@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -15,12 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/server"
+	"github.com/Anastylosis/shared/jobs"
+	"github.com/Anastylosis/shared/mcpserve"
+	"github.com/Anastylosis/shared/previews"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 )
@@ -72,13 +73,9 @@ protocol.`,
 			if parent == nil {
 				parent = context.Background()
 			}
-			ctx, stop := notifyContext(parent, os.Interrupt, syscall.SIGTERM)
+			ctx, stop := mcpserve.Signals(parent)
 			defer stop()
-			err = serveMCP(ctx, s, m.jobs, os.Stdin, os.Stdout, mcpStopWait)
-			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
+			return m.serve(ctx, s, mcpserve.Options{Wait: mcpStopWait})
 		},
 	}
 	cmd.Flags().StringVar(&ledgerPath, "ledger", "", ledgerFlagUsage)
@@ -99,6 +96,7 @@ type mcpConfig struct {
 	flags string
 	// wait is how long a call waits for its job; 0 is mcpCallWait.
 	wait time.Duration
+	now  func() time.Time // time.Now, but in tests
 	// connect and sidecars replace newServer and doctorSidecars in tests.
 	connect  func(*config.Config) (server.Server, error)
 	sidecars func(context.Context, *cobra.Command, *config.Config, *ledger.Ledger, server.Server) int
@@ -235,8 +233,8 @@ type mcpServer struct {
 	// library's files, which can outlast its call: a dead network folder
 	// blocks a read that no context stops.
 	gate, library chan struct{}
-	jobs          *jobRegistry
-	previews      *previewStore
+	jobs          *jobs.Registry
+	previews      *previews.Store
 	// outs are the types the offered tools answer with.
 	outs map[string]reflect.Type
 
@@ -270,9 +268,9 @@ func newMCPServer(cfg mcpConfig) (*mcp.Server, *mcpServer, error) {
 	}
 	m := &mcpServer{
 		mcpConfig: cfg, key: make([]byte, 32), gate: make(chan struct{}, 1), library: make(chan struct{}, 1),
-		previews: newPreviewStore(), outs: map[string]reflect.Type{},
+		previews: previews.New(previews.Options{Now: cfg.now}), outs: map[string]reflect.Type{},
 	}
-	m.jobs = newJobRegistry(m.explain)
+	m.jobs = newMCPJobs(m)
 	if _, err := rand.Read(m.key); err != nil {
 		return nil, nil, err
 	}
@@ -308,6 +306,23 @@ func newMCPServer(cfg mcpConfig) (*mcp.Server, *mcpServer, error) {
 		description: "Stops a job. A running one finishes the file or group it is on and leaves the rest; what was done stays done and is in its result. One still waiting never starts."},
 		m.stopJob)
 	return s, m, nil
+}
+
+// mcpStopWait is how long a closing server waits for the write in flight.
+const mcpStopWait = 30 * time.Second
+
+// serve runs s until the app leaves or ctx ends. The job that is running then
+// finishes what it is on.
+func (m *mcpServer) serve(ctx context.Context, s *mcp.Server, o mcpserve.Options) error {
+	o.Close = m.jobs.Close
+	err := mcpserve.Run(ctx, s, o)
+	switch {
+	case errors.Is(err, mcpserve.ErrStillWorking):
+		return fmt.Errorf("%w; leaving it. `custodian log` shows what was being written as PENDING", err)
+	case errors.Is(err, context.Canceled):
+		return nil
+	}
+	return err
 }
 
 // mcpTool is a tool as the app sees it.
@@ -355,7 +370,7 @@ type mcpError struct {
 }
 
 func (e *mcpError) Error() string {
-	b, _ := json.Marshal(mcpError{e.Code, visible(e.Message)})
+	b, _ := json.Marshal(mcpError{e.Code, shownText(e.Message)})
 	return string(b)
 }
 

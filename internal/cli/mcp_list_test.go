@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"io"
 	"os"
@@ -19,7 +18,10 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/shared/jobs"
+	"github.com/Anastylosis/shared/mcpserve"
 	stash "github.com/Anastylosis/stash-go"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 )
 
@@ -315,11 +317,13 @@ func TestMCPSetupFlags(t *testing.T) {
 func TestMCPVisible(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain Zoë 花子\n\tx": "plain Zoë 花子\n\tx",
-		"a\u202eb":          "a‹U+202E›b",
-		"a\x1b[2Jb":         "a‹U+001B›[2Jb",
-		"\ufeffa\u200b":     "‹U+FEFF›a‹U+200B›",
+		"a\u202eb":          "a[U+202E]b",
+		"a\x1b[2Jb":         "a[U+001B][2Jb",
+		"\ufeffa\u200b":     "[U+FEFF]a[U+200B]",
+		// A joiner stays where it does something.
+		"👩\u200d💻 a\u200db": "👩\u200d💻 a[U+200D]b",
 	} {
-		if got := visible(in); got != want {
+		if got := shownText(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
 	}
@@ -335,7 +339,7 @@ func TestMCPClosingTheApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	in, app := io.Pipe()
-	var out bytes.Buffer
+	var out lockedBuffer
 	moving, goOn := make(chan struct{}), make(chan struct{})
 	first := true
 	s.before = func(op string) {
@@ -346,7 +350,9 @@ func TestMCPClosingTheApp(t *testing.T) {
 		}
 	}
 	ended := make(chan error, 1)
-	go func() { ended <- serveMCP(context.Background(), srv, m.jobs, in, &out, 20*time.Second) }()
+	go func() {
+		ended <- m.serve(context.Background(), srv, mcpserve.Options{In: in, Out: &out, Wait: 20 * time.Second})
+	}()
 	send := func(line string) {
 		if _, err := io.WriteString(app, line+"\n"); err != nil {
 			t.Error(err)
@@ -357,9 +363,9 @@ func TestMCPClosingTheApp(t *testing.T) {
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"apply_preview","arguments":{}}}`)
 	id := ""
 	for start := time.Now(); id == "" && time.Since(start) < 10*time.Second; time.Sleep(5 * time.Millisecond) {
-		m.previews.mu.Lock()
-		id = m.previews.kept[toolApplyPreview].id
-		m.previews.mu.Unlock()
+		if found := regexp.MustCompile(`"structuredContent":.*?"preview_id":"(\w+)"`).FindStringSubmatch(out.String()); found != nil {
+			id = found[1]
+		}
 	}
 	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"apply_groups","arguments":{"preview_id":"` + id + `"}}}`)
 	<-moving
@@ -372,7 +378,7 @@ func TestMCPClosingTheApp(t *testing.T) {
 	close(goOn)
 	select {
 	case err := <-ended:
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		if err != nil {
 			t.Error(err)
 		}
 	case <-time.After(20 * time.Second):
@@ -391,5 +397,43 @@ func TestMCPClosingTheApp(t *testing.T) {
 	u := callInto[mcpJobOf[mcpPreviewOf[mcpUndoEntry]]](t, lab, toolUndoPreview, toolArgs{"run": callInto[mcpLog](t, lab, toolLog, toolArgs{}).Entries[0].Run})
 	if u.Result == nil || u.Result.Acts != 1 {
 		t.Errorf("%s", mustJSON(u))
+	}
+}
+
+// A write that never ends does not keep the server, which then says where to look.
+func TestMCPClosingGivesUp(t *testing.T) {
+	_, m, err := newMCPServer(mcpConfig{cfg: &config.Config{}, wait: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck); <-m.jobs.Close() })
+	if _, err := runMCPJob(context.Background(), m, "x", nil, func(context.Context, *jobs.Job) (*mcpSynced, error) { <-stuck; return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	in, app := io.Pipe()
+	_ = app.Close()
+	s := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	err = m.serve(context.Background(), s, mcpserve.Options{In: in, Out: io.Discard, Wait: 50 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "PENDING") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestMCPEndsOnASignal(t *testing.T) {
+	_, m, err := newMCPServer(mcpConfig{cfg: &config.Config{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, signal := context.WithCancel(context.Background())
+	signal()
+	in, app := io.Pipe()
+	defer func() { _ = app.Close() }()
+	s := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	if err := m.serve(ctx, s, mcpserve.Options{In: in, Out: io.Discard, Wait: 5 * time.Second}); err != nil {
+		t.Error(err)
+	}
+	if _, err := runMCPJob(context.Background(), m, "x", nil, func(context.Context, *jobs.Job) (*mcpSynced, error) { return nil, nil }); err == nil {
+		t.Error("it still takes jobs")
 	}
 }

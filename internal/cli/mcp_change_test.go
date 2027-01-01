@@ -185,7 +185,7 @@ func TestMCPPlantedText(t *testing.T) {
 	s.edit("11", func(sc *stash.Scene) { sc.Title = planted + "\u202e\u200b" })
 	lab.ready(t)
 	p := run[mcpPreviewOf[mcpApplyEntry]](t, lab, toolApplyPreview, toolArgs{})
-	if text := mustJSON(p); !strings.Contains(text, planted+"‹U+202E›‹U+200B›") || len(s.writes) != 0 {
+	if text := mustJSON(p); !strings.Contains(text, planted+"[U+202E][U+200B]") || len(s.writes) != 0 {
 		t.Errorf("%v %s", s.writes, text)
 	}
 	res, err := lab.session.ListTools(context.Background(), nil)

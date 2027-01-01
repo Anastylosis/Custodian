@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Anastylosis/shared/jobs"
+	"github.com/Anastylosis/shared/previews"
 )
 
 // What the previews and the tools that act on them share.
@@ -58,7 +60,7 @@ type previewed[E any] struct {
 
 // runPreview answers with a part of a kept preview, or makes a new one. others
 // says the call has arguments a kept preview takes no more.
-func runPreview[E any](ctx context.Context, m *mcpServer, tool string, page mcpPage, others bool, look func(context.Context, *job) (*previewed[E], error)) (mcpJobOf[mcpPreviewOf[E]], error) {
+func runPreview[E any](ctx context.Context, m *mcpServer, tool string, page mcpPage, others bool, look func(context.Context, *jobs.Job) (*previewed[E], error)) (mcpJobOf[mcpPreviewOf[E]], error) {
 	none := mcpJobOf[mcpPreviewOf[E]]{}
 	if page.Offset < 0 {
 		return none, mcpInvalid("offset cannot be negative")
@@ -67,20 +69,20 @@ func runPreview[E any](ctx context.Context, m *mcpServer, tool string, page mcpP
 		if others {
 			return none, mcpInvalid("preview_id shows more of a preview that is made: it goes with offset only")
 		}
-		p, err := m.previews.look(tool, page.PreviewID)
+		p, err := previews.Look[keptPreview](m.previews, tool, page.PreviewID)
 		if err != nil {
-			return none, err
+			return none, previewError(err)
 		}
-		out, ok := p.page(page.Offset).(*mcpPreviewOf[E])
+		out, ok := p.Value.page(p.ID, page.Offset).(*mcpPreviewOf[E])
 		if !ok {
 			return none, errors.New("a preview of another kind")
 		}
-		return mcpJobOf[mcpPreviewOf[E]]{mcpJob: mcpJob{Tool: tool, State: jobDone}, Result: out}, nil
+		return mcpJobOf[mcpPreviewOf[E]]{mcpJob: mcpJob{Tool: tool, State: string(jobs.Done)}, Result: out}, nil
 	}
 	if page.Offset != 0 {
 		return none, mcpInvalid("offset goes with the preview_id of a preview that is made")
 	}
-	return runMCPJob(ctx, m, tool, nil, func(ctx context.Context, j *job) (*mcpPreviewOf[E], error) {
+	return runMCPJob(ctx, m, tool, nil, func(ctx context.Context, j *jobs.Job) (*mcpPreviewOf[E], error) {
 		p, err := look(ctx, j)
 		if err != nil {
 			return nil, err
@@ -90,24 +92,20 @@ func runPreview[E any](ctx context.Context, m *mcpServer, tool string, page mcpP
 		}
 		all := p.Entries
 		p.Total, p.Acts = len(all), len(p.ids)
-		id := ""
-		part := func(offset int) any {
+		part := func(id string, offset int) any {
 			out := p.mcpPreviewOf
 			out.PreviewID = id
 			out.Entries, out.NextOffset = mcpPart(all, offset)
 			return &out
 		}
-		if len(p.ids) > 0 || len(all) > mcpMostPart || tooLong(all) {
-			id = m.previews.add(tool, keptPreview{page: part, ids: p.ids, plan: p.plan})
+		id := ""
+		if _, more := mcpPart(all, 0); len(p.ids) > 0 || more > 0 {
+			id = previews.Add(m.previews, tool, keptPreview{page: part, ids: p.ids, plan: p.plan}).ID
+		} else {
+			m.previews.DropKind(tool) // what was shown before no longer counts
 		}
-		out := part(0).(*mcpPreviewOf[E])
-		return out, nil
+		return part(id, 0).(*mcpPreviewOf[E]), nil
 	})
-}
-
-func tooLong(v any) bool {
-	b, _ := json.Marshal(v)
-	return len(b) > mcpAnswer
 }
 
 // mcpApplyArgs is all that a tool acting on a preview takes.
@@ -171,37 +169,28 @@ func (c *mcpChanges) settle(chosen []string, stopped bool) {
 		}
 		return rank(a) - rank(b)
 	})
-	c.Entries = c.all
-	size := 0
-	for i, e := range c.all {
-		b, _ := json.Marshal(e)
-		if size += len(b); i > 0 && size > mcpAnswer {
-			c.Entries, c.More = c.all[:i], len(c.all)-i
-			break
-		}
-	}
+	room := mcpAnswer
+	c.Entries, _ = previews.Part(c.all, 0, 0, &room)
+	c.More = len(c.all) - len(c.Entries)
 }
 
 // actOnPreview acts on a preview: once, and only on what it showed.
-func actOnPreview(ctx context.Context, m *mcpServer, tool, preview string, in mcpApplyArgs, act func(context.Context, *job, any, []string) (*mcpChanges, error)) (mcpJobOf[mcpChanges], error) {
-	p, back, err := m.previews.take(preview, in.PreviewID)
+func actOnPreview(ctx context.Context, m *mcpServer, tool, preview string, in mcpApplyArgs, act func(context.Context, *jobs.Job, any, []string) (*mcpChanges, error)) (mcpJobOf[mcpChanges], error) {
+	p, claim, err := previews.Take[keptPreview](m.previews, preview, in.PreviewID)
 	if err != nil {
+		return mcpJobOf[mcpChanges]{}, previewError(err)
+	}
+	chosen, err := pickOnly(in.Only, p.Value.ids)
+	if err != nil {
+		claim.Back()
 		return mcpJobOf[mcpChanges]{}, err
 	}
-	chosen, err := pickOnly(in.Only, p.ids)
-	if err == nil && len(chosen) == 0 {
-		err = mcpInvalid("this preview has nothing to apply")
-	}
-	if err != nil {
-		back()
-		return mcpJobOf[mcpChanges]{}, err
-	}
-	return runMCPJob(ctx, m, tool, back, func(ctx context.Context, j *job) (*mcpChanges, error) {
-		if err := m.previews.tooOld(p); err != nil {
-			return nil, err
+	return runMCPJob(ctx, m, tool, claim.Back, func(ctx context.Context, j *jobs.Job) (*mcpChanges, error) {
+		if err := claim.Expired(); err != nil {
+			return nil, previewError(err)
 		}
-		j.progress(0, len(chosen))
-		out, err := act(ctx, j, p.plan, chosen)
+		j.Phase("", len(chosen))
+		out, err := act(ctx, j, p.Value.plan, chosen)
 		if out != nil {
 			out.settle(chosen, err != nil)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/evidence"
 	"github.com/Anastylosis/Custodian/internal/ledger"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
+	"github.com/Anastylosis/shared/jobs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -91,7 +92,7 @@ func (m *mcpServer) applyPreview(ctx context.Context, in mcpApplyPreviewArgs) (m
 	if in.Groups != nil && (len(in.Groups) == 0 || in.Limit != 0) {
 		return none, mcpInvalid("groups needs at least one id, and no limit beside it")
 	}
-	return runPreview(ctx, m, toolApplyPreview, in.mcpPage, in.Groups != nil || in.Limit != 0, func(ctx context.Context, j *job) (*previewed[mcpApplyEntry], error) {
+	return runPreview(ctx, m, toolApplyPreview, in.mcpPage, in.Groups != nil || in.Limit != 0, func(ctx context.Context, j *jobs.Job) (*previewed[mcpApplyEntry], error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -119,16 +120,16 @@ func (m *mcpServer) applyPreview(ctx context.Context, in mcpApplyPreviewArgs) (m
 					asked = append(asked, g)
 				}
 			}
-			j.progress(0, len(asked))
+			j.Phase("", len(asked))
 		} else {
 			opts.Limit = limit
 			ready, _, err := applicable(ctx, l)
 			if err != nil {
 				return nil, err
 			}
-			j.progress(0, min(limit, len(ready)))
+			j.Phase("", min(limit, len(ready)))
 		}
-		opts.Each = j.step
+		opts.Each = func() { j.Step("") }
 		if err := evidence.MarkScenes(ctx, l, 0); err != nil {
 			return nil, err
 		}
@@ -295,7 +296,7 @@ func (m *mcpServer) edits(edits []reclaim.FieldEdit) []mcpEdit {
 }
 
 func (m *mcpServer) apply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChanges], error) {
-	return actOnPreview(ctx, m, toolApply, toolApplyPreview, in, func(ctx context.Context, j *job, kept any, chosen []string) (*mcpChanges, error) {
+	return actOnPreview(ctx, m, toolApply, toolApplyPreview, in, func(ctx context.Context, j *jobs.Job, kept any, chosen []string) (*mcpChanges, error) {
 		plan := kept.(applyPlan)
 		client, err := m.server()
 		if err != nil {
@@ -314,12 +315,12 @@ func (m *mcpServer) apply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpCha
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 
 		opts := applyOptions(m.cfg)
-		opts.Commit, opts.Sidecars, opts.Each = true, mover, j.step
+		opts.Commit, opts.Sidecars, opts.Each = true, mover, func() { j.Step("") }
 		opts.Approved = map[string]reclaim.Approval{}
 		shown := map[string]string{} // signature → the id the preview gave it
 		for _, id := range chosen {
@@ -426,7 +427,7 @@ func (m *mcpServer) undoPreview(ctx context.Context, in mcpUndoArgs) (mcpJobOf[m
 	if in.PreviewID == "" && (in.ID == "") == (in.Run == 0) {
 		return mcpJobOf[mcpPreviewOf[mcpUndoEntry]]{}, m.whichUndo(ctx)
 	}
-	return runPreview(ctx, m, toolUndoPreview, in.mcpPage, in.ID != "" || in.Run != 0, func(ctx context.Context, j *job) (*previewed[mcpUndoEntry], error) {
+	return runPreview(ctx, m, toolUndoPreview, in.mcpPage, in.ID != "" || in.Run != 0, func(ctx context.Context, j *jobs.Job) (*previewed[mcpUndoEntry], error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -454,7 +455,7 @@ func (m *mcpServer) undoPreview(ctx context.Context, in mcpUndoArgs) (mcpJobOf[m
 		} else if len(groups) == 0 {
 			return nil, m.whichUndo(ctx)
 		} else {
-			j.progress(0, len(groups))
+			j.Phase("", len(groups))
 		}
 		mover, cleanup, err := buildMover(ctx, m.cfg, client)
 		if err != nil {
@@ -462,7 +463,7 @@ func (m *mcpServer) undoPreview(ctx context.Context, in mcpUndoArgs) (mcpJobOf[m
 		}
 		defer cleanup()
 		rep, err := reclaim.Undo(ctx, client, l, reclaim.UndoOptions{
-			Signature: plan.signature, RunID: plan.run, QuarantineDir: m.cfg.Quarantine.Dir, Sidecars: mover, Each: j.step,
+			Signature: plan.signature, RunID: plan.run, QuarantineDir: m.cfg.Quarantine.Dir, Sidecars: mover, Each: func() { j.Step("") },
 		})
 		if err != nil {
 			return nil, err
@@ -570,7 +571,7 @@ func (m *mcpServer) whichUndo(ctx context.Context) error {
 }
 
 func (m *mcpServer) undo(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChanges], error) {
-	return actOnPreview(ctx, m, toolUndo, toolUndoPreview, in, func(ctx context.Context, j *job, kept any, chosen []string) (*mcpChanges, error) {
+	return actOnPreview(ctx, m, toolUndo, toolUndoPreview, in, func(ctx context.Context, j *jobs.Job, kept any, chosen []string) (*mcpChanges, error) {
 		plan := kept.(undoPlan)
 		client, err := m.server()
 		if err != nil {
@@ -589,7 +590,7 @@ func (m *mcpServer) undo(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChan
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		out := &mcpChanges{}
@@ -607,7 +608,7 @@ func (m *mcpServer) undo(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChan
 		}
 		rep, err := reclaim.Undo(ctx, client, l, reclaim.UndoOptions{
 			Signature: plan.signature, RunID: plan.run, QuarantineDir: m.cfg.Quarantine.Dir, Sidecars: mover,
-			Commit: true, Approved: approved, Each: j.step,
+			Commit: true, Approved: approved, Each: func() { j.Step("") },
 		})
 		out.Run = rep.RunID
 		one := func(sig string, skipped, finished, some bool, reason string, errs, notes []string) {

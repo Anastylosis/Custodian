@@ -10,6 +10,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/ledger"
+	"github.com/Anastylosis/shared/jobs"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -104,7 +105,7 @@ func TestMCPApplyWithoutABackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := callInto[mcpJobOf[mcpChanges]](t, lab, toolApply, toolArgs{"preview_id": p.PreviewID})
-	if c.State != jobFailed || c.Error == nil || c.Result.Counts[didNothing] != 2 || len(s.writes) != 0 {
+	if c.State != string(jobs.Failed) || c.Error == nil || c.Result.Counts[didNothing] != 2 || len(s.writes) != 0 {
 		t.Errorf("%v %s", s.writes, mustJSON(c))
 	}
 }
@@ -145,13 +146,13 @@ func TestMCPApplyStoppedCanBeUndone(t *testing.T) {
 				}
 				done = true
 				for _, j := range callInto[mcpJobs](t, lab, toolJobStatus, toolArgs{}).Jobs {
-					if j.State == jobRunning {
+					if j.State == string(jobs.Running) {
 						callInto[mcpJobs](t, lab, toolStopJob, toolArgs{"job": j.ID})
 					}
 				}
 			}
 			c := callInto[mcpJobOf[mcpChanges]](t, lab, toolApply, toolArgs{"preview_id": p.PreviewID})
-			if c.State != jobStopped || c.Result == nil || c.Result.Counts[didNothing] == 0 {
+			if c.State != string(jobs.Stopped) || c.Result == nil || c.Result.Counts[didNothing] == 0 {
 				t.Fatalf("%s: %s", at, mustJSON(c))
 			}
 			if at != "backup" {
@@ -259,7 +260,7 @@ func TestMCPLedgerTools(t *testing.T) {
 		if r := run[mcpRuled](t, lab, toolRule, toolArgs{"id": id, "ruling": "dismiss", "reason": "two \u202epiers"}); r.Verdict != ledger.VerdictDismissed {
 			t.Errorf("%+v", r)
 		}
-		if g := callInto[mcpExplained](t, lab, toolExplain, toolArgs{"id": id}); !strings.Contains(mustJSON(g), "two ‹U+202E›piers") {
+		if g := callInto[mcpExplained](t, lab, toolExplain, toolArgs{"id": id}); !strings.Contains(mustJSON(g), "two [U+202E]piers") {
 			t.Errorf("%s", mustJSON(g))
 		}
 		run[mcpRuled](t, lab, toolRule, toolArgs{"id": id, "ruling": "restore"})

@@ -163,7 +163,7 @@ func connectMCP(t *testing.T, cfg mcpConfig) *mcp.ClientSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { <-m.jobs.close() })
+	t.Cleanup(func() { <-m.jobs.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	st, ct := mcp.NewInMemoryTransports()

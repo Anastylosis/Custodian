@@ -1512,8 +1512,8 @@ wrong-metadata tag (`quarantine.mistag_tag`) off. There is no undo for `file`,
 and what was written.
 
 **Slow work** runs on in the background, one job at a time, and the AI can follow or
-stop it. When you close the app, the job finishes the file or group it is on and
-ends. If the program is killed, `custodian log` shows what it was on as `PENDING`,
+stop it. When you close the app, or the program is told to end, the job finishes the
+file or group it is on and ends. If the program is killed, `custodian log` shows what it was on as `PENDING`,
 and undo still knows all that was done.
 
 **Loose subtitles.** The AI cannot name a folder. `captions_preview` is there once

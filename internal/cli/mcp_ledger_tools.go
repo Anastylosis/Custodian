@@ -15,6 +15,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/mirror"
 	"github.com/Anastylosis/Custodian/internal/reclaim"
 	"github.com/Anastylosis/Custodian/internal/server"
+	"github.com/Anastylosis/shared/jobs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -146,7 +147,7 @@ func syncedOf(r mirror.Report) *mcpSynced {
 }
 
 func (m *mcpServer) sync(ctx context.Context, in mcpSyncArgs) (mcpJobOf[mcpSynced], error) {
-	return runMCPJob(ctx, m, toolSync, nil, func(ctx context.Context, j *job) (*mcpSynced, error) {
+	return runMCPJob(ctx, m, toolSync, nil, func(ctx context.Context, j *jobs.Job) (*mcpSynced, error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -160,10 +161,10 @@ func (m *mcpServer) sync(ctx context.Context, in mcpSyncArgs) (mcpJobOf[mcpSynce
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
-		rep, err := mirror.Sync(ctx, client, l, mirror.Options{Full: in.Full, Progress: j.progress})
+		rep, err := mirror.Sync(ctx, client, l, mirror.Options{Full: in.Full, Progress: func(done, of int) { j.Progress("", done, of) }})
 		return syncedOf(rep), err
 	})
 }
@@ -183,7 +184,7 @@ type mcpScanned struct {
 }
 
 func (m *mcpServer) scan(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpScanned], error) {
-	return runMCPJob(ctx, m, toolScan, nil, func(ctx context.Context, j *job) (*mcpScanned, error) {
+	return runMCPJob(ctx, m, toolScan, nil, func(ctx context.Context, j *jobs.Job) (*mcpScanned, error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -193,7 +194,7 @@ func (m *mcpServer) scan(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpScanned]
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		gens, notes := buildGenerators(allGenerators, m.cfg, client)
@@ -253,7 +254,7 @@ func (m *mcpServer) runtimes(ctx context.Context, in mcpRuntimesArgs) (mcpJobOf[
 	if in.Limit < 0 {
 		return mcpJobOf[mcpFetched]{}, mcpInvalid("limit cannot be negative")
 	}
-	return runMCPJob(ctx, m, toolRuntimes, nil, func(ctx context.Context, j *job) (*mcpFetched, error) {
+	return runMCPJob(ctx, m, toolRuntimes, nil, func(ctx context.Context, j *jobs.Job) (*mcpFetched, error) {
 		client, err := m.server()
 		if err != nil {
 			return nil, err
@@ -263,7 +264,7 @@ func (m *mcpServer) runtimes(ctx context.Context, in mcpRuntimesArgs) (mcpJobOf[
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		sources, complete, err := canonPick{source: in.Source}.sources(ctx, m.cfg, client)
@@ -301,13 +302,13 @@ type mcpRejudged struct {
 }
 
 func (m *mcpServer) rejudge(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpRejudged], error) {
-	return runMCPJob(ctx, m, toolRejudge, nil, func(ctx context.Context, j *job) (*mcpRejudged, error) {
+	return runMCPJob(ctx, m, toolRejudge, nil, func(ctx context.Context, j *jobs.Job) (*mcpRejudged, error) {
 		l, done, err := m.forWriting(false)
 		if err != nil {
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		sum, err := evidence.Rejudge(ctx, l, evidence.DefaultTrimmed)
@@ -366,7 +367,7 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 	if store {
 		tool = toolPlan
 	}
-	return runMCPJob(ctx, m, tool, nil, func(ctx context.Context, j *job) (*mcpPlan, error) {
+	return runMCPJob(ctx, m, tool, nil, func(ctx context.Context, j *jobs.Job) (*mcpPlan, error) {
 		var l *ledger.Ledger
 		done := func() { _ = l.Close() }
 		var err error
@@ -379,7 +380,7 @@ func (m *mcpServer) plan(ctx context.Context, in mcpPlanArgs, store bool) (mcpJo
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 
@@ -519,13 +520,13 @@ func (m *mcpServer) rule(ctx context.Context, in mcpRuleArgs) (mcpJobOf[mcpRuled
 	if in.Ruling != "confirm" && (in.Keep != "" || len(in.Only) > 0) {
 		return none, mcpInvalid("keep and only go with confirm")
 	}
-	return runMCPJob(ctx, m, toolRule, nil, func(ctx context.Context, j *job) (*mcpRuled, error) {
+	return runMCPJob(ctx, m, toolRule, nil, func(ctx context.Context, j *jobs.Job) (*mcpRuled, error) {
 		l, done, err := m.forWriting(false)
 		if err != nil {
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		g, err := m.findGroup(ctx, l, in.ID)
@@ -588,13 +589,13 @@ func (m *mcpServer) complete(ctx context.Context, in mcpCompleteArgs) (mcpJobOf[
 	if in.Undo && reason != "" {
 		return none, mcpInvalid("undo takes no reason: it forgets the mark")
 	}
-	return runMCPJob(ctx, m, toolComplete, nil, func(ctx context.Context, j *job) (*mcpCompleted, error) {
+	return runMCPJob(ctx, m, toolComplete, nil, func(ctx context.Context, j *jobs.Job) (*mcpCompleted, error) {
 		l, done, err := m.forWriting(false)
 		if err != nil {
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 		save := context.WithoutCancel(ctx)
@@ -618,7 +619,7 @@ func oneLine(name, s string) (string, error) {
 	if n := len([]rune(s)); n > mcpText {
 		return "", mcpInvalid("%s is too long: %d characters, %d at most", name, n, mcpText)
 	}
-	return visible(s), nil
+	return shownText(s), nil
 }
 
 // reach asks the server for its version, for a clear error when it is down.

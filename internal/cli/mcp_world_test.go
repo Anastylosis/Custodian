@@ -16,6 +16,7 @@ import (
 
 	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/Anastylosis/Custodian/internal/server"
+	"github.com/Anastylosis/shared/jobs"
 	stash "github.com/Anastylosis/stash-go"
 )
 
@@ -414,7 +415,7 @@ func newMCPWorld(t *testing.T, cove bool, change func(*mcpConfig), allow ...stri
 func run[T any](t *testing.T, l *mcpLab, name string, args toolArgs) T {
 	t.Helper()
 	out := callInto[mcpJobOf[T]](t, l, name, args)
-	if out.State != jobDone || out.Result == nil {
+	if out.State != string(jobs.Done) || out.Result == nil {
 		t.Fatalf("%s: %s", name, mustJSON(out))
 	}
 	return *out.Result

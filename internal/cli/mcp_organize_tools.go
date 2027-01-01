@@ -15,6 +15,7 @@ import (
 	"github.com/Anastylosis/Custodian/internal/organize"
 	"github.com/Anastylosis/Custodian/internal/sidecar"
 	"github.com/Anastylosis/Custodian/internal/subs"
+	"github.com/Anastylosis/shared/jobs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -66,7 +67,7 @@ func (m *mcpServer) filePreview(ctx context.Context, in mcpFileArgs) (mcpJobOf[m
 	if err != nil {
 		return mcpJobOf[mcpPreviewOf[mcpFileEntry]]{}, err
 	}
-	return runPreview(ctx, m, toolFilePreview, in.mcpPage, in.Limit != 0, func(ctx context.Context, j *job) (*previewed[mcpFileEntry], error) {
+	return runPreview(ctx, m, toolFilePreview, in.mcpPage, in.Limit != 0, func(ctx context.Context, j *jobs.Job) (*previewed[mcpFileEntry], error) {
 		if m.cfg.Organize.BaseDir == "" || m.cfg.Organize.PathTemplate == "" {
 			return nil, &mcpError{Code: "not_configured", Message: "no template is configured: set organize.base_dir and organize.path_template in custodian's config"}
 		}
@@ -113,7 +114,7 @@ func (m *mcpServer) filePreview(ctx context.Context, in mcpFileArgs) (mcpJobOf[m
 			} else if err := mover.Connect(ctx); err != nil {
 				return nil, fmt.Errorf("reaching the library's files: %w", err)
 			}
-			j.progress(0, len(plan.Moves)+len(plan.Renames))
+			j.Phase("", len(plan.Moves)+len(plan.Renames))
 			files, err := organize.Preview(ctx, client, l, plan, mover)
 			if err != nil {
 				return nil, err
@@ -191,7 +192,7 @@ func (m *mcpServer) filePreview(ctx context.Context, in mcpFileArgs) (mcpJobOf[m
 }
 
 func (m *mcpServer) fileApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChanges], error) {
-	return actOnPreview(ctx, m, toolFileApply, toolFilePreview, in, func(ctx context.Context, j *job, kept any, chosen []string) (*mcpChanges, error) {
+	return actOnPreview(ctx, m, toolFileApply, toolFilePreview, in, func(ctx context.Context, j *jobs.Job, kept any, chosen []string) (*mcpChanges, error) {
 		keep := kept.(filePlan)
 		client, err := m.server()
 		if err != nil {
@@ -215,7 +216,7 @@ func (m *mcpServer) fileApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mc
 			return nil, err
 		}
 		defer done()
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
 
@@ -236,7 +237,7 @@ func (m *mcpServer) fileApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mc
 			plan := organize.BuildApplyPlan(scan.Entries)
 			other := func(e organize.Entry) bool { return approved[e.FileID] == "" }
 			plan.Moves, plan.Renames = slices.DeleteFunc(plan.Moves, other), slices.DeleteFunc(plan.Renames, other)
-			rep, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true, Approved: approved, Each: j.step})
+			rep, err := organize.Execute(ctx, client, l, plan, mover, organize.Options{Commit: true, Approved: approved, Each: func() { j.Step("") }})
 			if rep != nil {
 				out.Run = rep.RunID
 				for _, f := range rep.Files {
@@ -347,7 +348,7 @@ func (m *mcpServer) captionsPreview(ctx context.Context, in mcpCaptionsArgs) (mc
 			return mcpJobOf[mcpPreviewOf[mcpCaptionEntry]]{}, err
 		}
 	}
-	return runPreview(ctx, m, toolCaptionsPreview, in.mcpPage, in.Folder != "" || in.Likely, func(ctx context.Context, _ *job) (*previewed[mcpCaptionEntry], error) {
+	return runPreview(ctx, m, toolCaptionsPreview, in.mcpPage, in.Folder != "" || in.Likely, func(ctx context.Context, _ *jobs.Job) (*previewed[mcpCaptionEntry], error) {
 		l, err := m.scratch(ctx)
 		if err != nil {
 			return nil, err
@@ -461,7 +462,7 @@ func (m *mcpServer) matchCaptions(ctx context.Context, l *ledger.Ledger, folder 
 }
 
 func (m *mcpServer) captionsApply(ctx context.Context, in mcpApplyArgs) (mcpJobOf[mcpChanges], error) {
-	return actOnPreview(ctx, m, toolCaptionsApply, toolCaptionsPreview, in, func(ctx context.Context, j *job, kept any, chosen []string) (*mcpChanges, error) {
+	return actOnPreview(ctx, m, toolCaptionsApply, toolCaptionsPreview, in, func(ctx context.Context, j *jobs.Job, kept any, chosen []string) (*mcpChanges, error) {
 		keep := kept.(captionPlan)
 		l, done, err := m.forWriting(false)
 		if err != nil {
@@ -494,10 +495,10 @@ func (m *mcpServer) captionsApply(ctx context.Context, in mcpApplyArgs) (mcpJobO
 		if len(moves) == 0 {
 			return out, nil
 		}
-		if err := j.begin(); err != nil {
+		if err := j.Begin(); err != nil {
 			return nil, err
 		}
-		res, err := f.env.place(ctx, l, m.cfg, moves, j.step)
+		res, err := f.env.place(ctx, l, m.cfg, moves, func() { j.Step("") })
 		out.Run = res.runID
 		for _, p := range res.Moved {
 			out.add(ids[p.SrcStash], didIt, "now at "+p.DstStash)

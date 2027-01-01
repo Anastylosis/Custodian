@@ -1,10 +1,9 @@
 package cli
 
 import (
-	"fmt"
 	"reflect"
-	"strings"
-	"unicode"
+
+	"github.com/Anastylosis/shared/visible"
 )
 
 // What leaves the server passes through show. Every field of an answer that
@@ -23,7 +22,7 @@ func showOut[T any](v T, hide bool) T {
 func show(v reflect.Value, hide bool) {
 	switch v.Kind() {
 	case reflect.String:
-		v.SetString(visible(v.String()))
+		v.SetString(shownText(v.String()))
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			return
@@ -84,29 +83,6 @@ func holdsValue(t reflect.Type) bool {
 	return t.Kind() != reflect.Struct && t.Kind() != reflect.Interface
 }
 
-// visible writes out the characters that change how a text looks without being
-// seen: a name must not read other than it is.
-func visible(s string) string {
-	if strings.IndexFunc(s, unseen) < 0 {
-		return s
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if unseen(r) {
-			fmt.Fprintf(&b, "‹U+%04X›", r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func unseen(r rune) bool {
-	switch r {
-	case '\n', '\t':
-		return false
-	case 0x115F, 0x1160, 0x2028, 0x2029, 0x2800, 0x3164, 0xFFA0:
-		return true
-	}
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r)
-}
+// shownText writes out the characters that change how a text looks without
+// being seen: a name must not read other than it is. An answer may have lines.
+func shownText(s string) string { return visible.Text(s, '\n', '\t') }
