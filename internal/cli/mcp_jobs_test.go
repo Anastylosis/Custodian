@@ -85,12 +85,19 @@ func TestMCPCancelledCall(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Error("a cancelled call answered")
 	}
-	close(hold)
-	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(5 * time.Millisecond) {
-		if callInto[mcpJobs](t, lab, toolJobStatus, nil).Jobs[0].State == string(jobs.Stopped) {
-			break
+	reaches := func(want jobs.State) {
+		t.Helper()
+		var is string
+		for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(5 * time.Millisecond) {
+			if is = callInto[mcpJobs](t, lab, toolJobStatus, nil).Jobs[0].State; is == string(want) {
+				return
+			}
 		}
+		t.Fatalf("the job is %s, not %s", is, want)
 	}
+	reaches(jobs.Stopping) // the call ends here before the server hears of it
+	close(hold)
+	reaches(jobs.Stopped)
 	s.onVersion = nil
 	if len(s.writes) != 0 {
 		t.Errorf("%v", s.writes)
