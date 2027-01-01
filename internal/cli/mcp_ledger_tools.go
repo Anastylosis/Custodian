@@ -204,7 +204,7 @@ func (m *mcpServer) scan(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpScanned]
 		if err := phashReachable(ctx, gens, client); err != nil {
 			return nil, err
 		}
-		sum, err := evidence.Run(ctx, l, gens, evidence.Policy{Tolerance: evidence.DefaultTolerance, Trimmed: evidence.DefaultTrimmed, QuarantineDir: m.cfg.Quarantine.Dir})
+		sum, err := evidence.Run(ctx, l, gens, evidence.Policy{Tolerance: toleranceOf(m.cfg), Trimmed: trimmedOf(m.cfg, "scan"), QuarantineDir: m.cfg.Quarantine.Dir})
 		if err != nil {
 			return nil, err
 		}
@@ -311,7 +311,7 @@ func (m *mcpServer) rejudge(ctx context.Context, _ mcpNoArgs) (mcpJobOf[mcpRejud
 		if err := j.Begin(); err != nil {
 			return nil, err
 		}
-		sum, err := evidence.Rejudge(ctx, l, evidence.DefaultTrimmed)
+		sum, err := evidence.Rejudge(ctx, l, trimmedOf(m.cfg, "rejudge"))
 		if err != nil {
 			return nil, err
 		}

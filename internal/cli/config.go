@@ -88,6 +88,9 @@ func newConfigCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if cfg, err := config.Load(path); err == nil {
+				problems = append(problems, settingProblems(cfg)...)
+			}
 			out := cmd.OutOrStdout()
 			if len(problems) == 0 {
 				fmt.Fprintf(out, "%s: ok\n", path)

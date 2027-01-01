@@ -303,3 +303,116 @@ performers:
   genders: []
   # All but these. Empty it to have men too.
   not_genders: [male]
+
+# === Where the ledger is, and how much to log ===
+
+# Empty means ./custodian.ledger.sqlite when there is one, else
+# ~/.local/share/custodian/custodian.ledger.sqlite.
+ledger: ""
+# 0 warnings, 1 what -v prints, 2 what -vv prints.
+verbose: 0
+
+# === The commands' own options ===
+#
+# Every option of every command, by the command's name and the option's, with _
+# for -. An option on the command line wins. What each does is in
+# `custodian <command> --help` and MANUAL.md.
+#
+# Not here on purpose: --commit and --yes, so that nothing is ever changed by a
+# line in a file, and what is about one run alone (--run, --reason, --only, …).
+commands:
+  adopt:
+    quarantine_dir: ""            # empty: quarantine.dir
+  apply:
+    backup_dir: ""                # empty: quarantine.backup_dir
+    limit: 0
+    no_mistag: false
+    quarantine_dir: ""            # empty: quarantine.dir
+  audit:
+    check: ""
+    endpoint: ""
+    files: ""
+    for: 0s
+    genders: []                   # empty: performers.genders
+    json: false
+    limit: 20
+    lookup: false
+    not_genders: []               # empty: performers.not_genders
+    performer: ""
+    refresh: false
+  audit fix:
+    check: ""
+    genders: []                   # empty: performers.genders
+    not_genders: []               # empty: performers.not_genders
+    performer: ""
+  canon:
+    endpoint: ""
+    fss_db: ""                    # empty: sources.fss.db
+    fss_json: ""                  # empty: sources.fss.json_dir
+    limit: 0
+    refresh: false
+    source: ""
+    verdict: "conflicted,rejected,quarantined,probable"
+  captions apply:
+    dir: ""
+    include_likely: false
+    recursive: true
+  captions scan:
+    candidates: 3
+    dir: ""
+    json: ""
+    recursive: true
+  doctor:
+    generate_phashes: false
+    json: false
+    limit: 0
+    path: ""
+    sample: 5
+  file:
+    limit: 0
+  groups:
+    json: false
+    limit: 0
+    verdict: ""
+  groups compare:
+    verdict: "probable,conflicted,mistag,rejected"
+  groups review:
+    limit: 50
+    port: 0
+    verdict: "probable,conflicted"
+  identify:
+    endpoint: ""
+    limit: 0
+    via: ""
+  log:
+    limit: 50
+  mcp:
+    disable: []
+    hide_names: false
+  plan:
+    json: false
+    limit: 0
+    verdict: "certain"
+  prune:
+    age: "30d"                    # prune only what has waited this long
+    backup_dir: ""                # empty: quarantine.backup_dir
+    limit: 0
+    quarantine_dir: ""            # empty: quarantine.dir
+    submit_fingerprints: false
+  rejudge:
+    trimmed_pct: 5
+    trimmed_seconds: 90
+  scan:
+    generators: "stash_id,phash,multifile,filename,title_date"
+    tolerance_pct: 2
+    tolerance_seconds: 120
+    trimmed_pct: 5
+    trimmed_seconds: 90
+  status:
+    json: false
+  sync:
+    full: false
+    per_page: 500
+  undo:
+    backup_dir: ""                # empty: quarantine.backup_dir
+    quarantine_dir: ""            # empty: quarantine.dir

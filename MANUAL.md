@@ -1765,6 +1765,13 @@ mcp:                             # what an AI app may do (custodian mcp)
 performers:                      # whom audit is about
   genders: []                    # only these
   not_genders: [male]            # everybody but these
+
+ledger: ""                       # empty → ~/.local/share/custodian/custodian.ledger.sqlite
+verbose: 0                       # 1 and 2 are -v and -vv
+
+commands:                        # any option of any command
+  prune:
+    age: 60d
 ```
 
 ### `stash`
@@ -2015,6 +2022,26 @@ Which performers `audit` is about, by gender: `male`, `female`,
 `transgender_male`, `transgender_female`, `intersex`, `non_binary` and `unknown`. `genders`
 names those you want, `not_genders` those you don't; `genders` wins when it names any.
 Without either in your config, men are left out. `not_genders: []` takes everybody.
+
+### `commands`
+
+Every option of every command can be set here instead of typed each time: the command's
+name, then the option with `_` for `-`. Subcommands are written as you type them, such as
+`audit fix:`. An option on the command line wins. `custodian config init` writes a file
+that lists them all with their defaults.
+
+```yaml
+commands:
+  prune:
+    age: 60d
+  audit fix:
+    check: performer-missing
+```
+
+Two kinds are left out on purpose, and `custodian config validate` says so if you try.
+`--commit` and `--yes`, so that no line in a file ever changes your library. And
+what is about one run alone: `--run`, `--keep`, `--only`, `--undo`, `--reason`, `--list`,
+`--remove`, `--rebind-server` and `--forget-pending`.
 
 ### Retired keys
 

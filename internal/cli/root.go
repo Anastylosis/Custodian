@@ -2,16 +2,19 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/Anastylosis/Custodian/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -74,7 +77,18 @@ Run the commands in the order below.`,
 			return nil
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			setupLogger(cmd.ErrOrStderr(), flagVerbose)
+			verbose := flagVerbose
+			// A config that cannot be read is for the command to report, and
+			// the config commands are there to repair it.
+			if name := commandName(cmd); name != "" && name != "config" && !strings.HasPrefix(name, "config ") {
+				if cfg, err := config.Load(cmp.Or(flagConfigPath, config.DefaultConfigPath())); err == nil {
+					if err := useSettings(cmd, cfg); err != nil {
+						return err
+					}
+					verbose = cmp.Or(verbose, cfg.Verbose)
+				}
+			}
+			setupLogger(cmd.ErrOrStderr(), verbose)
 			return nil
 		},
 	}

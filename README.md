@@ -172,7 +172,8 @@ custodian prune --commit    # weeks later: delete them for good
 | `doctor` | check the setup |
 | `config` | create, show and check the config file |
 
-`custodian <command> --help` lists each command's flags.
+`custodian <command> --help` lists each command's flags. All but `--commit` and `--yes`
+can be [set in the config](MANUAL.md#commands-1).
 
 ## With an AI app
 

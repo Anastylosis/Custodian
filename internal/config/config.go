@@ -43,6 +43,13 @@ type Config struct {
 	Sources    Sources        `yaml:"sources"`
 	MCP        MCP            `yaml:"mcp"`
 	Performers Performers     `yaml:"performers"`
+	// Ledger is the ledger's path, "" for the usual place.
+	Ledger string `yaml:"ledger"`
+	// Verbose is how much to log: 0 warnings, 1 info, 2 everything.
+	Verbose int `yaml:"verbose"`
+	// Commands are the commands' own settings: the flag's value by command and
+	// by flag. Package cli checks them, which knows the flags.
+	Commands map[string]map[string]any `yaml:"commands"`
 }
 
 // Performers says which performers commands deal with that add or update them.
@@ -51,6 +58,17 @@ type Performers struct {
 	// out.
 	Genders    []string `yaml:"genders"`
 	NotGenders []string `yaml:"not_genders"`
+}
+
+// Number is a command's setting, or def when it is not there.
+func (c *Config) Number(command, flag string, def float64) float64 {
+	switch v := c.Commands[command][flag].(type) {
+	case int:
+		return float64(v)
+	case float64:
+		return v
+	}
+	return def
 }
 
 // Sources configures where `custodian canon` looks for canonical durations
